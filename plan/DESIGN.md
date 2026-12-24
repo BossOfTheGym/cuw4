@@ -97,10 +97,12 @@ bool vmem_populate(void* ptr, uint64 size); // MADV_POPULATE_WRITE: lack of huge
 
 ## atomic
 
-- `atomic_list.hpp`: `AtomicListView<Traits>`: versioned 32+32 Treiber stack over indices, `push(node, backoff, ops)`,
-  `pop(backoff, ops)`. Nodes must always stay readable. Keep the ABA note.
-- `atomic_bump_stack.hpp`: `AtomicBumpStackView<Traits>`: `bump()`.
-- `atomic_push_snatch_list.hpp`: `AtomicPushSnatchList<Traits>`: `push(list_head, ...)`, `snatch()`, skip pointers as in cuw3.
+`Traits {LinkType, null_link}` are common for all three containers. Contracts are at the top of each file.
+
+- `atomic_list.hpp`: `AtomicListHead<Traits>` (empty by default) and `AtomicListView<Traits> {head}`: versioned 32+32 Treiber stack over
+  indices, `push(node, backoff, ops)`, `pop(backoff, ops)`. Nodes must always stay readable. Keep the ABA note.
+- `atomic_bump_stack.hpp`: `AtomicBumpStackView<Traits> {top, limit}`: `bump()`. `top` never exceeds `limit`.
+- `atomic_push_snatch_list.hpp`: `AtomicPushSnatchList<Traits> {head}`: `push(list_head, backoff, ops)`, `snatch()`, skip pointers as in cuw3.
 - `counter.hpp`: `counter_add(uint64&, uint64)` / `counter_sub` for a single writer (relaxed load + store),
   `shared_counter_add` / `shared_counter_sub` (relaxed fetch_add), `copy_counters<T>(const T&) -> T`: field by field relaxed copy
   of a struct that consists of uint64 fields only.
