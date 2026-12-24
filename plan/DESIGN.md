@@ -182,23 +182,35 @@ struct Chunk { void* memory; uint64 size; Memory handle; Memory shadow; ChunkLoc
 struct RcaLayout { uint64 regions_size, regions_alignment, handles_size, links_size, shadow_size, owners_size; };
 RcaLayout rca_layout(const RcaConfig&, const RcaDiagnostics&);
 
-Chunk allocate(uint32 region, uint32 hint);   // committed chunk or empty
+// RegionChunkAllocatorConfig: both configs, sharing, Memory for every part of the layout. handles, links and owners are committed by
+// the caller, owners are zeroed. regions and shadow are only reserved
+RegionChunkAllocatorView::create(Memory memory, const RegionChunkAllocatorConfig& config);
+
+Chunk allocate(uint32 region, uint32 hint);   // committed chunk or empty, also empty if region >= num_regions()
 void deallocate(const Chunk& chunk);          // decommits unless retain
 Chunk locate(const void* ptr) const;          // ptr must belong to the rca
 bool owns(const void* ptr) const;
-uint32 find_region(uint64 size) const;        // smallest chunk that fits, num_regions if none
+uint32 find_region(uint64 size) const;        // smallest chunk that fits, num_regions() if none
+uint32 num_regions() const;
 uint64 max_chunk_size() const;
+VMemPages pages() const;                      // pages that are really used
+ChunkShadowView chunk_shadow() const;         // falsy if it is off
 RcaStats stats() const;
 ```
 
 - One region per chunk size, all regions have equal size, so everything is found with shifts.
 - A chunk is aligned to its size. A handle is a 128-byte cell with the same index as the chunk.
 - Splits are internal. `hint` (tla id) selects where to start. The split of a chunk is computed from its index.
-- `ChunkLink { uint32 next; uint32 committed; }` per chunk. `committed` belongs to whoever owns the chunk exclusively. A chunk is
-  committed on allocation only if it is not committed yet. If commit fails the chunk goes back and the allocation fails.
+- Free chunks of a split are in one of three places: list of committed chunks, list of decommitted chunks, fresh ones that were never
+  used. Committed chunks of all splits are tried first, so they are found even if nothing else can be committed (empty hugetlb pool).
+  If commit fails the chunk goes to the decommitted list and the allocation fails. A link is a plain `uint32`.
+- Hugetlb chunks are always retained.
 - The arena shadow of a chunk (`chunk_size >> (shadow_alloc_size_log2 - 3)`, rounded up to a page) is committed together with it.
 - Chunk shadow: array of owners, `set_owner(handle, owner)` / `reset_owner(handle, owner)` / `owner(handle)`, critical checks.
-- `RcaStats`: per region: total, used, committed chunks. Shared counters, updated only on chunk allocation and deallocation.
+  The user of the rca calls them: after allocation and before deallocation.
+- `RcaStats`: per region: total, used, committed chunks. Shared counters of a split live in the cacheline of its lists, updated only
+  on chunk allocation and deallocation.
+- asan: handles of released chunks are poisoned in a private heap.
 
 ### slot pool, `core/slot_pool.hpp`
 
@@ -236,6 +248,11 @@ Known bug in the cuw3 test to avoid: the branches of the chaos test are swapped,
 ## arena
 
 A store keeps arenas of one arena allocator. Every arena is in exactly one place: current, or some list.
+The contract is in `arena/arena_store.hpp` together with the concept `ArenaStoreView`.
+
+- Only the current arena may be empty, it is never replaced while it is empty. Otherwise an empty arena could get into a list and
+  nobody would ever free to it, so it would never be returned.
+- `release` makes the arena current if there is none or if it has more than twice as much space left as the current one.
 
 ```cpp
 FastArena* acquire(uint64 size, uint64 alignment); // extracted arena that can serve the request, nullptr if none
@@ -246,9 +263,11 @@ uint64 num_arenas() const;
 ```
 
 - `arena/arena_list.hpp`, `ArenaList`: current arena + spare list + exhausted list. No cutoff, no alignment. The head of the spare
-  list is probed a bounded number of times. An arena goes to the exhausted list if the request is more than twice its remaining size.
+  list is probed a bounded number of times, arenas probed in vain go to the tail so that they do not hide the others.
+  An arena goes to the exhausted list if the request is more than twice its remaining size.
 - `arena/step_split.hpp`: pure math, size <-> bin index, short explanation from cuw3 with a diagram.
-  8 splits, 14 steps + zero step + 1 = 121 bins for any max chunk size of at least 2 MiB.
+  8 splits, 14 steps + zero step + 1 = 121 bins for any max chunk size of at least 2 MiB. The size is given to
+  `StepSplitBinsView::create`.
 - `arena/step_split_bins.hpp`, `StepSplitBins`: current arena + bins + bitmap. Search uses the worst case
   `size + alignment - conf_min_alignment` if `alignment > conf_min_alignment`, so a found bin always satisfies the request.
 - `arena/arena_allocator.hpp`, `ArenaAllocatorView<StoreView>`:
@@ -262,6 +281,7 @@ FastArena* take_idle();                                             // extracts 
 ```
 
 An arena that became resettable is reset. If it is the current one it stays in place, otherwise it is extracted and returned.
+`allocate_from` aborts if the arena cannot serve the request: the caller chooses an arena of a sufficient size.
 
 ## alloc
 

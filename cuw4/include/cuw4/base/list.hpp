@@ -39,6 +39,11 @@ namespace cuw4 {
         list->next = entry;
     }
 
+    // the terminator is an entry too: the tail is right before it
+    inline void list_push_tail(ListEntry* list, ListEntry* entry) {
+        list_push_head(list->prev, entry);
+    }
+
     inline void list_erase(ListEntry* entry) {
         CUW4_ASSERT(entry->next && entry->prev, "entry is not in a list");
         entry->prev->next = entry->next;
