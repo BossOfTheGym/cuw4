@@ -1,0 +1,180 @@
+#include "cuw4/alloc/allocator.hpp"
+
+#include <cstring>
+#include <vector>
+
+#include <gtest/gtest.h>
+#include <sys/mman.h>
+
+#include "common/allocators.hpp"
+#include "common/heap_sharing.hpp"
+
+using namespace cuw4;
+
+namespace {
+    std::vector<AreaPart> all_parts(const AllocatorLayout& layout) {
+        std::vector<AreaPart> parts{layout.allocator};
+        for (const RcaAreaParts& rca : layout.rcas) {
+            parts.insert(parts.end(), {rca.handles, rca.links, rca.owners});
+        }
+        parts.insert(parts.end(), {layout.tla_links, layout.tlas, layout.rcas[0].shadow, layout.rcas[1].shadow});
+        parts.insert(parts.end(), {layout.rcas[0].regions, layout.rcas[1].regions});
+        return parts;
+    }
+
+    struct AllocatorTest : testing::TestWithParam<HeapSharing> {};
+}
+
+INSTANTIATE_TEST_SUITE_P(HeapSharing, AllocatorTest, testing::Values(HeapSharing::Private, HeapSharing::Shared));
+
+TEST(ArenaType, RawValues) {
+    for (uint32 raw = 0; raw < num_arena_categories * 2; raw++) {
+        EXPECT_EQ(ArenaType::from_raw(raw).raw(), raw);
+    }
+    EXPECT_EQ((ArenaType{ArenaCategory::Huge, ArenaKind::Large}.raw()), 7u);
+    EXPECT_EQ(rca_kind(ArenaCategory::Huge), RcaKind::Huge);
+    EXPECT_EQ(rca_kind(ArenaCategory::LongTerm), RcaKind::Main);
+}
+
+TEST(AllocatorLayout, PartsDoNotOverlap) {
+    for (const AllocatorOptions& options : {AllocatorOptions{}, small_options(), with_diagnostics(small_options())}) {
+        AllocatorLayout layout = allocator_layout(options);
+        uint64 end = 0;
+        for (const AreaPart& part : all_parts(layout)) {
+            if (part.size) {
+                EXPECT_GE(part.offset, end);
+                end = part.offset + part.size;
+            }
+        }
+        EXPECT_LE(end, layout.size);
+        EXPECT_EQ(layout.allocator.offset, 0u);
+        EXPECT_LE(layout.tla_links.offset + layout.tla_links.size, layout.committed_size);
+        EXPECT_LE(layout.committed_size, layout.tlas.offset);
+        EXPECT_TRUE(is_aligned(layout.rcas[0].regions.offset, intpow2(options.rca.max_chunk_size_log2)));
+        EXPECT_GE(layout.alignment, intpow2(options.rca.max_chunk_size_log2));
+        EXPECT_EQ(layout.rcas[1].regions.size != 0, options.rca_huge.enabled);
+        EXPECT_EQ(layout.rcas[0].shadow.size != 0, options.diagnostics.arena_shadow);
+        EXPECT_EQ(layout.rcas[0].owners.size != 0, options.diagnostics.chunk_shadow);
+    }
+}
+
+TEST_P(AllocatorTest, Create) {
+    AllocatorOptions options = with_diagnostics(small_options(GetParam()));
+    TestAllocator test{options};
+    AllocatorView view = test.view;
+    ASSERT_TRUE(view.rca(RcaKind::Main));
+    ASSERT_TRUE(view.rca(RcaKind::Huge));
+    EXPECT_EQ(view.rca(RcaKind::Main).num_regions(), 8u);
+    EXPECT_EQ(view.limits().size_cutoff, 1u << 12);
+    EXPECT_EQ(view.limits().max_alignment, 1u << 12);
+    for (uint64 max_size : view.limits().max_alloc_size) {
+        EXPECT_EQ(max_size, 1u << 21);
+    }
+    AllocatorStats stats = view.stats();
+    EXPECT_EQ(stats.rca.num_regions, 8u);
+    EXPECT_EQ(stats.rca_huge.num_regions, 1u);
+    EXPECT_EQ(used_chunks(stats), 0u);
+    EXPECT_EQ(occupied_tlas(stats) + stats.tlas.free, 0u);
+}
+
+TEST_P(AllocatorTest, CreateWithDefaults) {
+    AllocatorOptions options;
+    options.allocator.heap_sharing = GetParam();
+    TestAllocator test{options};
+    EXPECT_FALSE(test.view.rca(RcaKind::Huge));
+    EXPECT_EQ(test.view.limits().max_alloc_size[(uint32)ArenaCategory::General], 1u << 26);
+    EXPECT_EQ(test.view.limits().max_alloc_size[(uint32)ArenaCategory::Huge], 0u);
+    EXPECT_EQ(test.view.stats().rca_huge.num_regions, 0u);
+    TlaUser user = test.user();
+    void* ptr = user.allocate(1000);
+    ASSERT_NE(ptr, nullptr);
+    std::memset(ptr, 1, 1000);
+    user.deallocate(ptr, 1000);
+    EXPECT_EQ(user.allocate(1000, 16, ArenaCategory::Huge), nullptr);
+}
+
+TEST(Allocator, InvalidOptionsAreReplaced) {
+    AllocatorOptions options;
+    options.rca.max_chunk_size_log2 = 40;
+    options.reclaim.dead_period = 0;
+    testing::internal::CaptureStderr();
+    TestAllocator test{options};
+    std::string output = testing::internal::GetCapturedStderr();
+    EXPECT_NE(output.find("[rca]"), std::string::npos);
+    EXPECT_NE(output.find("[reclaim]"), std::string::npos);
+    EXPECT_EQ(test.view.allocator->options.rca.max_chunk_size_log2, 26u);
+    EXPECT_EQ(test.view.allocator->options.reclaim.dead_period, 1024u);
+}
+
+TEST(Allocator, NotEnoughAddressSpace) {
+    AllocatorOptions options;
+    options.rca.region_size_log2 = 42;
+    options.rca.min_chunk_size_log2 = 23;
+    options.rca.max_chunk_size_log2 = 30;
+    options.rca_huge = {.enabled = true, .config = options.rca};
+    // the greatest valid area takes a half of the address space, the second one may fit or not, the third one may not
+    std::vector<AllocatorView> views;
+    for (uint32 i = 0; i < 4; i++) {
+        views.push_back(AllocatorView::create(options));
+    }
+    EXPECT_FALSE(views.back());
+    for (AllocatorView view : views) {
+        if (view) {
+            view.destroy();
+        }
+    }
+}
+
+TEST_P(AllocatorTest, FindRca) {
+    TestAllocator test{small_options(GetParam())};
+    TlaUser user = test.user();
+    void* main = user.allocate(100);
+    void* huge = user.allocate(100, 16, ArenaCategory::Huge);
+    ASSERT_TRUE(main && huge);
+    Allocator* allocator = test.view.allocator;
+    EXPECT_EQ(test.view.find_rca(main).rca, &allocator->rcas[0]);
+    EXPECT_EQ(test.view.find_rca(huge).rca, &allocator->rcas[1]);
+    for (void* foreign : {(void*)nullptr, (void*)allocator, (void*)&allocator, (void*)~uint64{}, (void*)user.view.tla}) {
+        EXPECT_FALSE(test.view.find_rca(foreign));
+    }
+    EXPECT_FALSE(test.view.abandoned(main));
+}
+
+TEST_P(AllocatorTest, StatsSumTlas) {
+    TestAllocator test{small_options(GetParam())};
+    TlaUser first = test.user();
+    TlaUser second = test.user();
+    ASSERT_TRUE(first.allocate(100) && second.allocate(100) && second.allocate(100, 16, ArenaCategory::ShortTerm));
+    ASSERT_TRUE(second.allocate(100, 16, ArenaCategory::Huge));
+    void* large = first.allocate(1 << 20);
+    ASSERT_NE(large, nullptr);
+    AllocatorStats stats = test.stats();
+    EXPECT_EQ(stats.tlas.alive, 2u);
+    EXPECT_EQ(stats.chunks[(uint32)ArenaCategory::General].count, 3u);
+    EXPECT_EQ(stats.chunks[(uint32)ArenaCategory::General].bytes, (2u << 14) + (1u << 20));
+    EXPECT_EQ(stats.chunks[(uint32)ArenaCategory::ShortTerm].count, 1u);
+    EXPECT_EQ(stats.chunks[(uint32)ArenaCategory::LongTerm].count, 0u);
+    EXPECT_EQ(stats.chunks[(uint32)ArenaCategory::Huge].bytes, 1u << 21);
+    EXPECT_EQ(used_chunks(stats.rca), 4u);
+    EXPECT_EQ(used_chunks(stats.rca_huge), 1u);
+}
+
+// Memory of arenas is poisoned. If the address range is used by somebody else later, it must be accessible.
+TEST_P(AllocatorTest, AreaIsNotPoisonedAfterDestroy) {
+    void* ptr;
+    {
+        TestAllocator test{small_options(GetParam())};
+        TlaUser user = test.user();
+        ptr = user.allocate(1 << 15);
+        user.deallocate(ptr, 1 << 15);
+        user.release_idle();
+    }
+    void* page = (void*)align_down((uintptr)ptr, vmem_page_size());
+    int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE;
+    ASSERT_EQ(mmap(page, vmem_page_size(), PROT_READ | PROT_WRITE, flags, -1, 0), page);
+    volatile char* data = (volatile char*)page;
+    for (uint64 i = 0; i < vmem_page_size(); i++) {
+        data[i] = 1;
+    }
+    munmap(page, vmem_page_size());
+}
