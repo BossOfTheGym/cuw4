@@ -28,7 +28,7 @@ The coordinator is the session the owner talks to. It keeps its context small an
    - no test is weakened, skipped or deleted to become green. A skip is allowed only for missing hardware or system resources.
 5. Commit to your branch in meaningful steps. Author comes from the git config of the repository, do not change it.
    No `Co-Authored-By` or any other attribution lines in commit messages: the owner is the only author. Do not push, do not merge, do not rewrite history.
-6. Use at most `-j6` for builds, other agents work at the same time. Do not start agents yourself.
+6. Use at most `-j6` for builds (`JOBS=6 scripts/test_matrix.sh`), other agents work at the same time. Do not start agents yourself.
 7. Do not install anything into the system and do not change system settings.
 8. Report: what is done, deviations from the design and why, bugs found in cuw3 code, what was not verified. Facts only, with
    test output for failures. At most 40 lines.
@@ -113,8 +113,8 @@ Branch `experiment/alignment-split`: arenas are divided by alignment as in cuw3.
 
 | stage | state |
 | --- | --- |
-| 1-foundation | todo |
-| 2-sys, 2-atomic, 2-arena, 2-options | todo |
+| 1-foundation | done |
+| 2-sys, 2-atomic, 2-arena, 2-options | in progress |
 | 3-rca, 3-stores, 3-pool | todo |
 | 4-allocator | todo |
 | 5-api | todo |
