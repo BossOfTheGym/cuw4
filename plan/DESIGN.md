@@ -129,8 +129,9 @@ Rewrite the explanation from cuw3: short, structured, complete.
 
 ### fast arena, `core/fast_arena.hpp`
 
-`FastArena` is 128 bytes and lives in the chunk handle. Read-mostly cacheline: header, retire word, next retired, sizes.
-Volatile cacheline: list entry, `top`, `freed`, memory, size, shadow pointer (nullptr when diagnostics are off).
+`FastArena` is 128 bytes and lives in the chunk handle. Read-mostly cacheline: header, retire word, next retired, range.
+Volatile cacheline: list entry, `top`, `freed`, range. The range (memory, size, shadow pointer, nullptr when diagnostics are off) is
+immutable and stored twice, so the owner and the threads that retire memory do not share a cacheline.
 
 ```cpp
 struct FastArenaConfig { void* owner; uint32 type; void* memory; uint64 memory_size; Memory shadow; };
@@ -145,6 +146,8 @@ bool resettable() const;                       // freed == top
 bool empty() const;                            // top == 0
 uint64 remaining() const;
 ```
+
+`FastArenaRetireOps` links arenas in `retire_ptr`, `RetiredArenas { FastArena* head; pop(); }` is the list taken from the root.
 
 - Sizes are rounded up to `conf_min_alignment` inside. `top` is always a multiple of it.
 - Alignment padding goes to `freed`. `freed <= top` is a critical check.

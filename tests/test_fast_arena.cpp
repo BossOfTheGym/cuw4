@@ -1,0 +1,530 @@
+#include "cuw4/core/fast_arena.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <cstdlib>
+#include <cstring>
+#include <random>
+#include <vector>
+
+#include "common/checks.hpp"
+#include "common/threads.hpp"
+#include "cuw4/base/backoff.hpp"
+#include "cuw4/base/ptr.hpp"
+#include "cuw4/base/sanitizers.hpp"
+
+using namespace cuw4;
+
+namespace {
+    constexpr uint64 max_alignment = 4096;
+
+    struct alignas(conf_owner_alignment) Owner {
+        RetireReclaimPtr root = RetireReclaimPtr::from_ptr(nullptr, true);
+    };
+
+    // Arena with its own memory. Offset shifts the memory from a boundary of the maximum alignment.
+    struct TestArena {
+        explicit TestArena(uint64 size, uint64 num_records = 0, uint64 offset = 0, Owner* arena_owner = nullptr)
+            : size{size}, shadow(num_records ? num_records + 2 : 0) {
+            allocated = (char*)std::aligned_alloc(max_alignment, align(size + offset, max_alignment));
+            memory = allocated + offset;
+            view = FastArenaView::create(Memory::from(&handle), {
+                .owner = arena_owner ? arena_owner : &owner,
+                .type = 5,
+                .memory = memory,
+                .memory_size = size,
+                .shadow = shadow_memory(),
+            });
+        }
+
+        TestArena(const TestArena&) = delete;
+
+        ~TestArena() {
+            unpoison_memory(memory, size);
+            std::free(allocated);
+        }
+
+        Memory shadow_memory() {
+            return shadow.empty() ? Memory{} : Memory::from(shadow.data(), shadow.size() * sizeof(uint64));
+        }
+
+        uint64 offset_of(const void* ptr) const {
+            return (uint64)subptr(ptr, memory);
+        }
+
+        uint64 size;
+        std::vector<uint64> shadow;
+        Owner owner;
+        FastArena handle;
+        char* allocated{};
+        char* memory{};
+        FastArenaView view;
+    };
+
+    struct Allocation {
+        char* ptr;
+        uint64 size;
+        char value;
+
+        void fill() const {
+            std::memset(ptr, value, size);
+        }
+
+        bool intact() const {
+            return std::all_of(ptr, ptr + size, [this](char byte) { return byte == value; });
+        }
+    };
+}
+
+TEST(FastArena, Create) {
+    TestArena arena{1024};
+    ASSERT_TRUE(arena.view);
+    EXPECT_EQ(arena.view.header().owner(), &arena.owner);
+    EXPECT_EQ(arena.view.header().type(), 5u);
+    EXPECT_EQ(((ChunkHeader*)&arena.handle)->owner(), &arena.owner);
+    EXPECT_EQ(arena.view.memory(), arena.memory);
+    EXPECT_EQ(arena.view.memory_size(), 1024u);
+    EXPECT_EQ(arena.view.remaining(), 1024u);
+    EXPECT_TRUE(arena.view.empty());
+    EXPECT_TRUE(arena.view.resettable());
+    EXPECT_FALSE(arena.handle.retired.retired());
+    EXPECT_EQ(arena.handle.next_retired, nullptr);
+    EXPECT_EQ(arena.handle.list_entry.next, nullptr);
+}
+
+TEST(FastArena, CreateFailure) {
+    alignas(64) char memory[256];
+    alignas(64) char handle[192];
+    Owner owner;
+    uint64 records[4];
+    const FastArenaConfig valid{.owner = &owner, .type = 63, .memory = memory, .memory_size = 256};
+    auto create = [&](auto&& change) {
+        FastArenaConfig config = valid;
+        change(config);
+        bool created = !!FastArenaView::create({handle, 128}, config);
+        unpoison_memory(memory, sizeof(memory));
+        return created;
+    };
+    EXPECT_TRUE(create([](FastArenaConfig&) {}));
+    EXPECT_FALSE(FastArenaView::create({}, valid));
+    EXPECT_FALSE(FastArenaView::create({handle, 127}, valid));
+    EXPECT_FALSE(FastArenaView::create({handle + 32, 128}, valid));
+    EXPECT_FALSE(create([](FastArenaConfig& config) { config.owner = nullptr; }));
+    EXPECT_FALSE(create([&](FastArenaConfig& config) { config.owner = (char*)&owner + 32; }));
+    EXPECT_FALSE(create([](FastArenaConfig& config) { config.type = 64; }));
+    EXPECT_FALSE(create([](FastArenaConfig& config) { config.memory = nullptr; }));
+    EXPECT_FALSE(create([&](FastArenaConfig& config) { config.memory = memory + 8; }));
+    EXPECT_FALSE(create([](FastArenaConfig& config) { config.memory_size = 0; }));
+    EXPECT_FALSE(create([](FastArenaConfig& config) { config.memory_size = 248; }));
+    EXPECT_FALSE(create([](FastArenaConfig& config) { config.memory_size = (uint64{1} << conf_max_chunk_size_log2) + 16; }));
+    EXPECT_FALSE(create([&](FastArenaConfig& config) { config.shadow = {records, 16}; }));
+    EXPECT_TRUE(create([&](FastArenaConfig& config) { config.shadow = {records, 24}; }));
+}
+
+TEST(FastArena, AllocateUntilExhausted) {
+    TestArena arena{256};
+    EXPECT_EQ(arena.view.allocate(1, 16), arena.memory);
+    EXPECT_EQ(arena.view.allocate(17, 16), arena.memory + 16);
+    EXPECT_EQ(arena.view.remaining(), 208u);
+    EXPECT_FALSE(arena.view.empty());
+    EXPECT_FALSE(arena.view.resettable());
+
+    EXPECT_FALSE(arena.view.can_allocate(209, 16));
+    EXPECT_EQ(arena.view.allocate(209, 16), nullptr);
+    EXPECT_TRUE(arena.view.can_allocate(208, 16));
+    EXPECT_EQ(arena.view.allocate(208, 16), arena.memory + 48);
+    EXPECT_EQ(arena.view.remaining(), 0u);
+    EXPECT_FALSE(arena.view.can_allocate(1, 16));
+    EXPECT_EQ(arena.view.allocate(1, 16), nullptr);
+}
+
+TEST(FastArena, HugeRequestsDoNotOverflow) {
+    TestArena arena{256};
+    (void)arena.view.allocate(16, 16);
+    for (uint64 size : {~uint64{}, ~uint64{} - 15, ~uint64{} - 16, uint64{1} << 63}) {
+        EXPECT_FALSE(arena.view.can_allocate(size, 16));
+        EXPECT_EQ(arena.view.allocate(size, 16), nullptr);
+        EXPECT_EQ(arena.view.allocate(size, 64), nullptr);
+    }
+    EXPECT_EQ(arena.view.allocate(16, uint64{1} << 63), nullptr);
+    EXPECT_EQ(arena.view.remaining(), 240u);
+}
+
+TEST(FastArena, AlignmentPaddingIsFreed) {
+    TestArena arena{8192};
+    void* first = arena.view.allocate(16, 4096);
+    EXPECT_EQ(first, arena.memory);
+    void* second = arena.view.allocate(100, 1024);
+    EXPECT_EQ(second, arena.memory + 1024);
+    EXPECT_EQ(arena.handle.freed, 1024u - 16);
+    EXPECT_EQ(arena.handle.top, 1024u + 112);
+
+    // fits without the padding only
+    EXPECT_FALSE(arena.view.can_allocate(4097, 4096));
+    EXPECT_EQ(arena.view.allocate(4097, 4096), nullptr);
+    EXPECT_EQ(arena.handle.top, 1024u + 112);
+    EXPECT_EQ(arena.view.allocate(4096, 4096), arena.memory + 4096);
+    EXPECT_EQ(arena.view.remaining(), 0u);
+
+    arena.view.deallocate(first, 16);
+    arena.view.deallocate(second, 100);
+    EXPECT_FALSE(arena.view.resettable());
+    arena.view.deallocate(arena.memory + 4096, 4096);
+    EXPECT_TRUE(arena.view.resettable());
+}
+
+// the address is aligned, not the offset
+TEST(FastArena, MemoryIsLessAlignedThanAllocation) {
+    TestArena arena{4096, 0, 48};
+    EXPECT_EQ(arena.view.allocate(16, 16), arena.memory);
+    EXPECT_EQ(arena.view.allocate(16, 64), arena.memory + 16);
+    EXPECT_EQ(arena.view.allocate(16, 2048), arena.memory + 2000);
+    EXPECT_EQ(arena.view.allocate(16, 4096), arena.memory + 4048);
+}
+
+TEST(FastArena, Reset) {
+    TestArena arena{256, 4};
+    for (uint round = 0; round < 3; round++) {
+        EXPECT_TRUE(arena.view.empty());
+        void* a = arena.view.allocate(100, 16);
+        void* b = arena.view.allocate(20, 128);
+        EXPECT_EQ(a, arena.memory);
+        arena.view.deallocate(b, 20);
+        EXPECT_FALSE(arena.view.resettable());
+        arena.view.deallocate(a, 100);
+        EXPECT_TRUE(arena.view.resettable());
+        EXPECT_FALSE(arena.view.empty());
+        arena.view.reset();
+        EXPECT_EQ(arena.view.remaining(), 256u);
+    }
+}
+
+TEST(FastArena, SealedWhenRecordsRunOut) {
+    TestArena arena{1024, 3};
+    void* ptrs[3];
+    for (uint round = 0; round < 3; round++) {
+        ptrs[0] = arena.view.allocate(16, 16);
+        ptrs[1] = arena.view.allocate(16, 64);
+        EXPECT_EQ(arena.view.remaining(), 1024u - 80);
+        ptrs[2] = arena.view.allocate(16, 16);
+        ASSERT_TRUE(ptrs[2]);
+        EXPECT_EQ(arena.view.remaining(), 0u);
+        EXPECT_FALSE(arena.view.can_allocate(1, 16));
+        EXPECT_EQ(arena.view.allocate(1, 16), nullptr);
+
+        for (void* ptr : ptrs) {
+            EXPECT_FALSE(arena.view.resettable());
+            arena.view.deallocate(ptr, 16);
+        }
+        EXPECT_TRUE(arena.view.resettable());
+        arena.view.reset();
+    }
+}
+
+TEST(FastArena, RetireAndReclaim) {
+    TestArena arena{1024, 8};
+    void* a = arena.view.allocate(100, 16);
+    void* b = arena.view.allocate(16, 256);
+    void* c = arena.view.allocate(1, 16);
+
+    EXPECT_FALSE(arena.view.retire(a, 100).retired());
+    auto previous = arena.view.retire(c, 1);
+    EXPECT_TRUE(previous.retired());
+    EXPECT_EQ(previous.data(), 112u);
+    EXPECT_FALSE(arena.view.resettable());
+
+    arena.view.reclaim();
+    EXPECT_FALSE(arena.handle.retired.retired());
+    EXPECT_FALSE(arena.view.resettable());
+    EXPECT_FALSE(arena.view.retire(b, 16).retired());
+    arena.view.reclaim();
+    EXPECT_TRUE(arena.view.resettable());
+    arena.view.reset();
+    EXPECT_EQ(arena.view.allocate(1024, 16), arena.memory);
+}
+
+TEST(FastArena, RetiredArenas) {
+    TestArena a{64}, b{64};
+    RetireReclaimPtr word;
+    RetireReclaimView root{&word};
+    (void)root.retire_ptr(&a.handle, SimpleBackoff{}, FastArenaRetireOps{});
+    (void)root.retire_ptr(&b.handle, SimpleBackoff{}, FastArenaRetireOps{});
+
+    RetiredArenas arenas{root.reclaim().ptr<FastArena>()};
+    EXPECT_EQ(arenas.pop(), &b.handle);
+    EXPECT_EQ(b.handle.next_retired, nullptr);
+    EXPECT_EQ(arenas.pop(), &a.handle);
+    EXPECT_EQ(arenas.pop(), nullptr);
+}
+
+TEST(FastArena, RandomOperations) {
+    std::minstd_rand random{42};
+    for (uint64 num_records : {0, 100, 4000}) {
+        for (uint64 offset : {0, 16, 1040}) {
+            TestArena arena{1 << 16, num_records, offset};
+            std::vector<Allocation> allocations;
+            uint64 top = 0, freed = 0, records = 0;
+            for (uint i = 0; i < 20000; i++) {
+                if (random() % 100 < 52) {
+                    uint64 size = 1 + random() % (random() % 8 ? 256 : 8192);
+                    uint64 alignment = uint64{16} << random() % 9;
+                    uint64 start = align((uint64)arena.memory + top, alignment) - (uint64)arena.memory;
+                    bool fits = start + size <= arena.size;
+                    ASSERT_EQ(arena.view.can_allocate(size, alignment), fits);
+                    auto* ptr = (char*)arena.view.allocate(size, alignment);
+                    ASSERT_EQ(ptr, fits ? arena.memory + start : nullptr);
+                    if (fits) {
+                        freed += start - top;
+                        top = start + align(size, 16);
+                        if (++records == num_records) {
+                            freed += arena.size - top;
+                            top = arena.size;
+                        }
+                        allocations.push_back({ptr, size, (char)random()});
+                        allocations.back().fill();
+                    }
+                } else if (!allocations.empty()) {
+                    std::swap(allocations[random() % allocations.size()], allocations.back());
+                    Allocation allocation = allocations.back();
+                    allocations.pop_back();
+                    ASSERT_TRUE(allocation.intact());
+                    freed += align(allocation.size, 16);
+                    if (random() % 2) {
+                        arena.view.deallocate(allocation.ptr, allocation.size);
+                    } else {
+                        ASSERT_FALSE(arena.view.retire(allocation.ptr, allocation.size).retired());
+                        arena.view.reclaim();
+                    }
+                }
+                ASSERT_EQ(arena.handle.top, top);
+                ASSERT_EQ(arena.handle.freed, freed);
+                ASSERT_EQ(arena.view.resettable(), allocations.empty());
+                if (arena.view.resettable()) {
+                    arena.view.reset();
+                    top = freed = records = 0;
+                }
+                if (arena.view.remaining() < 1024) { // start over sooner than random frees do it
+                    for (Allocation& allocation : allocations) {
+                        ASSERT_TRUE(allocation.intact());
+                        arena.view.deallocate(allocation.ptr, allocation.size);
+                    }
+                    allocations.clear();
+                    arena.view.reset();
+                    top = freed = records = 0;
+                }
+            }
+        }
+    }
+}
+
+TEST(FastArenaDeathTest, InvalidFreeWithoutShadow) {
+    TestArena arena{1024};
+    auto* ptr = (char*)arena.view.allocate(64, 16);
+    (void)arena.view.allocate(64, 16);
+    // the address and the range are verified by both ways to free
+    for (bool retire : {false, true}) {
+        auto free = [&](void* ptr, uint64 size) {
+            retire ? (void)arena.view.retire(ptr, size) : arena.view.deallocate(ptr, size);
+        };
+        EXPECT_DEATH(free(ptr - 16, 16), "not allocated from the arena");
+        EXPECT_DEATH(free(ptr + 1024, 16), "not allocated from the arena");
+        EXPECT_DEATH(free(ptr, 1025), "not allocated from the arena");
+        EXPECT_DEATH(free(ptr, ~uint64{}), "not allocated from the arena");
+        EXPECT_DEATH(free(ptr + 8, 16), "pointer is not aligned");
+        EXPECT_ASSERT(free(ptr, 0), "size is zero");
+    }
+    // only the owner knows what is not allocated yet
+    EXPECT_DEATH(arena.view.deallocate(ptr + 128, 16), "not allocated from the arena");
+    EXPECT_DEATH(arena.view.deallocate(ptr, 129), "not allocated from the arena");
+}
+
+TEST(FastArenaDeathTest, FreedMoreThanAllocated) {
+    TestArena arena{1024};
+    void* ptr = arena.view.allocate(64, 16);
+    (void)arena.view.allocate(16, 16);
+    arena.view.deallocate(ptr, 64);
+    EXPECT_DEATH(arena.view.deallocate(ptr, 64), "more memory is freed than allocated");
+    EXPECT_DEATH({
+        (void)arena.view.retire(ptr, 64);
+        arena.view.reclaim();
+    }, "more memory is freed than allocated");
+}
+
+TEST(FastArenaDeathTest, InvalidFreeWithShadow) {
+    TestArena arena{1024, 16};
+    auto* ptr = (char*)arena.view.allocate(100, 16);
+    auto* aligned = (char*)arena.view.allocate(16, 256);
+    auto* freed = (char*)arena.view.allocate(16, 16);
+    arena.view.deallocate(freed, 16);
+    for (bool retire : {false, true}) {
+        auto free = [&](void* ptr, uint64 size) {
+            retire ? (void)arena.view.retire(ptr, size) : arena.view.deallocate(ptr, size);
+        };
+        EXPECT_DEATH(free(ptr + 16, 16), "invalid free: there is no allocation");
+        EXPECT_DEATH(free(aligned - 16, 16), "invalid free: there is no allocation"); // padding
+        // the rounded size is the same
+        EXPECT_DEATH(free(ptr, 101), "size mismatch");
+        EXPECT_DEATH(free(freed, 16), "double free");
+    }
+}
+
+TEST(FastArenaDeathTest, Misuse) {
+    TestArena arena{1024};
+    EXPECT_ASSERT((void)arena.view.allocate(0, 16), "size is zero");
+    EXPECT_ASSERT((void)arena.view.allocate(16, 48), "invalid alignment");
+    EXPECT_ASSERT((void)arena.view.allocate(16, 0), "invalid alignment");
+    EXPECT_DEATH(arena.view.reclaim(), "resource that is not retired");
+    (void)arena.view.allocate(16, 16);
+    EXPECT_DEATH(arena.view.reset(), "reset of an arena that is in use");
+}
+
+TEST(FastArenaDeathTest, UnusedMemoryIsPoisoned) {
+    if constexpr (conf_asan_enabled) {
+        TestArena arena{1024};
+        volatile char* memory = arena.memory;
+        EXPECT_DEATH(memory[0] = 1, "use-after-poison");
+        void* ptr = arena.view.allocate(20, 16);
+        memory[0] = 1;
+        memory[19] = 1;
+        EXPECT_DEATH(memory[20] = 1, "use-after-poison");
+        arena.view.deallocate(ptr, 20);
+        EXPECT_DEATH(memory[0] = 1, "use-after-poison");
+
+        ptr = arena.view.allocate(16, 16);
+        memory[32] = 1;
+        (void)arena.view.retire(ptr, 16);
+        EXPECT_DEATH(memory[32] = 1, "use-after-poison");
+        arena.view.reclaim();
+        arena.view.reset();
+        EXPECT_DEATH(memory[19] = 1, "use-after-poison");
+    }
+}
+
+// The owner allocates from several arenas and passes the memory to other threads, they verify the content and retire it.
+// Nothing but retire-reclaim synchronizes these threads with the owner, so tsan verifies its memory orders:
+// the slots are acquire-release only on the way from the owner.
+static void test_concurrent_retire(uint64 num_records) {
+    constexpr uint num_retiring = 4;
+    constexpr uint num_slots = 64;
+    constexpr uint64 num_allocations = 300000;
+
+    // stored at the beginning of an allocation
+    struct Content {
+        uint64 size;
+        uint64 value;
+
+        uint64* values() {
+            return (uint64*)this + 1;
+        }
+
+        uint64 num_values() const {
+            return size / 8 - 1;
+        }
+    };
+
+    Owner owner;
+    RetireReclaimView root{&owner.root};
+    TestArena arenas[] = {
+        TestArena{1 << 13, num_records, 0, &owner},
+        TestArena{1 << 13, num_records, 0, &owner},
+        TestArena{1 << 13, num_records, 0, &owner},
+    };
+    std::atomic<Content*> slots[num_slots]{};
+    std::atomic<bool> done{false};
+    uint64 num_resets = 0;
+
+    run_threads(num_retiring + 1, [&](uint thread) {
+        std::minstd_rand random{thread + 1};
+        if (thread < num_retiring) {
+            while (true) {
+                bool stop = done.load(std::memory_order_acquire);
+                bool found = false;
+                for (auto& slot : slots) {
+                    Content* content = slot.exchange(nullptr, std::memory_order_acquire);
+                    if (!content) {
+                        continue;
+                    }
+                    found = true;
+                    uint64 size = content->size;
+                    for (uint64 i = 0; i < content->num_values(); i++) {
+                        EXPECT_EQ(content->values()[i], content->value);
+                    }
+                    auto* arena = std::ranges::find_if(arenas, [&](TestArena& arena) {
+                        return arena.offset_of(content) < arena.size;
+                    });
+                    auto* arena_owner = arena->view.header().owner<Owner>();
+                    if (!arena->view.retire(content, size).retired()) {
+                        auto previous = RetireReclaimView{&arena_owner->root}
+                            .retire_ptr(&arena->handle, SimpleBackoff{}, FastArenaRetireOps{});
+                        EXPECT_TRUE(previous.retired());
+                    }
+                }
+                if (stop && !found) {
+                    return;
+                }
+            }
+        }
+
+        auto reclaim = [&] {
+            RetiredArenas retired{root.reclaim().ptr<FastArena>()};
+            while (FastArena* arena = retired.pop()) {
+                FastArenaView view{arena};
+                view.reclaim();
+                if (view.resettable()) {
+                    view.reset();
+                    num_resets++;
+                }
+            }
+        };
+        for (uint64 i = 0; i < num_allocations;) {
+            uint64 size = 16 + random() % 16 * 8;
+            uint64 alignment = uint64{16} << random() % 4;
+            auto* arena = std::ranges::find_if(arenas, [&](TestArena& arena) {
+                return arena.view.can_allocate(size, alignment);
+            });
+            if (arena == std::end(arenas)) {
+                reclaim();
+                std::this_thread::yield();
+                continue;
+            }
+            auto* content = (Content*)arena->view.allocate(size, alignment);
+            content->size = size;
+            for (uint64 j = 0; j < content->num_values(); j++) {
+                content->values()[j] = i;
+            }
+            i++;
+            auto& slot = slots[random() % num_slots];
+            if (slot.load(std::memory_order_relaxed)) {
+                arena->view.deallocate(content, size);
+                if (arena->view.resettable()) {
+                    arena->view.reset();
+                    num_resets++;
+                }
+            } else {
+                slot.store(content, std::memory_order_release);
+            }
+        }
+        done.store(true, std::memory_order_release);
+        while (!std::ranges::all_of(arenas, [](TestArena& arena) { return arena.view.resettable(); })) {
+            reclaim();
+            std::this_thread::yield();
+        }
+    });
+    EXPECT_GT(num_resets, 100u);
+    for (TestArena& arena : arenas) {
+        EXPECT_EQ(arena.handle.freed, arena.handle.top);
+        EXPECT_EQ(arena.handle.retired.raw, 0u);
+    }
+}
+
+TEST(FastArena, ConcurrentRetire) {
+    test_concurrent_retire(0);
+}
+
+TEST(FastArena, ConcurrentRetireWithShadow) {
+    test_concurrent_retire(1000);
+}
+
+TEST(FastArena, ConcurrentRetireWithSealing) {
+    test_concurrent_retire(40);
+}
