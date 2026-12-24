@@ -241,6 +241,11 @@ Known bug in the cuw3 test to avoid: the branches of the chaos test are swapped,
 ## arena
 
 A store keeps arenas of one arena allocator. Every arena is in exactly one place: current, or some list.
+The contract is in `arena/arena_store.hpp` together with the concept `ArenaStoreView`.
+
+- Only the current arena may be empty, it is never replaced while it is empty. Otherwise an empty arena could get into a list and
+  nobody would ever free to it, so it would never be returned.
+- `release` makes the arena current if there is none or if it has more than twice as much space left as the current one.
 
 ```cpp
 FastArena* acquire(uint64 size, uint64 alignment); // extracted arena that can serve the request, nullptr if none
@@ -251,9 +256,11 @@ uint64 num_arenas() const;
 ```
 
 - `arena/arena_list.hpp`, `ArenaList`: current arena + spare list + exhausted list. No cutoff, no alignment. The head of the spare
-  list is probed a bounded number of times. An arena goes to the exhausted list if the request is more than twice its remaining size.
+  list is probed a bounded number of times, arenas probed in vain go to the tail so that they do not hide the others.
+  An arena goes to the exhausted list if the request is more than twice its remaining size.
 - `arena/step_split.hpp`: pure math, size <-> bin index, short explanation from cuw3 with a diagram.
-  8 splits, 14 steps + zero step + 1 = 121 bins for any max chunk size of at least 2 MiB.
+  8 splits, 14 steps + zero step + 1 = 121 bins for any max chunk size of at least 2 MiB. The size is given to
+  `StepSplitBinsView::create`.
 - `arena/step_split_bins.hpp`, `StepSplitBins`: current arena + bins + bitmap. Search uses the worst case
   `size + alignment - conf_min_alignment` if `alignment > conf_min_alignment`, so a found bin always satisfies the request.
 - `arena/arena_allocator.hpp`, `ArenaAllocatorView<StoreView>`:
@@ -267,6 +274,7 @@ FastArena* take_idle();                                             // extracts 
 ```
 
 An arena that became resettable is reset. If it is the current one it stays in place, otherwise it is extracted and returned.
+`allocate_from` aborts if the arena cannot serve the request: the caller chooses an arena of a sufficient size.
 
 ## alloc
 

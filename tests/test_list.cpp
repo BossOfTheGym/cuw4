@@ -47,6 +47,15 @@ TEST(List, PushPop) {
     EXPECT_TRUE(list_empty(&list));
 }
 
+TEST(List, PushTail) {
+    ListEntry list, a, b, c;
+    list_init(&list);
+    list_push_tail(&list, &a);
+    list_push_tail(&list, &b);
+    list_push_head(&list, &c);
+    EXPECT_EQ(content(&list), (Entries{&c, &a, &b}));
+}
+
 TEST(List, EraseAnyPosition) {
     for (uint erased = 0; erased < 3; erased++) {
         ListEntry list, entries[3];
