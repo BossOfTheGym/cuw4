@@ -1,0 +1,116 @@
+#pragma once
+
+// Allocator: the state shared by all threads. It only puts the parts together, see tla_view.hpp and tla_registry.hpp for the operations.
+//
+// Everything lives in one area of memory. The allocator is at its beginning:
+//
+//     | allocator | metadata of rcas, links of tlas | tlas          | arena shadows | regions of the main rca | of the huge one |
+//     | committed                                   | committed when they are used                                              |
+//
+// Fork:
+// * private heap: the child gets a copy that may be inconsistent. It creates a new allocator and passes the old one as
+//   prev_abandoned. The abandoned allocator is used only to recognize its pointers, so its area must stay mapped.
+// * shared heap: the child uses the same allocator, but not the tlas of the parent.
+
+#include "cuw4/alloc/options.hpp"
+#include "cuw4/alloc/stats.hpp"
+#include "cuw4/alloc/thread_local_allocator.hpp"
+#include "cuw4/core/graveyard.hpp"
+#include "cuw4/core/region_chunk_allocator.hpp"
+#include "cuw4/core/slot_pool.hpp"
+#include "cuw4/sys/vmem.hpp"
+
+namespace cuw4 {
+    struct AreaPart {
+        uint64 offset{};
+        uint64 size{};
+    };
+
+    struct RcaAreaParts {
+        AreaPart handles{};
+        AreaPart links{};
+        AreaPart owners{};
+        AreaPart shadow{};
+        AreaPart regions{};
+    };
+
+    // This is the only place where the layout of the area is defined.
+    struct AllocatorLayout {
+        AreaPart allocator{};
+        RcaAreaParts rcas[num_rcas]{}; // empty parts if the rca is disabled
+        AreaPart tla_links{};
+        AreaPart tlas{};
+
+        uint64 committed_size{}; // beginning of the area
+        uint64 size{};
+        uint64 alignment{};
+    };
+
+    // options must be valid
+    AllocatorLayout allocator_layout(const AllocatorOptions& options);
+
+    // Derived from the options, checked on every allocation.
+    struct AllocatorLimits {
+        uint64 size_cutoff{};
+        uint64 max_alignment{};
+        uint64 max_alloc_size[num_arena_categories]{}; // zero if the rca is disabled
+    };
+
+    struct Allocator {
+        // immutable
+        AllocatorOptions options{};
+        AllocatorLayout layout{};
+        VMemRange area{};
+        Allocator* prev_abandoned{};
+        alignas(conf_cacheline) AllocatorLimits limits{};
+
+        RegionChunkAllocator rcas[num_rcas]{}; // indexed by RcaKind, a disabled rca is empty
+        SlotPool tlas{};
+        Graveyard graveyard{};
+        alignas(conf_cacheline) uint32 graveyard_hint{}; // atomic, incremented by every cleanup
+        uint32 orphan_hint{};                            // atomic, incremented with every inspected slot
+        uint64 abandoned_frees{};                        // atomic
+    };
+
+    struct AllocatorView {
+        // Options are validated, invalid sections are replaced by their defaults with a warning.
+        // Falsy view if there is not enough memory or address space.
+        static AllocatorView create(const AllocatorOptions& options, Allocator* prev_abandoned = nullptr);
+
+        // Releases the area with everything allocated from it. No thread may own a tla: a held lock must stay mapped.
+        void destroy();
+
+        // Falsy view if the rca is disabled.
+        RegionChunkAllocatorView rca(RcaKind kind) const;
+        // Falsy view if the pointer does not belong to the allocator.
+        RegionChunkAllocatorView find_rca(const void* ptr) const;
+        // Does the pointer belong to one of the abandoned allocators.
+        bool abandoned(const void* ptr) const;
+
+        SlotPoolView tlas() const {
+            return {&allocator->tlas};
+        }
+
+        GraveyardView graveyard() const {
+            return {&allocator->graveyard};
+        }
+
+        const AllocatorLimits& limits() const {
+            return allocator->limits;
+        }
+
+        // Looks through all tlas.
+        AllocatorStats stats() const;
+
+        explicit operator bool() const {
+            return allocator;
+        }
+
+        bool create_rca_(RcaKind kind, const RcaConfig& config);
+        Memory part_(const AreaPart& part) const;
+
+        Allocator* allocator{};
+    };
+}
+
+#include "cuw4/alloc/allocator.impl.hpp"

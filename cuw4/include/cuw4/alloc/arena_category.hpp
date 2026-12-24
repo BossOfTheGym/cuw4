@@ -1,0 +1,40 @@
+#pragma once
+
+// A category is a separate set of arenas, so allocations of different categories never share a chunk.
+// Huge takes chunks from the second rca, others take them from the main one.
+
+#include "cuw4/base/typedefs.hpp"
+#include "cuw4/core/chunk_header.hpp"
+
+namespace cuw4 {
+    enum class ArenaCategory : uint32 { General, ShortTerm, LongTerm, Huge };
+
+    inline constexpr uint32 num_arena_categories = 4;
+
+    enum class RcaKind : uint32 { Main, Huge };
+
+    inline constexpr uint32 num_rcas = 2;
+
+    constexpr RcaKind rca_kind(ArenaCategory category) {
+        return category == ArenaCategory::Huge ? RcaKind::Huge : RcaKind::Main;
+    }
+
+    // which arena allocator of the category
+    enum class ArenaKind : uint32 { Small, Large };
+
+    // Type of an arena stored in its header, tells which arena allocator the arena belongs to.
+    struct ArenaType {
+        static constexpr ArenaType from_raw(uint32 raw) {
+            return {(ArenaCategory)(raw / 2), (ArenaKind)(raw % 2)};
+        }
+
+        constexpr uint32 raw() const {
+            return (uint32)category * 2 + (uint32)kind;
+        }
+
+        ArenaCategory category{};
+        ArenaKind kind{};
+    };
+
+    static_assert(num_arena_categories * 2 <= ChunkHeader::num_types);
+}
