@@ -1,0 +1,44 @@
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+
+set(generated_include_dir ${CMAKE_CURRENT_BINARY_DIR}/include)
+set(package_dir ${CMAKE_INSTALL_LIBDIR}/cmake/cuw4)
+
+configure_file(config.hpp.in ${generated_include_dir}/cuw4/base/config.hpp @ONLY)
+
+file(GLOB_RECURSE headers CONFIGURE_DEPENDS include/*.hpp)
+file(GLOB sources CONFIGURE_DEPENDS src/*.cpp)
+
+if(CUW4_BUILD_SHARED)
+    add_library(cuw4 SHARED)
+else()
+    add_library(cuw4 STATIC)
+endif()
+add_library(cuw4::cuw4 ALIAS cuw4)
+
+target_sources(cuw4 PRIVATE ${sources} ${headers})
+target_compile_features(cuw4 PUBLIC cxx_std_20)
+target_compile_options(cuw4 PRIVATE -Wall -Wextra -fno-exceptions -fno-rtti)
+target_link_libraries(cuw4 PUBLIC Threads::Threads)
+target_include_directories(cuw4
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<BUILD_INTERFACE:${generated_include_dir}>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+)
+set_target_properties(cuw4 PROPERTIES
+    POSITION_INDEPENDENT_CODE ON
+    VERSION ${PROJECT_VERSION}
+    SOVERSION ${PROJECT_VERSION_MAJOR}
+)
+
+install(TARGETS cuw4 EXPORT cuw4Targets)
+install(DIRECTORY include/ ${generated_include_dir}/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(EXPORT cuw4Targets NAMESPACE cuw4:: DESTINATION ${package_dir})
+
+configure_package_config_file(Config.cmake.in cuw4Config.cmake INSTALL_DESTINATION ${package_dir})
+write_basic_package_version_file(cuw4ConfigVersion.cmake COMPATIBILITY SameMinorVersion)
+install(
+    FILES ${CMAKE_CURRENT_BINARY_DIR}/cuw4Config.cmake ${CMAKE_CURRENT_BINARY_DIR}/cuw4ConfigVersion.cmake
+    DESTINATION ${package_dir}
+)
