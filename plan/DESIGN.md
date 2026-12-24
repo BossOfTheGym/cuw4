@@ -220,11 +220,16 @@ kept. A process killed inside of `allocate` or `deallocate` loses one slot: it i
 ### graveyard, `core/graveyard.hpp`
 
 `GraveyardEntry {next, skip}` is embedded in the tla. `Graveyard`: `conf_graveyard_slots` cacheline-sized atomic pointer slots +
-overflow list (AtomicPushSnatchList) + dying list (AtomicPushSnatchList).
+overflow + dying list (AtomicPushSnatchList). The overflow is a queue of two AtomicPushSnatchLists: `incoming` and `outgoing`.
 
-`put_dead(entry, hint)`: CAS into an empty slot, otherwise overflow. `take_dead(hint)`: exchange from a slot, otherwise take one from
-the overflow and spread the rest over empty slots. `put_dying(entry)`, `snatch_dying()`, `next_dying(entry)`.
-Every element is handed to exactly one taker.
+`put_dead(entry, hint)`: CAS into an empty slot, otherwise overflow. `take_dead(hint)`: visits all slots and the overflow in a circle,
+hint selects the first place. Exchange from a slot; from the overflow one element is taken, the rest is spread over empty slots.
+`put_dying(entry)`, `snatch_dying()`, `next_dying(entry)`. Every element is handed to exactly one taker.
+
+- Whoever inspects dead elements and puts them back increments the hint every time, then every element is reached. If the overflow was
+  visited only when all slots are empty, or was a stack, 16 tlas with long-lived memory would hide all the others from cleaning.
+- `take_dead` may return nullptr while another thread moves elements.
+- A process killed while it holds a snatched list loses it: `snatch_dying`, or `take_dead` before the rest of the overflow is back.
 
 Known bug in the cuw3 test to avoid: the branches of the chaos test are swapped, elements are never put back.
 
