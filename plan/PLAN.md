@@ -3,6 +3,18 @@
 Every stage is done by a separate agent. Stages with the same number run in parallel, at most 4 agents at once.
 The coordinator starts agents, reviews reports, merges branches into `master` and starts the next number.
 
+## Coordinator
+
+The coordinator is the session the owner talks to. It keeps its context small and does not write the code itself.
+
+- Start: read `plan/`, check `git log`, `git worktree list` and the status table at the end of this file, continue from the first
+  unfinished stage. The owner approved running every stage by a separate agent, at most 4 at once.
+- Prompt for an agent: the stage name, the path of this repository, "follow `plan/PLAN.md`". Everything else is in the files.
+- After a stage: read the report, check the diff and run the tests yourself, merge into `master`, remove the worktree, update the
+  status table. Send problems back to the same agent.
+- Deviations from `DESIGN.md` are fixed in `DESIGN.md`. Changes of `TASK.md` need the approval of the owner.
+- The repository is local, there is no remote. Talk to the owner in Russian, everything in the repository is in English.
+
 ## Rules for every agent
 
 1. Read `plan/TASK.md`, `plan/DESIGN.md` and your stage here. Read the cuw3 files listed in your stage. cuw3 is read-only.
