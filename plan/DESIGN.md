@@ -206,6 +206,7 @@ Fixed-capacity pool of equally sized slots (tlas) committed on first use. Free s
 
 ```cpp
 struct SlotPoolConfig { uint64 slot_size, capacity; HeapSharing sharing; void* slots; void* links; };
+uint64 slot_pool_links_size(uint64 capacity);   // links must be committed and zeroed, slots must be reserved
 void* allocate();               // nullptr if exhausted or commit failed
 void deallocate(void* slot);
 uint32 index(const void* slot) const;
@@ -213,7 +214,8 @@ void* slot(uint32 index) const; // nullptr if the slot has never been committed
 uint32 used_bound() const;      // slots with a greater or equal index have never been used
 ```
 
-Slots stay committed and readable after deallocation.
+Slots stay committed and readable after deallocation. A slot is zeroed when it is allocated for the first time, later its content is
+kept. A process killed inside of `allocate` or `deallocate` loses one slot: it is neither free nor owned.
 
 ### graveyard, `core/graveyard.hpp`
 
