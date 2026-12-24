@@ -55,4 +55,20 @@ namespace cuw4 {
         __tsan_release(ptr);
 #endif
     }
+
+    // Between these calls tsan believes that a mutex held by the caller is released. tsan keeps its own copy of the state of mutexes
+    // in every process, it is wrong in a forked child if the mutex is shared between processes and held during fork.
+    inline void tsan_hide_lock([[maybe_unused]] void* mutex) {
+#if CUW4_TSAN_ENABLED_
+        __tsan_mutex_pre_unlock(mutex, 0);
+        __tsan_mutex_post_unlock(mutex, 0);
+#endif
+    }
+
+    inline void tsan_show_lock([[maybe_unused]] void* mutex) {
+#if CUW4_TSAN_ENABLED_
+        __tsan_mutex_pre_lock(mutex, __tsan_mutex_try_lock);
+        __tsan_mutex_post_lock(mutex, __tsan_mutex_try_lock, 0);
+#endif
+    }
 }

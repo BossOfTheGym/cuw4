@@ -85,6 +85,7 @@ bool vmem_populate(void* ptr, uint64 size); // MADV_POPULATE_WRITE: lack of huge
 
 - private: `mmap(PROT_NONE, MAP_PRIVATE|MAP_NORESERVE)`, commit = mprotect(RW), decommit = MADV_DONTNEED + mprotect(NONE).
 - shared: `mmap(RW, MAP_SHARED|MAP_NORESERVE)`. mprotect is per process, so commit is a no-op, decommit = MADV_REMOVE.
+  The mapping starts exactly at the aligned address: shared memory gets transparent huge pages only if its offset is aligned too.
 - hugetlb: whole region mapped up front with NORESERVE, commit = `vmem_populate`, never decommitted.
 - `huge_pages.hpp`: `const HugePageSizes& system_huge_page_sizes()`, scans `/sys/kernel/mm/hugepages` with open/getdents64
   (opendir allocates), cached in a function static. `HugePageSizes { uint64 sizes_log2[8]; uint64 count; bool contains(uint64) }`.
@@ -92,8 +93,9 @@ bool vmem_populate(void* ptr, uint64 size); // MADV_POPULATE_WRITE: lack of huge
 - `file.hpp`: `FileContent read_file(const char* path)`: fstat, vmem allocation of the file size, read loop, `text()` as
   `std::string_view`, `release()`.
 - `robust_lock.hpp`: `RobustLock` over a robust pthread mutex, process-shared if the heap is shared.
-  `RobustLockView::create`, `try_lock() -> RobustLockStatus {Acquired, OwnerDead, Busy}`, `unlock()`.
+  `RobustLockView::create(memory, sharing)`, `try_lock() -> RobustLockStatus {Acquired, OwnerDead, Busy}`, `unlock()`.
   OwnerDead means the caller owns the lock and the mutex is already made consistent. Calls `tsan_acquire(lock)` on OwnerDead.
+  A held lock is hidden from tsan (`tsan_hide_lock`): a forked child inherits a copy of its state that is never updated.
 
 ## atomic
 
