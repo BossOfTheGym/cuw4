@@ -6,6 +6,7 @@
 //                     updates would be lost.
 // * copy_counters     may run concurrently with all of the above. Every field is a value the counter really had, but the
 //                     fields are read one by one, so relations between them (allocated >= freed) are not guaranteed.
+// * reset_counters    a modification like counter_*, sets every field to zero.
 
 #include <array>
 #include <atomic>
@@ -35,10 +36,11 @@ namespace cuw4 {
 
     // T consists of uint64 fields only, nested structs and arrays of them are allowed
     template<class T>
-    T copy_counters(const T& counters) {
-        static_assert(std::is_trivially_copyable_v<T> && std::has_unique_object_representations_v<T>);
-        static_assert(alignof(T) == alignof(uint64) && sizeof(T) % sizeof(uint64) == 0);
+    concept CounterStruct = std::is_trivially_copyable_v<T> && std::has_unique_object_representations_v<T>
+        && alignof(T) == alignof(uint64) && sizeof(T) % sizeof(uint64) == 0;
 
+    template<CounterStruct T>
+    T copy_counters(const T& counters) {
         std::array<uint64, sizeof(T) / sizeof(uint64)> copy;
         // atomic_ref does not accept const objects in C++20, nothing is written
         auto* fields = (uint64*)&counters;
@@ -46,5 +48,13 @@ namespace cuw4 {
             copy[i] = std::atomic_ref{fields[i]}.load(std::memory_order_relaxed);
         }
         return std::bit_cast<T>(copy);
+    }
+
+    template<CounterStruct T>
+    void reset_counters(T& counters) {
+        auto* fields = (uint64*)&counters;
+        for (uint64 i = 0; i < sizeof(T) / sizeof(uint64); i++) {
+            std::atomic_ref{fields[i]}.store(0, std::memory_order_relaxed);
+        }
     }
 }

@@ -46,6 +46,12 @@ TEST(Counter, CopyTakesEveryField) {
     EXPECT_EQ(copy_counters(stats), stats);
 }
 
+TEST(Counter, ResetClearsEveryField) {
+    Stats stats{1, {{2, 3}, {4, 5}, {6, 7}}, 8};
+    reset_counters(stats);
+    EXPECT_EQ(stats, Stats{});
+}
+
 TEST(Counter, SharedUpdatesAreNotLost) {
     constexpr uint num_threads = 8;
     constexpr uint64 num_ops = 100000;
