@@ -90,7 +90,7 @@ bool vmem_populate(void* ptr, uint64 size); // MADV_POPULATE_WRITE: lack of huge
   (opendir allocates), cached in a function static. `HugePageSizes { uint64 sizes_log2[8]; uint64 count; bool contains(uint64) }`.
   The parsing of a directory name is a separate testable function.
 - `file.hpp`: `FileContent read_file(const char* path)`: fstat, vmem allocation of the file size, read loop, `text()` as
-  `std::string_view`, `release()`.
+  `std::string_view`, `release()`. Falsy with errno on failure, an empty file is a success.
 - `robust_lock.hpp`: `RobustLock` over a robust pthread mutex, process-shared if the heap is shared.
   `RobustLockView::create`, `try_lock() -> RobustLockStatus {Acquired, OwnerDead, Busy}`, `unlock()`.
   OwnerDead means the caller owns the lock and the mutex is already made consistent. Calls `tsan_acquire(lock)` on OwnerDead.
@@ -162,6 +162,8 @@ a free may come from any thread. `record_alloc(rel_addr, size)`, `record_free(re
 ### rca, `core/region_specs.hpp`, `core/region_pools.hpp`, `core/region_chunk_allocator.hpp`, `core/chunk_shadow.hpp`
 
 ```cpp
+// core/rca_config.hpp, together with RcaDiagnostics and
+// const char* rca_config_error(const RcaConfig&): the reason why the config is invalid or nullptr
 struct RcaConfig {                    // the same struct describes both rcas
     uint64 region_size_log2, min_chunk_size_log2, max_chunk_size_log2, splits_log2, page_size_log2;
     bool retain;
@@ -251,10 +253,13 @@ An arena that became resettable is reset. If it is the current one it stays in p
 
 ### options, `alloc/options.hpp`, `alloc/config_parser.hpp`
 
-`parse_config(std::string_view text, Handler&& handler)`: generic parser, calls `handler(ConfigEntry {section, key, value, line})`,
-reports malformed lines through the same interface or a separate callback, never aborts.
-`AllocatorOptions` has defaults equal to `cuw4.conf`. `load_options(const char* path)`. An unknown key or a bad value produces a warning with
-the line number and keeps the default. `validate` is per section: an invalid section falls back to its defaults with a warning.
+`parse_config(std::string_view text, Handler&& handler)`: generic parser, calls `handler(ConfigEntry {section, key, value, line, error})`,
+`error` is not null for a malformed line. Never aborts.
+`AllocatorOptions { allocator, reclaim, rca, rca_huge { enabled, config }, diagnostics }` has defaults equal to `cuw4.conf`.
+`load_options(const char* path)`, `load_options_from_environment()`. An unknown key or a bad value produces a warning with
+the line number and keeps the default. `validate_options` is per section: an invalid section falls back to its defaults with a warning.
+`visit_options` is the only list of keys. Limits are described in `cuw4.conf`. `size_cutoff_log2` and `max_alignment_log2` never exceed
+the smallest chunk size of the enabled rcas.
 
 | section | keys (default) |
 | --- | --- |
