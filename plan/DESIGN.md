@@ -39,25 +39,28 @@ Only the api layer has global state and `.cpp` files. Everything else is header-
 - `conf.hpp`: compile-time constants. `conf_cacheline = 64`, `conf_min_alloc_size = 16`, `conf_min_alignment = 16`,
   `conf_handle_size = 128`, `conf_max_regions = 8`, `conf_max_splits_log2 = 4`, `conf_owner_alignment = 64`,
   `conf_max_chunk_size_log2 = 30`, `conf_checks_enabled`.
-- `raw_io.hpp`: `RawMessage` builds a message in a fixed stack buffer (`append(std::string_view)`, `append(uint64)`,
-  `append_hex(uint64)`, `append(const void*)`, truncates on overflow) and writes it with write(2): `write_to(int fd)`.
+- `raw_io.hpp`: `RawMessage` builds a message in a fixed stack buffer (`append(std::string_view)`, `append(const char*)`,
+  `append(uint64)`, `append_hex(uint64)`, `append(const void*)`, truncates on overflow), `text()` returns it, `write_to(int fd)`
+  writes it with write(2).
 - `assert.hpp`:
   - `CUW4_CHECK(cond, msg)`: critical, always enabled, aborts with file, line, condition and message.
   - `CUW4_ABORT(msg)`: always enabled, noreturn.
   - `CUW4_ASSERT(cond, msg)`: enabled by `CUW4_ENABLE_CHECKS`. When disabled the condition is type-checked, not evaluated.
   - `CUW4_FAILS(cond, msg)`: expression equal to `!(cond)`, always evaluated, reports the failure only when checks are enabled.
     Used as `if (CUW4_FAILS(memory.fits<T>(), "invalid memory")) { return {}; }`, so control flow never depends on the build.
-  - `warn(msg)` style function for non-fatal messages.
+  - `warn(std::string_view msg)`: non-fatal message. Composed messages: `warn(message.text())`.
 - `sanitizers.hpp`: `poison_memory(ptr, size)`, `unpoison_memory(ptr, size)`, `tsan_acquire(ptr)`, `tsan_release(ptr)`,
   no-ops without the corresponding sanitizer. `conf_asan_enabled`, `conf_tsan_enabled`.
 - `bits.hpp`: from cuw3 `funcs.hpp`: `is_pow2`, `intlog2`, `intpow2`, `mulpow2`, `divpow2`, `modpow2`, `align`, `align_down`,
-  `is_aligned`, `is_alignment`, bitmasks. Only what is used.
+  `is_aligned`, `is_alignment`, `bitmask`. Only what is used. Binary operations are done in the common type of the arguments.
 - `ptr.hpp`: `advance_ptr`, `subptr`, `field_to_obj` + `cuw4_field_to_obj`, `PackedPtr<bits>`: pointer + small data in low bits.
 - `memory.hpp`: `Memory {ptr, size}` with `from`, `fits<T>()`, `fits(size, alignment)`.
 - `acquired.hpp`: `Acquired<T>` replaces AcquiredResource: optional-like (`explicit operator bool`, `*`, `->`) with a reason when
   empty: `Acquired<T>::none()` (nothing available), `Acquired<T>::invalid()` (bad request).
-- `list.hpp`: intrusive doubly linked list from cuw3, reduced to what is used. `bitmap.hpp`: from cuw3, same rule.
-- `backoff.hpp`: from cuw3.
+- `list.hpp`: intrusive doubly linked list from cuw3, reduced to what is used: `ListEntry`, plain pointers, no ops.
+  Entries that are not in a list are zeroed. Getters return nullptr when there is no entry.
+- `bitmap.hpp`: `Bitmap<bit_capacity>` from cuw3, same rule: `set`, `unset`, `get`, `get_first_set(start)`.
+- `backoff.hpp`: `SimpleBackoff` from cuw3.
 
 ## sys
 
