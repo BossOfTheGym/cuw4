@@ -1,0 +1,334 @@
+# cuw4: design
+
+Interfaces below are the agreement between stages that are developed in parallel. Names and semantics are binding.
+Private helpers are up to the author. If an interface turns out to be wrong, change it here in the same commit and say so
+in the report.
+
+## Style
+
+- Namespace `cuw4`, macros `CUW4_*`. C++20, gcc and clang, no exceptions, no RTTI, no iostream, no allocation.
+- 4 spaces, `PascalCase` types, `snake_case` functions and fields, `conf_*` constants, trailing `_` for internal functions.
+- `struct Thing` is data. `struct ThingView { ...; Thing* thing{}; }` is functionality. Trivial accessors may stay in the data.
+- `ThingView::create(Memory memory, const ThingConfig& config) -> ThingView`, falsy view on failure. Views convert to bool.
+- Shared fields are plain fields accessed through `std::atomic_ref`. Every shared field has a comment `// atomic`.
+- Memory orders are explicit and justified by a short comment where it is not obvious.
+- Comments explain why, not what. State contracts at the top of the file. No banners, no history, no jokes.
+- `file.hpp`: declarations and contracts. `file.impl.hpp`: definitions (`inline` or templates). Tiny headers may skip the impl.
+- Headers use `#include "cuw4/<layer>/<file>.hpp"`.
+
+## Layers
+
+A layer may include only layers above it in this list.
+
+| layer | directory | content |
+| --- | --- | --- |
+| base | `cuw4/include/cuw4/base` | types, config, macros, bits, pointers, list, bitmap, raw io |
+| sys | `.../sys` | vmem, huge pages, file reading, robust lock |
+| atomic | `.../atomic` | lock-free lists and stacks, relaxed counters |
+| core | `.../core` | chunk header, retire-reclaim, fast arena, arena shadow, rca, chunk shadow, slot pool, graveyard |
+| arena | `.../arena` | arena stores (list, step-split bins) and the arena allocator template |
+| alloc | `.../alloc` | options, stats, tla, allocator, glue views |
+| api | `cuw4.hpp`, `cuw4/src` | process state, thread guard, fork handlers, public C interface |
+
+Only the api layer has global state and `.cpp` files. Everything else is header-only and testable in isolation.
+
+## base
+
+- `typedefs.hpp`: `uint8..uint64`, `int8..int64`, `uint`, `uintptr`, `ptrdiff`, concepts `Integer`, `UnsignedInteger`.
+- `config.hpp`: generated from `config.hpp.in`. `CUW4_VERSION*`, `CUW4_ENABLE_CHECKS` (0/1), `CUW4_BUILD_TYPE`.
+- `conf.hpp`: compile-time constants. `conf_cacheline = 64`, `conf_min_alloc_size = 16`, `conf_min_alignment = 16`,
+  `conf_handle_size = 128`, `conf_max_regions = 8`, `conf_max_splits_log2 = 4`, `conf_owner_alignment = 64`,
+  `conf_max_chunk_size_log2 = 30`, `conf_checks_enabled`.
+- `raw_io.hpp`: `RawMessage` builds a message in a fixed stack buffer (`append(std::string_view)`, `append(uint64)`,
+  `append_hex(uint64)`, `append(const void*)`, truncates on overflow) and writes it with write(2): `write_to(int fd)`.
+- `assert.hpp`:
+  - `CUW4_CHECK(cond, msg)`: critical, always enabled, aborts with file, line, condition and message.
+  - `CUW4_ABORT(msg)`: always enabled, noreturn.
+  - `CUW4_ASSERT(cond, msg)`: enabled by `CUW4_ENABLE_CHECKS`. When disabled the condition is type-checked, not evaluated.
+  - `CUW4_FAILS(cond, msg)`: expression equal to `!(cond)`, always evaluated, reports the failure only when checks are enabled.
+    Used as `if (CUW4_FAILS(memory.fits<T>(), "invalid memory")) { return {}; }`, so control flow never depends on the build.
+  - `warn(msg)` style function for non-fatal messages.
+- `sanitizers.hpp`: `poison_memory(ptr, size)`, `unpoison_memory(ptr, size)`, `tsan_acquire(ptr)`, `tsan_release(ptr)`,
+  no-ops without the corresponding sanitizer. `conf_asan_enabled`, `conf_tsan_enabled`.
+- `bits.hpp`: from cuw3 `funcs.hpp`: `is_pow2`, `intlog2`, `intpow2`, `mulpow2`, `divpow2`, `modpow2`, `align`, `align_down`,
+  `is_aligned`, `is_alignment`, bitmasks. Only what is used.
+- `ptr.hpp`: `advance_ptr`, `subptr`, `field_to_obj` + `cuw4_field_to_obj`, `PackedPtr<bits>`: pointer + small data in low bits.
+- `memory.hpp`: `Memory {ptr, size}` with `from`, `fits<T>()`, `fits(size, alignment)`.
+- `acquired.hpp`: `Acquired<T>` replaces AcquiredResource: optional-like (`explicit operator bool`, `*`, `->`) with a reason when
+  empty: `Acquired<T>::none()` (nothing available), `Acquired<T>::invalid()` (bad request).
+- `list.hpp`: intrusive doubly linked list from cuw3, reduced to what is used. `bitmap.hpp`: from cuw3, same rule.
+- `backoff.hpp`: from cuw3.
+
+## sys
+
+```cpp
+enum class HeapSharing : uint32 { Private, Shared };
+
+// kind of pages that back a range
+enum class VMemPages : uint32 { Regular, TransparentHuge, HugeTlb };
+
+struct VMemRange { void* ptr{}; uint64 size{}; };
+
+uint64 vmem_page_size();
+VMemRange vmem_reserve(uint64 size, uint64 alignment, HeapSharing sharing); // empty on failure
+bool vmem_release(VMemRange range);
+bool vmem_commit(void* ptr, uint64 size, HeapSharing sharing);
+bool vmem_decommit(void* ptr, uint64 size, HeapSharing sharing);
+bool vmem_advise_huge(void* ptr, uint64 size);
+// replaces a part of a shared reserved range by an explicit hugetlb mapping
+bool vmem_map_hugetlb(void* ptr, uint64 size, uint64 page_size_log2);
+bool vmem_populate(void* ptr, uint64 size); // MADV_POPULATE_WRITE: lack of huge pages is an error, not SIGBUS
+```
+
+- private: `mmap(PROT_NONE, MAP_PRIVATE|MAP_NORESERVE)`, commit = mprotect(RW), decommit = MADV_DONTNEED + mprotect(NONE).
+- shared: `mmap(RW, MAP_SHARED|MAP_NORESERVE)`. mprotect is per process, so commit is a no-op, decommit = MADV_REMOVE.
+- hugetlb: whole region mapped up front with NORESERVE, commit = `vmem_populate`, never decommitted.
+- `huge_pages.hpp`: `const HugePageSizes& system_huge_page_sizes()`, scans `/sys/kernel/mm/hugepages` with open/getdents64
+  (opendir allocates), cached in a function static. `HugePageSizes { uint64 sizes_log2[8]; uint64 count; bool contains(uint64) }`.
+  The parsing of a directory name is a separate testable function.
+- `file.hpp`: `FileContent read_file(const char* path)`: fstat, vmem allocation of the file size, read loop, `text()` as
+  `std::string_view`, `release()`.
+- `robust_lock.hpp`: `RobustLock` over a robust pthread mutex, process-shared if the heap is shared.
+  `RobustLockView::create`, `try_lock() -> RobustLockStatus {Acquired, OwnerDead, Busy}`, `unlock()`.
+  OwnerDead means the caller owns the lock and the mutex is already made consistent. Calls `tsan_acquire(lock)` on OwnerDead.
+
+## atomic
+
+- `atomic_list.hpp`: `AtomicListView<Traits>`: versioned 32+32 Treiber stack over indices, `push(node, backoff, ops)`,
+  `pop(backoff, ops)`. Nodes must always stay readable. Keep the ABA note.
+- `atomic_bump_stack.hpp`: `AtomicBumpStackView<Traits>`: `bump()`.
+- `atomic_push_snatch_list.hpp`: `AtomicPushSnatchList<Traits>`: `push(list_head, ...)`, `snatch()`, skip pointers as in cuw3.
+- `counter.hpp`: `counter_add(uint64&, uint64)` / `counter_sub` for a single writer (relaxed load + store),
+  `shared_counter_add` / `shared_counter_sub` (relaxed fetch_add), `copy_counters<T>(const T&) -> T`: field by field relaxed copy
+  of a struct that consists of uint64 fields only.
+
+## core
+
+### chunk header, `core/chunk_header.hpp`
+
+`ChunkHeader`: owner pointer + 6-bit type, first field of every chunk handle. Written before the chunk is published, immutable
+while it is live, so reads are not atomic. Keep this contract in the comment.
+
+### retire-reclaim, `core/retire_reclaim.hpp`
+
+Port of cuw3 with one flag (`retired`). `RetireReclaimPtr` = 64-bit word, `RetireReclaimView { RetireReclaimPtr* entry; }`:
+
+```cpp
+RetireReclaimPtr reclaim();        // takes the content, keeps the retired flag
+RetireReclaimPtr reclaim_reset();  // takes the content, resets the flag
+bool try_reset();                  // resets the flag if there is no content
+RetireReclaimPtr retire_ptr(void* resource, Backoff&&, Ops&&); // returns the previous value
+RetireReclaimPtr retire_data(uint64 amount, Backoff&&);
+bool any_retired() const;
+```
+
+Rewrite the explanation from cuw3: short, structured, complete.
+
+### fast arena, `core/fast_arena.hpp`
+
+`FastArena` is 128 bytes and lives in the chunk handle. Read-mostly cacheline: header, retire word, next retired, sizes.
+Volatile cacheline: list entry, `top`, `freed`, memory, size, shadow pointer (nullptr when diagnostics are off).
+
+```cpp
+struct FastArenaConfig { void* owner; uint32 type; void* memory; uint64 memory_size; Memory shadow; };
+
+void* allocate(uint64 size, uint64 alignment); // nullptr if it does not fit
+bool can_allocate(uint64 size, uint64 alignment) const;
+void deallocate(void* ptr, uint64 size);       // owner
+RetireReclaimPtr retire(void* ptr, uint64 size); // not owner
+void reclaim();                                // owner: moves the retired amount to freed
+void reset();                                  // requires resettable()
+bool resettable() const;                       // freed == top
+bool empty() const;                            // top == 0
+uint64 remaining() const;
+```
+
+- Sizes are rounded up to `conf_min_alignment` inside. `top` is always a multiple of it.
+- Alignment padding goes to `freed`. `freed <= top` is a critical check.
+- When the shadow runs out of records the arena is sealed: the rest of the memory goes to `top` and `freed`,
+  so `remaining() == 0` and no other code has to know about the shadow.
+- asan: the memory is poisoned on creation and on free, unpoisoned on allocation.
+
+### arena shadow, `core/arena_shadow.hpp`
+
+`ArenaShadowEntry`: 64 bits: `rel_addr:31, size:31, in_use:1, reserved:1`. `ArenaShadow`: count, capacity, entries.
+Entries are appended by the owner in ascending address order, so a free is a binary search. `in_use` is changed atomically because
+a free may come from any thread. `record_alloc(rel_addr, size)`, `record_free(rel_addr, size) -> ArenaShadowStatus
+{Ok, InvalidFree, SizeMismatch, DoubleFree}`, `full()`, `reset()`. The arena turns a bad status into an abort with a clear message.
+
+### rca, `core/region_specs.hpp`, `core/region_pools.hpp`, `core/region_chunk_allocator.hpp`, `core/chunk_shadow.hpp`
+
+```cpp
+struct RcaConfig {                    // the same struct describes both rcas
+    uint64 region_size_log2, min_chunk_size_log2, max_chunk_size_log2, splits_log2, page_size_log2;
+    bool retain;
+};
+struct ChunkLocation { uint32 region, chunk, handle; };
+struct Chunk { void* memory; uint64 size; Memory handle; Memory shadow; ChunkLocation location; explicit operator bool; };
+
+// memory the rca lives in, carved out of the area by the caller
+struct RcaLayout { uint64 regions_size, regions_alignment, handles_size, links_size, shadow_size, owners_size; };
+RcaLayout rca_layout(const RcaConfig&, const RcaDiagnostics&);
+
+Chunk allocate(uint32 region, uint32 hint);   // committed chunk or empty
+void deallocate(const Chunk& chunk);          // decommits unless retain
+Chunk locate(const void* ptr) const;          // ptr must belong to the rca
+bool owns(const void* ptr) const;
+uint32 find_region(uint64 size) const;        // smallest chunk that fits, num_regions if none
+uint64 max_chunk_size() const;
+RcaStats stats() const;
+```
+
+- One region per chunk size, all regions have equal size, so everything is found with shifts.
+- A chunk is aligned to its size. A handle is a 128-byte cell with the same index as the chunk.
+- Splits are internal. `hint` (tla id) selects where to start. The split of a chunk is computed from its index.
+- `ChunkLink { uint32 next; uint32 committed; }` per chunk. `committed` belongs to whoever owns the chunk exclusively. A chunk is
+  committed on allocation only if it is not committed yet. If commit fails the chunk goes back and the allocation fails.
+- The arena shadow of a chunk (`chunk_size >> (shadow_alloc_size_log2 - 3)`, rounded up to a page) is committed together with it.
+- Chunk shadow: array of owners, `set_owner(handle, owner)` / `reset_owner(handle, owner)` / `owner(handle)`, critical checks.
+- `RcaStats`: per region: total, used, committed chunks. Shared counters, updated only on chunk allocation and deallocation.
+
+### slot pool, `core/slot_pool.hpp`
+
+Fixed-capacity pool of equally sized slots (tlas) committed on first use. Free slots are kept in an atomic list.
+
+```cpp
+struct SlotPoolConfig { uint64 slot_size, capacity; HeapSharing sharing; void* slots; void* links; };
+void* allocate();               // nullptr if exhausted or commit failed
+void deallocate(void* slot);
+uint32 index(const void* slot) const;
+void* slot(uint32 index) const; // nullptr if the slot has never been committed
+uint32 used_bound() const;      // slots with a greater or equal index have never been used
+```
+
+Slots stay committed and readable after deallocation.
+
+### graveyard, `core/graveyard.hpp`
+
+`GraveyardEntry {next, skip}` is embedded in the tla. `Graveyard`: `conf_graveyard_slots` cacheline-sized atomic pointer slots +
+overflow list (AtomicPushSnatchList) + dying list (AtomicPushSnatchList).
+
+`put_dead(entry, hint)`: CAS into an empty slot, otherwise overflow. `take_dead(hint)`: exchange from a slot, otherwise take one from
+the overflow and spread the rest over empty slots. `put_dying(entry)`, `snatch_dying()`, `next_dying(entry)`.
+Every element is handed to exactly one taker.
+
+Known bug in the cuw3 test to avoid: the branches of the chaos test are swapped, elements are never put back.
+
+## arena
+
+A store keeps arenas of one arena allocator. Every arena is in exactly one place: current, or some list.
+
+```cpp
+FastArena* acquire(uint64 size, uint64 alignment); // extracted arena that can serve the request, nullptr if none
+void release(FastArena* arena);                    // puts it back
+void extract(FastArena* arena);
+FastArena* current() const;
+uint64 num_arenas() const;
+```
+
+- `arena/arena_list.hpp`, `ArenaList`: current arena + spare list + exhausted list. No cutoff, no alignment. The head of the spare
+  list is probed a bounded number of times. An arena goes to the exhausted list if the request is more than twice its remaining size.
+- `arena/step_split.hpp`: pure math, size <-> bin index, short explanation from cuw3 with a diagram.
+  8 splits, 14 steps + zero step + 1 = 121 bins for any max chunk size of at least 2 MiB.
+- `arena/step_split_bins.hpp`, `StepSplitBins`: current arena + bins + bitmap. Search uses the worst case
+  `size + alignment - conf_min_alignment` if `alignment > conf_min_alignment`, so a found bin always satisfies the request.
+- `arena/arena_allocator.hpp`, `ArenaAllocatorView<StoreView>`:
+
+```cpp
+void* allocate(uint64 size, uint64 alignment);                      // nullptr: a new arena is needed
+void* allocate_from(FastArena* arena, uint64 size, uint64 alignment); // new arena, becomes a part of the store
+FastArena* deallocate(FastArena* arena, void* ptr, uint64 size);    // returns the arena if it is not needed anymore
+FastArena* reclaim(FastArena* arena);                               // same, for retired memory
+FastArena* take_idle();                                             // extracts the empty current arena, if any
+```
+
+An arena that became resettable is reset. If it is the current one it stays in place, otherwise it is extracted and returned.
+
+## alloc
+
+### options, `alloc/options.hpp`, `alloc/config_parser.hpp`
+
+`parse_config(std::string_view text, Handler&& handler)`: generic parser, calls `handler(ConfigEntry {section, key, value, line})`,
+reports malformed lines through the same interface or a separate callback, never aborts.
+`AllocatorOptions` has defaults equal to `cuw4.conf`. `load_options(const char* path)`. An unknown key or a bad value produces a warning with
+the line number and keeps the default. `validate` is per section: an invalid section falls back to its defaults with a warning.
+
+| section | keys (default) |
+| --- | --- |
+| `[allocator]` | `heap_sharing` (private), `max_threads` (1024), `size_cutoff_log2` (14), `max_alignment_log2` (12), `max_cached_size_log2` (26) |
+| `[reclaim]` | `retired_period` (64), `dead_period` (1024), `max_arenas_per_reclaim` (64) |
+| `[rca]` | `region_size_log2` (36), `min_chunk_size_log2` (21), `max_chunk_size_log2` (26), `splits_log2` (4), `retain` (off) |
+| `[rca_huge]` | `enabled` (off), `page_size_log2` (30), `region_size_log2` (36), `min_chunk_size_log2` (30), `max_chunk_size_log2` (30), `splits_log2` (0), `retain` (on) |
+| `[diagnostics]` | `arena_shadow` (off), `shadow_alloc_size_log2` (6), `chunk_shadow` (off) |
+
+Environment variable: `CUW4_CONFIG` (read with `secure_getenv`).
+`page_size_log2`: 12 regular, 21 transparent huge pages, other values hugetlb.
+
+### tla, `alloc/thread_local_allocator.hpp`
+
+Persistent part (survives reuse of the slot): robust lock, id, `state` (atomic), `busy`.
+Rest: graveyard entry, retire root (always has the retired flag set) + postponed list, arena allocators, cached chunks, counters, stats.
+
+- `ArenaCategory { General, ShortTerm, LongTerm, Huge }`. Each has `ArenaList small` and `StepSplitBins large`.
+  Arena type = category * 2 + kind. `Huge` takes chunks from the second rca, others from the first one.
+- `TlaState { Free, Alive, Dying, Dead, Cleaning, Corrupted }`.
+- `ThreadStats`: allocated/freed bytes and count, remotely freed bytes and count (done by this thread for others), reclaimed bytes and
+  count of arenas, postponed arenas, chunks per category, chunk bytes, cached chunks. Operation counters are reset on adoption.
+
+### allocator, `alloc/allocator.hpp`
+
+`Allocator` is at the beginning of the area: options, area range, layout, two rcas, slot pool, graveyard, `prev_abandoned`, global stats.
+`AllocatorView::create(options, prev_abandoned)`, `destroy`. The layout of the area is computed in one place:
+allocator, metadata, tla slots, shadows, regions of rca, regions of rca_huge.
+`AllocatorStats`: `RcaStats` of both rcas, chunks per category, tla slots used, corrupted tlas, abandoned frees.
+
+### glue
+
+- `alloc/tla_view.hpp`, `TlaMemoryView { Allocator*, ThreadLocalAllocator* }`: allocate, deallocate, chunk cache, reclaim, release of idle memory.
+  - Validation: size <= max allocation, alignment is a power of two and <= max alignment. Size 0 is treated as 1.
+  - `small` is used if both size and alignment are <= cutoff.
+  - No arena: reclaim retired memory and retry, then cached chunk, then rca. Chunk demand grows with the memory owned by the tla.
+  - tla == nullptr on free is valid: the free is always remote then.
+  - Free: `owns` of rca, then rca_huge, then the chain of `prev_abandoned` (counted no-op), otherwise abort.
+- `alloc/tla_registry.hpp`, `TlaRegistryView { Allocator* }`: `acquire()`, `retire(tla)`, `cleanup(hint)`.
+  - acquire: dead tla from the graveyard, then dying ones, then an orphan, then a new slot.
+  - retire (thread guard died): release idle memory, state Dying, put into the dying list. The thread may continue to use the tla,
+    it still holds the lock.
+  - cleanup: promote dying tlas whose owner is dead, clean one dead tla, check one slot for an orphan
+    (state Alive or Cleaning, but the owner is dead: guard did not run or the process was killed).
+  - Whoever gets a tla of a dead owner checks `busy`: 1 means Corrupted, unlock and forget.
+  - Cleaning is done with the lock held and `busy` set. An empty tla goes back to the pool, otherwise to the graveyard.
+
+## api
+
+`cuw4.hpp`, extern "C":
+
+```cpp
+void* cuw4_alloc(uint64_t size, uint64_t alignment);
+void* cuw4_alloc_short_term(uint64_t size, uint64_t alignment);
+void* cuw4_alloc_long_term(uint64_t size, uint64_t alignment);
+void* cuw4_alloc_huge(uint64_t size, uint64_t alignment);   // second rca, nullptr if disabled
+void  cuw4_free(void* ptr, uint64_t size, uint64_t alignment); // any of the above, nullptr is ignored
+
+cuw4_handle cuw4_alloc_handle(uint64_t size, uint64_t alignment); // 16 bytes
+void cuw4_free_handle(cuw4_handle handle);
+
+uint64_t cuw4_min_alloc_size(), cuw4_max_alloc_size(), cuw4_min_alignment(), cuw4_max_alignment();
+void cuw4_thread_stats(cuw4_thread_stats_t*); void cuw4_allocator_stats(cuw4_allocator_stats_t*);
+void cuw4_reclaim(); void cuw4_cleanup();
+```
+
+- Process state: allocator pointer, creation lock, pthread key. `this_tla` is `thread_local constinit` with the initial-exec tls model
+  (other models may call malloc for the tls block).
+- Thread guard is a pthread key destructor, not a C++ thread_local destructor: `__cxa_thread_atexit` calls calloc.
+- `pthread_atfork`: prepare takes the creation lock, parent and child release it. Child resets `this_tla` and the key.
+  private: the allocator becomes `prev_abandoned` of a new one, options are copied, the config is not read again.
+- Every operation is wrapped in a scope that sets and resets `busy` and calls `tsan_release(lock)` at its end.
+
+## Facts checked on the target machine (Linux 7.3, glibc)
+
+- A robust mutex reports EOWNERDEAD after death of a thread and, if shared, after death of a process.
+- 400 GiB MAP_SHARED|MAP_NORESERVE is accepted. MADV_REMOVE gives the memory back and zeroes it.
+- hugetlb mapping with NORESERVE succeeds with an empty pool, MADV_POPULATE_WRITE then fails with EFAULT.
+- The hugetlb pool is empty (`HugePages_Total: 0`): tests that need hugetlb pages must be skipped with a message, never faked.
+- Installed for comparison: libtcmalloc_minimal.so.4 (`tc_malloc`), libtbbmalloc.so.2 (`scalable_malloc`).

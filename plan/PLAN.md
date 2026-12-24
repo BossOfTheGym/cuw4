@@ -1,0 +1,112 @@
+# cuw4: plan
+
+Every stage is done by a separate agent. Stages with the same number run in parallel, at most 4 agents at once.
+The coordinator starts agents, reviews reports, merges branches into `master` and starts the next number.
+
+## Rules for every agent
+
+1. Read `plan/TASK.md`, `plan/DESIGN.md` and your stage here. Read the cuw3 files listed in your stage. cuw3 is read-only.
+2. Work in your own worktree and branch, never in the main checkout:
+   `git -C /home/pingas/Desktop/cuw4 worktree add /home/pingas/Desktop/cuw4-worktrees/<stage> -b stage/<stage> master`
+3. Stay inside the files of your stage. If you need a change elsewhere, make the minimal one and report it.
+4. Definition of done:
+   - builds without warnings (`-Wall -Wextra`) with gcc and clang;
+   - tests of your component pass in configs `debug`, `release`, `asan`, and `tsan` if there is any concurrency;
+   - negative cases are tested (`EXPECT_DEATH` for aborts; the statement runs in a forked child);
+   - no test is weakened, skipped or deleted to become green. A skip is allowed only for missing hardware or system resources.
+5. Commit to your branch in meaningful steps. Author comes from the git config of the repository, do not change it.
+   End commit messages with `Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>`. Do not push, do not merge, do not rewrite history.
+6. Use at most `-j6` for builds, other agents work at the same time. Do not start agents yourself.
+7. Do not install anything into the system and do not change system settings.
+8. Report: what is done, deviations from the design and why, bugs found in cuw3 code, what was not verified. Facts only, with
+   test output for failures. At most 40 lines.
+
+## Stages
+
+### 1-foundation
+Base layer and the project skeleton. Source: cuw3 `CMakeLists.txt`, `cuw3/CMakeLists.txt`, `test_matrix.sh`, `assert.hpp`,
+`funcs.hpp`, `ptr.hpp`, `utils.hpp`, `list.hpp`, `bitmap.hpp`, `backoff.hpp`, tests of bitmap and funcs.
+- CMake: library `cuw4` (shared by default, placeholder source until stage 5), install rules, options for tests, benchmarks,
+  checks, asan, tsan. Header and test lists are globbed (`CONFIGURE_DEPENDS`), so parallel stages do not conflict in CMake files.
+- One test executable per `tests/test_<component>.cpp`, shared helpers in `tests/common/`. googletest v1.17.0.
+- `scripts/test_matrix.sh`: configs `debug`, `release`, `asan`, `tsan`, `static`, `nochecks`, `clang`; optional ctest filter.
+- All of `base` with tests, including that disabled macros keep control flow and do not evaluate conditions.
+
+### 2-sys
+`sys/vmem`, `sys/huge_pages`, `sys/robust_lock` with tests (death of a thread, death of a process, shared visibility after fork,
+decommit returns memory, hugetlb failure path). Source: cuw3 `vmem.cpp`.
+
+### 2-atomic
+`atomic/*` with single-threaded and stress tests. Source: cuw3 `atomic.hpp`, `test_atomic.cpp`.
+
+### 2-arena
+`core/chunk_header`, `core/retire_reclaim`, `core/arena_shadow`, `core/fast_arena` with tests: alignment padding, sealing, invalid,
+mismatched and double free, concurrent retire + reclaim. Source: cuw3 `retire_reclaim.hpp`, `region_chunk_handle.hpp`, `fast_arena.hpp`.
+
+### 2-options
+`sys/file`, `alloc/config_parser`, `alloc/options`, `cuw4.conf` with tests: malformed input, invalid sections,
+the repository config equals the defaults and lists every key. Put `RcaConfig` into `core/rca_config.hpp`, `HeapSharing` into
+`sys/heap_sharing.hpp` (2-sys needs the same header: it must be exactly `enum class HeapSharing : uint32 { Private, Shared };`).
+
+### 3-rca
+`core/region_specs`, `core/region_pools`, `core/region_chunk_allocator`, `core/chunk_shadow` with tests: exhaustion, reuse, retain,
+commit failure, foreign pointers, multithreaded uniqueness of chunks, stats, both sharing modes. Source: cuw3 `region_chunk_allocator.hpp`.
+
+### 3-stores
+`arena/*` with tests: exhaustive check of step-split math, randomized model tests of both stores with alignments.
+Source: cuw3 `fast_arena_small_allocator.hpp`, `fast_arena_step_split_allocator.hpp`.
+
+### 3-pool
+`core/slot_pool`, `core/graveyard` with tests: elements are never lost or duplicated under stress, elements are put back repeatedly.
+Source: cuw3 `thread_graveyard.hpp`, `test_thread_graveyard.cpp`.
+
+### 4-allocator
+`alloc/stats`, `alloc/thread_local_allocator`, `alloc/allocator`, `alloc/tla_view`, `alloc/tla_registry` with tests that use the
+views directly, without global state: several tlas, remote frees, adoption, dying list, corrupted tla, categories, both rcas.
+Source: cuw3 `allocator.hpp`, `thread_local_allocator.hpp`.
+
+### 5-api
+`cuw4.hpp`, `src/`: process state, thread guard, fork handlers, public interface, basic api tests.
+Verify that no operation calls malloc (test with an interposed counter). Source: cuw3 `cuw3.cpp`.
+
+### 6-integration
+Integration and stress tests through the public api: random sizes and alignments with content verification, cross-thread frees, thread churn,
+use of the allocator in late thread destructors, fork in both modes, nested fork, killed process in shared mode,
+diagnostics, config file. Full test matrix. Fix the bugs found, each fix with a regression test.
+
+### 6-benchmarks
+`benchmarks/`: scenarios are separated from allocator adapters. Adapters: cuw4, glibc, tcmalloc and tbbmalloc (dlopen, skipped if missing),
+cuw3 (path to the library given by a CMake option or an environment variable, built outside of the cuw3 repository).
+- Speed: small, medium, mixed; lifo, fifo, random; alignments; multithreaded; producer-consumer; thread churn.
+- Memory: separate program, every allocator and scenario in a fresh process: peak and final rss against live bytes;
+  mixed lifetimes with everything in `general` against categories.
+- Script that runs everything and prints markdown tables.
+
+### 6-docs
+`README.md`, `docs/`: architecture with layers, contract of the core, memory layout, threads and fork, configuration, diagnostics,
+how to add an arena allocator. Short, checked against the code.
+
+### 7-review
+Independent review of the whole code for bugs, contract violations, memory order errors, style and dead code. Fixes with tests.
+Full test matrix afterwards.
+
+### 8-performance
+Runs alone on the machine. Benchmarks, profile, improvement of hot spots found, final numbers in `docs/benchmarks.md` including the cases
+where cuw4 loses.
+
+### 9-alignment-experiment
+Branch `experiment/alignment-split`: arenas are divided by alignment as in cuw3. Same benchmarks, comparison in `docs/` of that branch. Not merged.
+
+## Status
+
+| stage | state |
+| --- | --- |
+| 1-foundation | todo |
+| 2-sys, 2-atomic, 2-arena, 2-options | todo |
+| 3-rca, 3-stores, 3-pool | todo |
+| 4-allocator | todo |
+| 5-api | todo |
+| 6-integration, 6-benchmarks, 6-docs | todo |
+| 7-review | todo |
+| 8-performance | todo |
+| 9-alignment-experiment | todo |
