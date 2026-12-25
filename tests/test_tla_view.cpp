@@ -108,6 +108,29 @@ TEST(TlaViewOptions, DisabledHugeRca) {
     user.deallocate(ptr, 16);
 }
 
+// There may be no free huge pages, this is a failure of one allocation only.
+TEST(TlaViewOptions, HugeTlbPages) {
+    AllocatorOptions options = small_options(HeapSharing::Shared);
+    options.rca_huge.config.page_size_log2 = 30;
+    options.rca_huge.config.min_chunk_size_log2 = 30;
+    options.rca_huge.config.max_chunk_size_log2 = 30;
+    options.rca_huge.config.region_size_log2 = 31;
+    TestAllocator test{options};
+    TlaUser user = test.user();
+    auto* huge = (char*)user.allocate(100, 16, Huge);
+    if (test.view.rca(RcaKind::Huge).pages() != VMemPages::HugeTlb) {
+        ASSERT_NE(huge, nullptr);
+    }
+    if (huge) {
+        huge[0] = 1;
+        user.deallocate(huge, 100);
+    }
+    void* ptr = user.allocate(100);
+    ASSERT_NE(ptr, nullptr);
+    user.deallocate(ptr, 100);
+    expect_everything_returned(test, {user});
+}
+
 TEST_P(TlaView, CutoffSelectsArenas) {
     AllocatorOptions options = TlaView::options();
     options.allocator.size_cutoff_log2 = 10;

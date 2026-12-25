@@ -107,7 +107,7 @@ bool vmem_populate(void* ptr, uint64 size); // MADV_POPULATE_WRITE: lack of huge
 - `atomic_push_snatch_list.hpp`: `AtomicPushSnatchList<Traits> {head}`: `push(list_head, backoff, ops)`, `snatch()`, skip pointers as in cuw3.
 - `counter.hpp`: `counter_add(uint64&, uint64)` / `counter_sub` for a single writer (relaxed load + store),
   `shared_counter_add` / `shared_counter_sub` (relaxed fetch_add), `copy_counters<T>(const T&) -> T`: field by field relaxed copy
-  of a struct that consists of uint64 fields only.
+  of a struct that consists of uint64 fields only, `reset_counters(T&)`.
 
 ## core
 
@@ -242,6 +242,7 @@ hint selects the first place. Exchange from a slot; from the overflow one elemen
   visited only when all slots are empty, or was a stack, 16 tlas with long-lived memory would hide all the others from cleaning.
 - `take_dead` may return nullptr while another thread moves elements.
 - A process killed while it holds a snatched list loses it: `snatch_dying`, or `take_dead` before the rest of the overflow is back.
+  The registry of tlas recovers them.
 
 Known bug in the cuw3 test to avoid: the branches of the chaos test are swapped, elements are never put back.
 
@@ -308,38 +309,55 @@ Environment variable: `CUW4_CONFIG` (read with `secure_getenv`).
 
 ### tla, `alloc/thread_local_allocator.hpp`
 
-Persistent part (survives reuse of the slot): robust lock, id, `state` (atomic), `busy`.
-Rest: graveyard entry, retire root (always has the retired flag set) + postponed list, arena allocators, cached chunks, counters, stats.
+Data and rules of ownership: the owner is whoever holds the lock, the state is a hint for everybody else.
 
-- `ArenaCategory { General, ShortTerm, LongTerm, Huge }`. Each has `ArenaList small` and `StepSplitBins large`.
-  Arena type = category * 2 + kind. `Huge` takes chunks from the second rca, others from the first one.
-- `TlaState { Free, Alive, Dying, Dead, Cleaning, Corrupted }`.
-- `ThreadStats`: allocated/freed bytes and count, remotely freed bytes and count (done by this thread for others), reclaimed bytes and
-  count of arenas, postponed arenas, chunks per category, chunk bytes, cached chunks. Operation counters are reset on adoption.
+Persistent part (survives reuse of the slot): robust lock, id, `state` (atomic), `busy`, graveyard entry and `linked`.
+Rest: retire root (always has the retired flag set) + postponed list, arena allocators, cached chunks, counters, stats.
+An empty tla is valid for the next owner of the slot, so everything is created once per slot.
+
+- `alloc/arena_category.hpp`: `ArenaCategory { General, ShortTerm, LongTerm, Huge }`. Each has `ArenaList small` and `StepSplitBins large`.
+  `ArenaType {category, kind}`, raw value = category * 2 + kind. `RcaKind {Main, Huge}`: `Huge` takes chunks from the second rca, others
+  from the first one.
+- `TlaState { Free, Alive, Dying, Dead, Cleaning, Corrupted }`. A zeroed slot is `Free`.
+- `TlaOperationScope {tla}`: raises `busy`, resets it and calls `tsan_release(lock)` at the end. Not nested, nullptr is allowed.
+- `alloc/stats.hpp`, `ThreadStats`: `operations` (count and bytes allocated, freed, freed remotely (done by this thread for others),
+  reclaimed) and `memory` (chunks per category, cached chunks, postponed arenas). `operations` are reset on adoption.
 
 ### allocator, `alloc/allocator.hpp`
 
-`Allocator` is at the beginning of the area: options, area range, layout, two rcas, slot pool, graveyard, `prev_abandoned`, global stats.
-`AllocatorView::create(options, prev_abandoned)`, `destroy`. The layout of the area is computed in one place:
-allocator, metadata, tla slots, shadows, regions of rca, regions of rca_huge.
-`AllocatorStats`: `RcaStats` of both rcas, chunks per category, tla slots used, corrupted tlas, abandoned frees.
+`Allocator` is at the beginning of the area: options, area range, layout, limits, two rcas, slot pool, graveyard, `prev_abandoned`.
+`AllocatorView::create(options, prev_abandoned)`, `destroy`. `create` validates the options. The layout of the area is computed in one
+place, `allocator_layout`: allocator, metadata, tla slots, shadows, regions of rca, regions of rca_huge.
+`rca(kind)`, `find_rca(ptr)`, `abandoned(ptr)`, `limits()`: cutoff, max alignment, max allocation size per category (0 if disabled).
+`AllocatorStats`: `RcaStats` of both rcas, chunks per category, cached chunks, tlas by state, abandoned frees. Everything about tlas is a
+sum over the slots, there are no shared counters for it: they would become wrong if a process is killed.
 
 ### glue
 
-- `alloc/tla_view.hpp`, `TlaMemoryView { Allocator*, ThreadLocalAllocator* }`: allocate, deallocate, chunk cache, reclaim, release of idle memory.
-  - Validation: size <= max allocation, alignment is a power of two and <= max alignment. Size 0 is treated as 1.
+- `alloc/tla_view.hpp`, `TlaMemoryView { Allocator*, ThreadLocalAllocator* }`: `allocate(category, size, alignment)`,
+  `deallocate(ptr, size, alignment)`, `reclaim(max_arenas)`, `release_idle()`, `stats()`.
+  - Validation: size <= max allocation, alignment is a power of two and <= max alignment. Size 0 is treated as 1. An alignment less
+    than the minimum is allowed.
   - `small` is used if both size and alignment are <= cutoff.
-  - No arena: reclaim retired memory and retry, then cached chunk, then rca. Chunk demand grows with the memory owned by the tla.
+  - No arena: reclaim retired memory and retry, then cached chunk, then rca. Chunk demand grows with the memory owned by the category.
+    If there are no chunks of the preferred size bigger ones are tried, then smaller ones that fit. If there are none at all the tla
+    gives up everything idle, the other categories included, and tries once more.
   - tla == nullptr on free is valid: the free is always remote then.
   - Free: `owns` of rca, then rca_huge, then the chain of `prev_abandoned` (counted no-op), otherwise abort.
-- `alloc/tla_registry.hpp`, `TlaRegistryView { Allocator* }`: `acquire()`, `retire(tla)`, `cleanup(hint)`.
-  - acquire: dead tla from the graveyard, then dying ones, then an orphan, then a new slot.
+- `alloc/tla_registry.hpp`, `TlaRegistryView { Allocator* }`: `acquire()`, `retire(tla)`, `cleanup()`, `maintain(tla)`.
+  - The graveyard is only a hint, state and lock tell the truth. Slots of the pool are inspected one by one, by turns, and a tla in any
+    state except `Free` and `Corrupted` is taken if its lock is free or its owner is dead. So a tla that the graveyard has lost because
+    of a killed process is recovered. `linked` guarantees that a tla is put into the graveyard at most once, whoever takes out
+    a tla that is not dead drops it.
+  - acquire: dead tla from the graveyard, then dying ones, then the next slot, then a new slot. If the pool is exhausted all slots are
+    inspected.
   - retire (thread guard died): release idle memory, state Dying, put into the dying list. The thread may continue to use the tla,
     it still holds the lock.
-  - cleanup: promote dying tlas whose owner is dead, clean one dead tla, check one slot for an orphan
-    (state Alive or Cleaning, but the owner is dead: guard did not run or the process was killed).
+  - cleanup: promote dying tlas whose owner is dead, clean one dead tla, inspect one slot. Hints are counters in the allocator.
+  - maintain: called after every operation, does reclaim and cleanup once per `retired_period` and `dead_period` operations.
   - Whoever gets a tla of a dead owner checks `busy`: 1 means Corrupted, unlock and forget.
   - Cleaning is done with the lock held and `busy` set. An empty tla goes back to the pool, otherwise to the graveyard.
+  - What a killed process may lose is listed at the top of the file.
 
 ## api
 
@@ -365,7 +383,7 @@ void cuw4_reclaim(); void cuw4_cleanup();
 - Thread guard is a pthread key destructor, not a C++ thread_local destructor: `__cxa_thread_atexit` calls calloc.
 - `pthread_atfork`: prepare takes the creation lock, parent and child release it. Child resets `this_tla` and the key.
   private: the allocator becomes `prev_abandoned` of a new one, options are copied, the config is not read again.
-- Every operation is wrapped in a scope that sets and resets `busy` and calls `tsan_release(lock)` at its end.
+- Every operation is wrapped in `TlaOperationScope` and ends with `TlaRegistryView::maintain`.
 
 ## Facts checked on the target machine (Linux 7.3, glibc)
 

@@ -22,6 +22,7 @@
 
 #include "cuw4/alloc/allocator.hpp"
 #include "cuw4/alloc/thread_local_allocator.hpp"
+#include "cuw4/atomic/counter.hpp"
 
 namespace cuw4 {
     struct TlaMemoryView {

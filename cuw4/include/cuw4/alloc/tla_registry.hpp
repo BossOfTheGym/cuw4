@@ -15,9 +15,10 @@
 // So the graveyard is only a hint. Both ways may lead to the same tla, therefore:
 // * `linked` of a tla is raised by whoever puts it into the graveyard and reset by whoever takes it out. If it is already raised
 //   the tla is not put again: it will be taken out later, or it is lost there and will be found by the inspection of slots;
-// * a tla taken out of the graveyard may be in any state, even free or used by another thread. It is just dropped then.
-// * a tla is put into the graveyard after its state is changed and after its lock is released. So if it is still linked at this
-//   moment, whoever takes it out later finds it in the new state and unlocked.
+// * a tla taken out of the graveyard may be in any state, even free or used by another thread. It is just dropped then;
+// * a dead tla is put into the graveyard after its state is changed and its lock is released. So if it is still linked at this
+//   moment, whoever takes it out later finds it in the new state and unlocked;
+// * a dying tla is put there while its owner is alive and holds the lock. Whoever takes it out too early puts it back.
 //
 // If `busy` is raised in a tla whose owner is dead, the owner died in the middle of an operation. The tla becomes corrupted forever.
 //
@@ -27,7 +28,8 @@
 // * tlas it was operating on: at most its own one and the dead one it was cleaning. They are corrupted together with their
 //   chunks. See tla_view.hpp for the operations with the memory of others;
 // * a slot of the pool per thread that was inside of acquire or cleanup, between the pool and one of the states. It owns no chunks.
-// Everything else is recovered. Tlas that the graveyard has lost are found after at most as many cleanups as there are slots.
+// Everything else is recovered. Tlas that the graveyard has lost remain linked and are found only by the inspection of slots, it
+// takes at most as many cleanups as there are slots.
 //
 // A stopped process is not a dead one. If it is stopped while it inspects a slot that has just become free, the thread that gets this
 // slot waits until the process continues.

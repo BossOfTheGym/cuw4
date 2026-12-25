@@ -1,8 +1,12 @@
 #include "cuw4/alloc/tla_registry.hpp"
 
 #include <atomic>
+#include <barrier>
+#include <latch>
+#include <random>
 #include <set>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -11,6 +15,7 @@
 #include "common/checks.hpp"
 #include "common/heap_sharing.hpp"
 #include "common/processes.hpp"
+#include "common/threads.hpp"
 
 using namespace cuw4;
 
@@ -158,6 +163,33 @@ TEST_P(TlaRegistry, RetiredThreadContinuesToUseTla) {
     EXPECT_NE(test.user().view.tla, user.view.tla);
     EXPECT_EQ(test.stats().tlas.dying, 1u);
     user.deallocate(ptr, 100);
+}
+
+// A dying tla is found right after the death of its thread, there is no need to wait until its slot is inspected.
+TEST_P(TlaRegistry, DyingTlaIsCheckedUntilThreadIsDead) {
+    TestAllocator test{options()};
+    for (uint i = 0; i < 20; i++) {
+        test.user();
+    }
+    ThreadLocalAllocator* tla{};
+    std::latch retired{2};
+    std::latch checked{2};
+    std::thread thread{[&] {
+        tla = test.mortal_user().view.tla;
+        test.registry.retire(tla);
+        retired.arrive_and_wait();
+        checked.arrive_and_wait();
+    }};
+    retired.arrive_and_wait();
+    for (uint i = 0; i < 3; i++) {
+        test.registry.cleanup();
+    }
+    checked.arrive_and_wait();
+    thread.join();
+    ASSERT_EQ(ThreadLocalAllocatorView{tla}.state(), TlaState::Dying);
+    ASSERT_NE(test.view.allocator->orphan_hint % test.view.tlas().used_bound(), tla->id);
+    test.registry.cleanup();
+    EXPECT_EQ(ThreadLocalAllocatorView{tla}.state(), TlaState::Free);
 }
 
 TEST_P(TlaRegistry, EmptyTlaOfDeadThreadIsFreed) {
@@ -329,6 +361,25 @@ TEST_P(TlaRegistry, Maintenance) {
     }
 }
 
+TEST(PrivateTlaRegistry, ForkedChildCreatesNewAllocator) {
+    TestAllocator test{small_options()};
+    TlaUser parent = test.user();
+    auto* message = (char*)parent.allocate(100);
+    ASSERT_NE(message, nullptr);
+    message[0] = 1;
+    EXPECT_TRUE(run_child([&] {
+        AllocatorView view = AllocatorView::create(small_options(), test.view.allocator);
+        TlaUser child{{view.allocator, TlaRegistryView{view.allocator}.acquire()}};
+        bool valid = message[0] == 1;
+        child.deallocate(message, 100);
+        void* ptr = child.allocate(100);
+        valid &= ptr && view.find_rca(ptr) && !test.view.find_rca(ptr);
+        child.deallocate(ptr, 100);
+        return valid && view.stats().abandoned_frees == 1;
+    }));
+    parent.deallocate(message, 100);
+}
+
 TEST_P(SharedTlaRegistry, ForkedChildUsesTheSameAllocator) {
     TestAllocator test{options()};
     TlaUser parent = test.user();
@@ -361,4 +412,81 @@ TEST_P(SharedTlaRegistry, ForkedChildUsesTheSameAllocator) {
     test.cleanup_all();
     EXPECT_EQ(ThreadLocalAllocatorView{child_tla}.state(), TlaState::Free);
     EXPECT_EQ(used_chunks(test.stats()), 0u);
+}
+
+namespace {
+    // Looks for dead tlas that the graveyard does not contain. Nobody may use the allocator meanwhile.
+    bool graveyard_is_complete(const TestAllocator& test) {
+        const Graveyard& graveyard = test.view.allocator->graveyard;
+        std::set<const GraveyardEntry*> buried;
+        auto add_list = [&](const GraveyardSlot& slot, bool single) {
+            for (const GraveyardEntry* entry = slot.entry; entry; entry = single ? nullptr : entry->next) {
+                buried.insert(entry);
+            }
+        };
+        for (const GraveyardSlot& slot : graveyard.slots) {
+            add_list(slot, true);
+        }
+        for (const GraveyardSlot* list : {&graveyard.incoming, &graveyard.outgoing, &graveyard.dying}) {
+            add_list(*list, false);
+        }
+        for (uint32 i = 0; i < test.view.tlas().used_bound(); i++) {
+            auto* tla = (ThreadLocalAllocator*)test.view.tlas().slot(i);
+            if (ThreadLocalAllocatorView{tla}.state() == TlaState::Dead && !buried.contains(&tla->grave)) {
+                return false;
+            }
+        }
+        return true;
+    }
+}
+
+// Threads take tlas and give them up at a high rate, others clean them meanwhile. A tla has one owner at a time.
+TEST_P(TlaRegistry, OwnershipIsExclusive) {
+    constexpr uint num_threads = 8;
+    TestAllocator test{options()};
+    std::vector<uint> owners(64);
+    std::atomic<uint64> num_acquired = 0;
+    uint num_incomplete = 0;
+    std::barrier round_end{num_threads, [&]() noexcept { num_incomplete += !graveyard_is_complete(test); }};
+    run_threads(num_threads, [&](uint thread) {
+        std::minstd_rand random{thread + 1};
+        std::vector<ThreadLocalAllocator*> owned;
+        auto give_up = [&] {
+            std::swap(owned[random() % owned.size()], owned.back());
+            uint owner = std::exchange(owners[owned.back()->id], 0);
+            // the same as death of the thread, but faster
+            test.registry.bury_(owned.back());
+            owned.pop_back();
+            return owner == thread + 1;
+        };
+        for (uint i = 0; i < 400000; i++) {
+            if (i % 100 == 0) {
+                round_end.arrive_and_wait();
+            }
+            uint operation = random() % 4;
+            if (operation == 0) {
+                test.registry.cleanup();
+            } else if (owned.empty() || (operation == 1 && owned.size() < 4)) {
+                if (ThreadLocalAllocator* tla = test.registry.acquire()) {
+                    EXPECT_EQ(std::exchange(owners[tla->id], thread + 1), 0u) << "tla has two owners";
+                    owned.push_back(tla);
+                    num_acquired++;
+                }
+            } else {
+                EXPECT_TRUE(give_up()) << "tla has two owners";
+            }
+        }
+        while (!owned.empty()) {
+            EXPECT_TRUE(give_up()) << "tla has two owners";
+        }
+    });
+    EXPECT_GT(num_acquired, 10000u);
+    EXPECT_EQ(num_incomplete, 0u) << "dead tlas are missing in the graveyard";
+    test.cleanup_all();
+    expect_nothing_left(test);
+    // all slots are in the pool
+    for (uint i = 0; i < 64; i++) {
+        test.user();
+    }
+    EXPECT_EQ(test.registry.acquire(), nullptr);
 }
