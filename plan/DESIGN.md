@@ -27,7 +27,7 @@ A layer may include only layers above it in this list.
 | base | `cuw4/include/cuw4/base` | types, config, macros, bits, pointers, list, bitmap, raw io |
 | sys | `.../sys` | vmem, huge pages, file reading, robust lock |
 | atomic | `.../atomic` | lock-free lists and stacks, relaxed counters |
-| core | `.../core` | chunk header, retire-reclaim, fast arena, arena shadow, rca, chunk shadow, slot pool, graveyard |
+| core | `.../core` | chunk header, retire-reclaim, allocation shadow, fast arena, rca, chunk shadow, slot pool, graveyard |
 | arena | `.../arena` | arena stores (list, step-split bins) and the arena allocator template |
 | alloc | `.../alloc` | options, stats, tla, allocator, glue views |
 | api | `.../cuw4.hpp`, `cuw4/src` | process state, thread guard, fork handlers, public C interface |
@@ -156,7 +156,7 @@ Rewrite the explanation from cuw3: short, structured, complete.
 ### fast arena, `core/fast_arena.hpp`
 
 `FastArena` is 128 bytes and lives in the chunk handle. Read-mostly cacheline: header, retire word, next retired, range.
-Volatile cacheline: list entry, `top`, `freed`, range. The range (memory, size, shadow pointer, nullptr when diagnostics are off) is
+Volatile cacheline: list entry, `top`, `freed`, range. The range (memory, size, records of the shadow, nullptr when diagnostics are off) is
 immutable and stored twice, so the owner and the threads that retire memory do not share a cacheline.
 
 ```cpp
@@ -177,16 +177,32 @@ uint64 remaining() const;
 
 - Sizes are rounded up to `conf_min_alignment` inside. `top` is always a multiple of it.
 - Alignment padding goes to `freed`. `freed <= top` is a critical check.
-- When the shadow runs out of records the arena is sealed: the rest of the memory goes to `top` and `freed`,
-  so `remaining() == 0` and no other code has to know about the shadow.
 - asan: the memory is poisoned on creation and on free, unpoisoned on allocation.
 
-### arena shadow, `core/arena_shadow.hpp`
+### allocation shadow, `core/alloc_shadow.hpp`
 
-`ArenaShadowEntry`: 64 bits: `rel_addr:31, size:31, in_use:1, reserved:1`. `ArenaShadow`: count, capacity, entries.
-Entries are appended by the owner in ascending address order, so a free is a binary search. `in_use` is changed atomically because
-a free may come from any thread. `record_alloc(rel_addr, size)`, `record_free(rel_addr, size) -> ArenaShadowStatus
-{Ok, InvalidFree, SizeMismatch, DoubleFree}`, `full()`, `reset()`. The arena turns a bad status into an abort with a clear message.
+One table for a chunk, the same for everybody who divides chunks: arenas now, pools and batches later. It knows nothing about them.
+
+```cpp
+struct AllocRecord { uint32 size; AllocState state; };        // 8 bytes, AllocState { NeverUsed, Freed, InUse }, NeverUsed is zero
+constexpr uint64 alloc_shadow_size(uint64 memory_size);       // a quarter of the memory
+
+struct AllocShadowView {                                      // a pair of pointers, whoever divides the chunk builds it when it is needed
+    static AllocShadowView create(Memory memory, Memory table); // Chunk::memory and Chunk::shadow, the content is not changed
+    void record_alloc(const void* ptr, uint64 size);          // owner, aborts if the record is in use: memory is given out twice
+    void record_free(const void* ptr, uint64 size);           // any thread, aborts unless the record is {size, InUse}
+    const void* memory; AllocRecord* records;
+};
+```
+
+- The record of an allocation is `records[(ptr - memory) / 32]`, it keeps the exact size. The caller checks the range and the alignment of the pointer.
+- A free is one exchange with `{size, Freed}`, the previous record is checked afterwards. A record belongs to one allocation only, so nobody
+  competes for it in a correct program. Exactly one of several simultaneous frees succeeds. Everything is relaxed.
+- **Order: first the shadow, then the memory is given back** (added to `freed`, pushed to a list, retired). Until then the allocation counts
+  as used, so neither the chunk nor its shadow can disappear.
+- **The table is never reset.** An arena is reset, a segment changes its size and a chunk changes its user only when nothing in it is in use.
+  So no old record can be taken for a live allocation. Only the message may be inexact: "double free" instead of "invalid free".
+- `memory` is always the beginning of the chunk, also if a part of the chunk is taken by handles: their records are never used.
 
 ### rca, `core/region_specs.hpp`, `core/region_pools.hpp`, `core/region_chunk_allocator.hpp`, `core/chunk_shadow.hpp`
 
@@ -227,7 +243,8 @@ RcaStats stats() const;
   used. Committed chunks of all splits are tried first, so they are found even if nothing else can be committed (empty hugetlb pool).
   If commit fails the chunk goes to the decommitted list and the allocation fails. A link is a plain `uint32`.
 - Hugetlb chunks are always retained.
-- The arena shadow of a chunk (`chunk_size >> (shadow_alloc_size_log2 - 3)`, rounded up to a page) is committed together with it.
+- The allocation shadow of a chunk (a quarter of its size, but at least a page) is committed and decommitted together with it. It is zeroed when
+  it is committed for the first time or again, a retained one keeps its records.
 - Chunk shadow: array of owners, `set_owner(handle, owner)` / `reset_owner(handle, owner)` / `owner(handle)`, critical checks.
   The user of the rca calls them: after allocation and before deallocation.
 - `RcaStats`: per region: total, used, committed chunks. Shared counters of a split live in the cacheline of its lists, updated only
@@ -324,7 +341,7 @@ the smallest chunk size of the enabled rcas.
 | `[reclaim]` | `retired_period` (64), `dead_period` (1024), `max_arenas_per_reclaim` (64) |
 | `[rca]` | `region_size_log2` (36), `min_chunk_size_log2` (21), `max_chunk_size_log2` (26), `splits_log2` (4), `retain` (off) |
 | `[rca_huge]` | `enabled` (off), `page_size_log2` (30), `region_size_log2` (36), `min_chunk_size_log2` (30), `max_chunk_size_log2` (30), `splits_log2` (0), `retain` (on) |
-| `[diagnostics]` | `arena_shadow` (off), `shadow_alloc_size_log2` (6), `chunk_shadow` (off) |
+| `[diagnostics]` | `alloc_shadow` (off), `chunk_shadow` (off) |
 
 Environment variable: `conf_config_variable`, `CUW4_CONFIG` (read with `secure_getenv`).
 `page_size_log2`: 12 regular, 21 transparent huge pages, other values hugetlb.

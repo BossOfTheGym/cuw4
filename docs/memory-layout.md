@@ -9,7 +9,7 @@ memory is only a range of addresses. It becomes usable when it is **committed**,
 written for the first time.
 
 ```
-    | allocator | handles, links | tlas | arena shadows | regions of rca | regions of rca_huge |
+    | allocator | handles, links | tlas | alloc shadows | regions of rca | regions of rca_huge |
     | committed at once          | committed when they are used                                 |
 ```
 
@@ -17,7 +17,7 @@ written for the first time.
 - **handles, links**: a handle of 128 bytes and a link of 4 bytes for every chunk that can ever exist, also links of
   tlas. If the chunk shadow is on, there is also an owner pointer per chunk.
 - **tlas**: a slot per possible thread, `max_threads` in total.
-- **arena shadows**: records of allocations, only if `arena_shadow` is on. See [diagnostics](diagnostics.md).
+- **alloc shadows**: records of allocations, a quarter of the size of the regions, only if `alloc_shadow` is on. See [diagnostics](diagnostics.md).
 - **regions**: the chunks. The regions of `rca_huge` exist only if it is enabled.
 
 The layout is computed in one place, `allocator_layout` in

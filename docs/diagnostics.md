@@ -20,30 +20,33 @@ arena is reset too early and memory that is still in use is given to somebody el
 `CUW4_ENABLE_CHECKS` is a build option, on by default in all build types. It adds checks of internal invariants and of
 the alignment passed to `cuw4_free`. The checks above do not depend on it.
 
-## Arena shadow
+## Allocation shadow
 
 ```ini
 [diagnostics]
-arena_shadow = on
+alloc_shadow = on
 ```
 
-Every arena gets a table with a record per allocation: address, size, in use or not. Every free is verified:
+Every chunk gets a table with a record for every 32 bytes, the minimum size of an allocation. The record that belongs to the
+address of an allocation keeps its exact size and its state. Every free is verified:
 
 ```
-cuw4: warning: free of 0x7ef744000000, size 200 is rejected by the arena shadow
-cuw4: abort: size mismatch: memory was allocated with another size, at .../fast_arena.impl.hpp:19
+cuw4: warning: free of 0x7f5e50000000, size 200 is rejected by the allocation shadow, allocated size is 100
+cuw4: abort: size mismatch: memory was allocated with another size, at .../alloc_shadow.impl.hpp:24
 ```
 
-It detects a double free, a wrong size and a pointer that was not returned by an allocation. It does not detect writes
-to freed memory or beyond the end of an allocation, use AddressSanitizer for this.
+It detects a double free, a wrong size and a pointer that was not returned by an allocation. If several threads free the
+same memory at once, exactly one of them succeeds. It does not detect writes to freed memory or beyond the end of an
+allocation, use AddressSanitizer for this.
 
-When an arena is reset its records are forgotten. A second free that comes after that is reported as an invalid one. If
-the same address is already allocated again with the same size, the error is not detected.
+Records are never erased, only overwritten, until the memory of the chunk is returned to the system:
 
-The number of records is fixed: one per `2^shadow_alloc_size_log2` bytes of the chunk, 64 by default. A record takes 8
-bytes, so the table takes 1/8 of the chunk. When the records are over, nothing more is allocated from this arena even if
-it has space. If most allocations are smaller than 64 bytes, a smaller value uses fewer chunks but bigger tables: with 5,
-the least one, a table takes 1/4 of the chunk.
+- a free of an address where an allocation used to begin is reported as a double free, no matter how long ago it was
+  freed;
+- if the same address is already allocated again with the same size, the error is not detected.
+
+A table takes a quarter of its chunk, up to 256 MiB for a chunk of 1 GiB. Physical memory is needed only for the pages with
+records that have been used: big allocations have few of them.
 
 ## Chunk shadow
 

@@ -1,37 +1,13 @@
 # cuw4: design of the second iteration
 
-New shadow, batches, order of chunks, pools. Agreed with the owner on 2026-12-26, nothing of it is built yet. What is built has moved to
-`DESIGN.md`. Requirements are in `TASK.md`, stages in `PLAN.md`.
+Batches, order of chunks, pools. Agreed with the owner on 2026-12-26. What is built has moved to `DESIGN.md`, the allocation shadow is there too.
+Requirements are in `TASK.md`, stages in `PLAN.md`.
 
 **(c)** marks a decision of the coordinator that the owner has not confirmed explicitly. It may be changed if there is a reason, with a note
 in the report.
 
 Why: small objects that die in random order do not scale (`small-random`: 23 ns with one thread, 197 with 12, glibc 24 and 27) and hold up to 12 times
 more memory than is in use, because an arena is reused only when it is completely empty. Pools reuse the memory of a single allocation.
-
-## Allocation shadow
-
-One table for a chunk of the rca, used by arenas, pools and batches. Replaces `ArenaShadow`.
-
-    record = shadow[(ptr - beginning of the chunk) / 32]        8 bytes, atomic
-    size of the table = size of the chunk / 4
-
-| field | meaning |
-| --- | --- |
-| size | exact size that was passed to allocate, up to 2^30 |
-| state | 0 never given out, 1 freed, 2 in use |
-
-- Allocate, the owner: write {size, in use}. (c) The previous state must not be "in use", this detects a broken free list.
-- Free, any thread: exchange with {size, freed}, then check the previous value: never given out or freed -> invalid or double free, another size ->
-  size mismatch. One exchange without a loop: a record belongs to one allocation only.
-- In a correct program nobody competes for a record. The exchange is atomic for incorrect ones: exactly one of two simultaneous frees succeeds.
-- **Order: first the shadow, then the memory is given back** (added to `freed`, pushed to a list, retired). Until then the allocation counts as used,
-  so neither the chunk nor its shadow can disappear.
-- **The table is never reset.** An arena is reset, a segment changes its size and a chunk changes its user only when nothing in it is in use. So
-  old records are "never given out" or "freed" and none of them can be taken for a live allocation. Only the message may be inexact: "double free"
-  instead of "invalid free".
-- What disappears: binary search, count and capacity in front of the records, sealing of an arena, the key `shadow_alloc_size_log2`.
-- The table is committed and decommitted together with the chunk, as now. The key `arena_shadow` needs a better name, (c) `alloc_shadow`.
 
 ## Batches
 
@@ -40,9 +16,10 @@ nullptr if the whole batch does not fit into the greatest chunk (mind the overfl
 
 - Always from arenas, even if the pieces are small: a chunk of a pool cannot be divided. The free finds out what it deals with by the header
   of the chunk, so nothing changes there.
-- An arena moves `top` once and writes `count` records. Statistics count `count` allocations.
+- An arena moves `top` once and writes `count` records of the allocation shadow. Statistics count `count` allocations.
 - (c) Only in the category `general` until somebody needs more.
-- Checked on `master` 08dc312: arenas already allow to free an allocation in parts, also by different threads. Only the old shadow is against it.
+- Checked on `master` 08dc312: arenas already allow to free an allocation in parts, also by different threads. The allocation shadow has
+  a record for every part.
 
 ## Order of chunks
 
