@@ -1,0 +1,5 @@
+# Templates of the standard library are visible regardless of -fvisibility.
+{
+    global: cuw4_*;
+    local: *;
+};

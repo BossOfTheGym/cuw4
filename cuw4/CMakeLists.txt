@@ -31,9 +31,15 @@ set_target_properties(cuw4 PROPERTIES
     VERSION ${PROJECT_VERSION}
     SOVERSION ${PROJECT_VERSION_MAJOR}
 )
+if(CUW4_BUILD_SHARED)
+    # nodelete: threads need the library until their death, dlclose must not unmap it
+    target_link_options(cuw4 PRIVATE -Wl,-z,nodelete -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/exports.map)
+    set_target_properties(cuw4 PROPERTIES LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/exports.map)
+endif()
 
 install(TARGETS cuw4 EXPORT cuw4Targets)
 install(DIRECTORY include/ ${generated_include_dir}/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(FILES ${PROJECT_SOURCE_DIR}/cuw4.conf DESTINATION ${CMAKE_INSTALL_DOCDIR})
 install(EXPORT cuw4Targets NAMESPACE cuw4:: DESTINATION ${package_dir})
 
 configure_package_config_file(Config.cmake.in cuw4Config.cmake INSTALL_DESTINATION ${package_dir})
