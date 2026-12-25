@@ -37,6 +37,8 @@ namespace bench {
         uint32_t max_alignment_log2{4};
         // the alignment is not greater than the size, as for arrays of vectors, cachelines and pages
         bool natural_alignment{};
+        // the size is rounded up to the alignment, as sizeof in C++
+        bool whole_size{};
         // distance between written bytes: 64 is every cacheline, 4096 is every page
         uint32_t touch_stride{64};
 
@@ -63,7 +65,11 @@ namespace bench {
             max_alignment_log2 = std::clamp((uint32_t)std::bit_width(size) - 1, memory.min_alignment_log2, max_alignment_log2);
         }
         uint32_t num_alignments = max_alignment_log2 - memory.min_alignment_log2 + 1;
-        return {.size = size, .alignment = 1u << (memory.min_alignment_log2 + random.below(num_alignments))};
+        uint32_t alignment = 1u << (memory.min_alignment_log2 + random.below(num_alignments));
+        if (memory.whole_size) {
+            size = (size + alignment - 1) & -alignment;
+        }
+        return {.size = size, .alignment = alignment};
     }
 
     // Allocates and writes to every cacheline or page of the object. The first word is checked when the object is freed.

@@ -126,9 +126,10 @@ namespace {
     constexpr Memory medium{.min_size = 16 << 10, .max_size = 256 << 10, .touch_stride = 4096};
     constexpr Memory mixed{.min_size = 16, .max_size = 256 << 10, .touch_stride = 4096};
 
-    constexpr Memory aligned(Memory memory, uint32_t max_alignment_log2, bool natural_alignment = false) {
+    constexpr Memory aligned(Memory memory, uint32_t max_alignment_log2, bool natural_alignment = false, bool whole_size = false) {
         memory.max_alignment_log2 = max_alignment_log2;
         memory.natural_alignment = natural_alignment;
+        memory.whole_size = whole_size;
         return memory;
     }
 
@@ -299,11 +300,17 @@ namespace {
             [] { run_growth(aligned(small, 12)); }, small.mean_size(), 0},
         {"align-growth-natural", "the same, but the alignment is not greater than the size",
             [] { run_growth(aligned(small, 12, true)); }, small.mean_size(), 0},
+        {"align-growth-typed", "the same, and the size is a multiple of the alignment, as sizeof in C++",
+            [] { run_growth(aligned(small, 12, true, true)); }, small.mean_size(), 0},
         {"align-simd-replacement", "constant number of objects of 16 B - 1 KiB aligned to 16, 32 or 64 B, random ones are replaced, "
             "20 times each on average", [] { run_replacement(aligned(small, 6)); }, small.mean_size(), 0},
         {"align-any-replacement", "the same, aligned to 16 B - 4 KiB", [] { run_replacement(aligned(small, 12)); }, small.mean_size(), 0},
         {"align-natural-replacement", "the same with objects of 16 B - 256 KiB aligned to 16 B - 4 KiB, up to the size",
             [] { run_replacement(aligned(mixed, 12, true)); }, mixed.mean_size(), 0},
+        {"align-typed-replacement", "the same, and the size is a multiple of the alignment, as sizeof in C++",
+            [] { run_replacement(aligned(mixed, 12, true, true)); }, mixed.mean_size(), 0},
+        {"align-small-typed-replacement", "the same with objects of 16 B - 1 KiB",
+            [] { run_replacement(aligned(small, 12, true, true)); }, small.mean_size(), 0},
         {"align-few-objects", "8 threads replace 64 objects each, 16 B - 1 KiB aligned to 16 B - 4 KiB", run_few_objects,
             small.mean_size(), 8},
     };

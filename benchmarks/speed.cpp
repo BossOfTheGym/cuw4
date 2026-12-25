@@ -58,6 +58,12 @@ namespace {
         return memory;
     }
 
+    constexpr Memory typed(Memory memory) {
+        memory = naturally_aligned(memory);
+        memory.whole_size = true;
+        return memory;
+    }
+
     constexpr Memory fully_written(Memory memory) {
         memory.touch_stride = 64;
         return memory;
@@ -77,6 +83,8 @@ namespace {
             aligned(small, 4, 6), 10'000, 4096, true},
         {"small-align-natural", "16 B - 1 KiB aligned to 16 B or more, up to the size, 10000 objects, a random one is replaced",
             Pattern::Random, naturally_aligned(small), 10'000, 4096, false},
+        {"small-align-typed", "the same, but the size is a multiple of the alignment, as sizeof in C++",
+            Pattern::Random, typed(small), 10'000, 4096, true},
         {"small-align-pair", "16 B - 1 KiB aligned to 16 B - 4 KiB, free right after allocation", Pattern::Lifo, aligned(small, 4, 12), 1,
             4096, false},
         {"small-align-lifo", "16 B - 1 KiB aligned to 16 B - 4 KiB, 1024 objects, last allocated is freed first", Pattern::Lifo,
@@ -90,6 +98,8 @@ namespace {
         {"mixed-random", "16 B - 256 KiB, 2000 objects, a random one is replaced", Pattern::Random, mixed, 2000, 4096, true},
         {"mixed-align-natural", "16 B - 256 KiB aligned to 16 B - 4 KiB, up to the size, 2000 objects, a random one is replaced",
             Pattern::Random, naturally_aligned(mixed), 2000, 4096, true},
+        {"mixed-align-typed", "the same, but the size is a multiple of the alignment, as sizeof in C++",
+            Pattern::Random, typed(mixed), 2000, 4096, true},
         {"large-random", "1 - 16 MiB, 8 objects, a random one is replaced", Pattern::Random, large, 8, 8, false},
         {"small-pipe", "16 B - 1 KiB, one thread of a pair allocates, another one frees", Pattern::Pipe, small, 1024, 4096, true},
         {"mixed-pipe", "16 B - 256 KiB, one thread of a pair allocates, another one frees", Pattern::Pipe, mixed, 1024, 4096, true},
