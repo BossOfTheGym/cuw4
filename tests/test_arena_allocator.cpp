@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <memory>
 #include <random>
@@ -357,6 +358,9 @@ TYPED_TEST(ArenaAllocatorDeathTest, ArenaIsTooSmall) {
 TYPED_TEST(ArenaAllocatorTest, ConcurrentRetire) {
     constexpr uint num_retiring = 3;
     constexpr uint64 num_allocations = 200000;
+    constexpr uint64 min_returned = 100;
+    // nothing takes that long unless arenas are lost
+    constexpr std::chrono::seconds time_limit{60};
 
     // stored at the beginning of an allocation
     struct Content {
@@ -403,15 +407,26 @@ TYPED_TEST(ArenaAllocatorTest, ConcurrentRetire) {
             }
         };
 
+        // How much the other threads retire depends on the scheduler, so the owner works until enough arenas are returned.
+        auto deadline = std::chrono::steady_clock::now() + time_limit;
+        auto wait_in_time = [&] {
+            std::this_thread::yield();
+            return std::chrono::steady_clock::now() < deadline;
+        };
         std::minstd_rand random{1};
-        for (uint64 i = 0; i < num_allocations;) {
+        for (uint64 i = 0; i < num_allocations || num_returned <= min_returned;) {
+            if (i >= num_allocations && !wait_in_time()) {
+                break;
+            }
             uint64 size = 16 + random() % 1000;
             uint64 alignment = uint64{16} << random() % 5;
             void* ptr = allocator.allocate(size, alignment);
             if (!ptr) {
                 reclaim();
                 if (free_arenas.empty()) {
-                    std::this_thread::yield();
+                    if (!wait_in_time()) {
+                        break;
+                    }
                     continue;
                 }
                 ptr = allocator.allocate_from(free_arenas.back(), size, alignment);
@@ -430,12 +445,12 @@ TYPED_TEST(ArenaAllocatorTest, ConcurrentRetire) {
             }
         }
         done.store(true, std::memory_order_release);
-        while (allocator.store.num_arenas()) {
+        deadline = std::chrono::steady_clock::now() + time_limit;
+        while (allocator.store.num_arenas() && wait_in_time()) {
             reclaim();
             take_back(allocator.take_idle());
-            std::this_thread::yield();
         }
-        EXPECT_EQ(free_arenas.size(), this->chunks.size());
+        EXPECT_EQ(free_arenas.size(), this->chunks.size()) << "arenas are lost";
     });
-    EXPECT_GT(num_returned, 100u);
+    EXPECT_GT(num_returned, min_returned);
 }

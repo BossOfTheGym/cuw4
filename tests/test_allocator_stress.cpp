@@ -291,12 +291,14 @@ TEST_P(SharedAllocatorStress, ProcessesComeAndGo) {
 
 // Processes are killed at a random moment. Only tlas they were working with may be lost.
 TEST_P(SharedAllocatorStress, KilledProcesses) {
-    constexpr uint num_rounds = 60;
+    constexpr uint min_rounds = 60;
+    constexpr uint max_rounds = 600;
     constexpr uint num_processes = 4;
     constexpr uint num_killed_threads = num_processes * num_process_threads;
     std::minstd_rand random{42};
     uint64 num_corrupted = 0;
-    for (uint32 round = 0; round < num_rounds; round++) {
+    // whether a process is killed in the middle of an operation depends on the scheduler, it has to happen at least once
+    for (uint32 round = 0; round < min_rounds || (!num_corrupted && round < max_rounds); round++) {
         TestAllocator test{stress_options(GetParam())};
         SharedTable shared;
         pid_t children[num_processes];
@@ -343,6 +345,5 @@ TEST_P(SharedAllocatorStress, KilledProcesses) {
         test.cleanup_all();
         ASSERT_LE(occupied_tlas(test.stats()), num_occupied);
     }
-    // otherwise the test does not check what it should
-    EXPECT_GT(num_corrupted, 0u);
+    EXPECT_GT(num_corrupted, 0u) << "nothing was killed in the middle of an operation";
 }
