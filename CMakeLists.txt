@@ -2,8 +2,12 @@ cmake_minimum_required(VERSION 3.24)
 
 project(cuw4 VERSION 0.1.0 DESCRIPTION "framework for building memory allocators" LANGUAGES C CXX)
 
-if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    message(FATAL_ERROR "cuw4 supports Linux only")
+# the size of a pointer rejects 32-bit programs (-m32) on a 64-bit system
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+    message(FATAL_ERROR
+        "cuw4 supports 64-bit programs on Linux x86-64 only, the target is "
+        "${CMAKE_SYSTEM_NAME} ${CMAKE_SYSTEM_PROCESSOR}, a pointer has ${CMAKE_SIZEOF_VOID_P} bytes"
+    )
 endif()
 
 option(CUW4_BUILD_SHARED "build cuw4 as a shared library" ON)
