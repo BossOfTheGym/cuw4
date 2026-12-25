@@ -16,9 +16,10 @@
 // new chunk grows with the memory the category owns, so the number of chunks is logarithmic. If there are no chunks of the
 // preferred size, any size that fits the request is used.
 //
-// Process killed in the middle of an operation in a shared heap: its tla is corrupted, that is what `busy` is for. Other tlas stay
-// valid. If it was freeing memory of another tla, that arena may never be reclaimed: its memory is lost and its tla never becomes empty,
-// but the tla can still be used by others.
+// Process that ends while one of its threads is in the middle of an operation in a shared heap: the tla of the thread is corrupted, that
+// is what `busy` is for. It does not matter if the process is killed or exits, see tla_registry.hpp. Other tlas stay valid. If the thread
+// was freeing memory of another tla, that arena may never be reclaimed: its memory is lost and its tla never becomes empty, but the tla can
+// still be used by others.
 
 #include "cuw4/alloc/allocator.hpp"
 #include "cuw4/alloc/thread_local_allocator.hpp"

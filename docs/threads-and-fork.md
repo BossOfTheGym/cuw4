@@ -25,7 +25,11 @@ All functions can be called by any thread at any time, except from signal handle
 Memory allocated by a thread stays valid after its death. Any thread can free it.
 
 Cleaning is done by the threads that work, a little every `dead_period` operations. Before an allocation fails for lack
-of memory, all tlas are inspected once.
+of memory, the thread cleans up after all dead threads without a limit, and waits for the tlas that other threads are
+cleaning at this moment.
+
+A thread that uses cuw4 may be cancelled by `pthread_cancel`: no function of cuw4 is a cancellation point. Asynchronous
+cancellation (`PTHREAD_CANCEL_ASYNCHRONOUS`) is not supported.
 
 If the program has created 32 or more pthread keys before cuw4 is loaded, there is no destructor: a key with a greater
 index would make glibc call `malloc`. Dead threads are still found, but their unused memory is released later.
@@ -70,7 +74,12 @@ int main() {
 
 It prints 2 with a shared heap and 1 with a private one.
 
-Only processes connected by fork can share a heap. After `exec` the heap is gone.
+Only processes connected by fork can share a heap. After `exec` the heap is gone. All of them must be in the same pid
+namespace: the locks that detect the death of a thread know only thread ids.
+
+A shared heap is not written to core dumps. To dump shared memory the system allocates every page of the range, also
+those that were never used, so the crash of one process could take all memory of the machine. The same happens if the
+program locks its memory by `mlockall` without `MCL_ONFAULT`, do not combine it with a shared heap.
 
 The fork may happen while other threads allocate, cuw4 has handlers registered with `pthread_atfork`. This has
 consequences:
@@ -99,6 +108,9 @@ stays usable in any case. But some memory is not recovered:
 - If the thread was cleaning up after a dead one, that tla is lost too.
 - If the thread was freeing memory of another tla, this arena may never be reused. The tla itself continues to work.
 - A chunk that was being taken from the rca or returned to it is lost.
+
+A process that is stopped (`SIGSTOP`, a debugger) is not dead. If it was cleaning up after a dead thread at that
+moment, other threads that are out of memory or cannot get a tla wait until it continues.
 
 It does not matter how the process ends. Death by a signal is the obvious case, but `exit`, `_exit` or a return from
 `main` while other threads are allocating has the same effect. **Join the threads that use cuw4 before a process with a

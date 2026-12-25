@@ -46,7 +46,8 @@ typedef enum cuw4_category {
 CUW4_API void* cuw4_alloc(uint64_t size, uint64_t alignment);
 CUW4_API void* cuw4_alloc_short_term(uint64_t size, uint64_t alignment);
 CUW4_API void* cuw4_alloc_long_term(uint64_t size, uint64_t alignment);
-// always a null pointer if [rca_huge] is disabled
+// Not only for big allocations: takes memory of any size from the additional chunk allocator, which can use huge pages. Always a null
+// pointer if [rca_huge] is disabled in the config.
 CUW4_API void* cuw4_alloc_huge(uint64_t size, uint64_t alignment);
 
 // Memory of any category. A null pointer is ignored.
@@ -78,7 +79,8 @@ CUW4_API uint64_t cuw4_huge_page_sizes(uint64_t* sizes_log2, uint64_t capacity);
 
 // Memory comes back by itself while threads allocate and free. These functions are for those who cannot wait.
 
-// Takes back memory of the calling thread that was freed by other threads. Returns everything that is not in use to the system.
+// Takes back memory of the calling thread that was freed by other threads. Gives away all its chunks that are not in use: to the system or,
+// if `retain` is on or if they consist of explicit huge pages, to other threads.
 CUW4_API void cuw4_reclaim(void);
 // Does a limited part of the cleaning up after dead threads.
 CUW4_API void cuw4_cleanup(void);

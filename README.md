@@ -147,7 +147,11 @@ Details are in the comments at the top of the headers, the documents link to the
 - **Size of an allocation** is limited by the greatest chunk: 64 MiB by default, 1 GiB at most. Alignment is limited by
   4096 by default. A request beyond the limits returns a null pointer, there is no fallback to `mmap`.
 - **Address space.** About 384 GiB are reserved with the default config. If this is not allowed (`ulimit -v`), every
-  allocation fails. `region_size_log2` reduces the reservation.
+  allocation fails. A shared heap also needs `vm.overcommit_memory` other than 2, or enough memory for the whole range.
+  `region_size_log2` reduces the reservation.
+- **`mlockall`.** With `MCL_FUTURE` the reserved range counts against `RLIMIT_MEMLOCK`, so the first allocation may
+  fail. Locked memory is not returned to the system. A shared heap is locked as a whole, with all its unused memory,
+  unless `MCL_ONFAULT` is set.
 - **Memory comes back only when threads work.** A thread keeps free chunks for itself, by default up to one of every
   size, 126 MiB in total, and also the empty arenas it allocates from. What other threads free for it is taken back only
   by its own operations, so a thread that sleeps holds this memory. `cuw4_reclaim` releases all of it, it must be called

@@ -292,7 +292,6 @@ TEST_P(VMemTest, AdviseHuge) {
     EXPECT_TRUE(vmem_release(range));
 }
 
-// shared memory gets transparent huge pages only if the offset inside of the mapping is aligned like the address
 // A core dump of a process would allocate the whole shared range.
 TEST_P(VMemTest, OnlyPrivateMemoryIsDumped) {
     VMemRange range = reserve_committed(4 * page);
@@ -301,6 +300,7 @@ TEST_P(VMemTest, OnlyPrivateMemoryIsDumped) {
     vmem_release(range);
 }
 
+// Shared memory gets transparent huge pages only if the offset inside of the mapping is aligned like the address.
 TEST(VMem, SharedMappingStartsAtAlignedAddress) {
     VMemRange ranges[16];
     for (VMemRange& range : ranges) {

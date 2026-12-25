@@ -1,7 +1,8 @@
 #pragma once
 
 // A category is a separate set of arenas, so allocations of different categories never share a chunk.
-// Huge takes chunks from the second rca, others take them from the main one.
+// Huge takes chunks from the second rca, others take them from the main one. The name tells nothing about the size of allocations, and
+// whether the pages are huge depends on the config of the rca.
 
 #include "cuw4/base/typedefs.hpp"
 #include "cuw4/core/chunk_header.hpp"

@@ -10,7 +10,7 @@
 // one is dead or has given it up. There are two ways to find such tlas:
 // * the graveyard (see graveyard.hpp) keeps those that were retired and those that are dead. This is the fast way;
 // * slots of the pool are inspected one by one, by turns. This finds everything else: the thread died without calling retire, or
-//   the process was killed and the graveyard has lost some of its elements.
+//   the process ended suddenly and the graveyard has lost some of its elements.
 //
 // So the graveyard is only a hint. Both ways may lead to the same tla, therefore:
 // * `linked` of a tla is raised by whoever puts it into the graveyard and reset by whoever takes it out. If it is already raised
@@ -24,10 +24,11 @@
 //
 // Threads: retire and maintain are called by the owner of the tla, everything else by any thread.
 //
-// Process killed at any point in a shared heap, what is lost:
+// A process may end at any point of the work of its threads: it is killed, or one thread calls exit while the others are inside of the
+// allocator. The system stops those at an arbitrary instruction in both cases. What is lost in a shared heap, per thread:
 // * tlas it was operating on: at most its own one and the dead one it was cleaning. They are corrupted together with their
 //   chunks. See tla_view.hpp for the operations with the memory of others;
-// * a slot of the pool per thread that was inside of acquire or cleanup, between the pool and one of the states. It owns no chunks.
+// * a slot of the pool if the thread was inside of acquire or cleanup, between the pool and one of the states. It owns no chunks.
 // Everything else is recovered. Tlas that the graveyard has lost remain linked and are found only by the inspection of slots, it
 // takes at most as many cleanups as there are slots.
 //
@@ -37,6 +38,9 @@
 //
 // A stopped process is not a dead one. If it is stopped while it works with a tla of a dead thread or with a slot that has just become
 // free, those who need this slot wait until the process continues.
+//
+// All processes must be in one pid namespace. Robust locks identify their owners by thread ids, equal ids in different namespaces belong
+// to different threads.
 
 #include "cuw4/alloc/allocator.hpp"
 #include "cuw4/alloc/tla_view.hpp"
