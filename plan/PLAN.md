@@ -150,6 +150,8 @@ second one, connection to the tla. Full test matrix. Not merged.
 Runs alone on the machine. `master`, both branches, glibc, tcmalloc, tbbmalloc: all scenarios, the new ones included; powers of two alone against both sets;
 risks from `DESIGN_POOLS.md`. A report with a recommendation in `docs/` of both branches. **The owner chooses the variant**, then it is merged, docs are updated and
 final numbers are measured.
+- `moderate-random` with 4 threads and `tiny-random` differed up to 2 times between short runs on a loaded machine. Find out why before the final numbers.
+- `lifetimes` in `full` mode needs more than 4 GiB: use 9 GiB as in `docs/benchmarks.md`, or `--live 48`.
 
 ## Status
 
@@ -164,7 +166,8 @@ final numbers are measured.
 | 7-review | done |
 | 8-performance | done |
 | 9-alignment-experiment | done, not merged; result: keep the current design |
-| 10-config, 10-benchmarks | not started |
+| 10-config | in progress |
+| 10-benchmarks | done |
 | 11-shadow | not started |
 | 12-batch, 12-chunk-order | not started |
 | 13-pools | not started |
