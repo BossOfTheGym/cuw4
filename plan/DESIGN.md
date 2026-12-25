@@ -357,8 +357,9 @@ sum over the slots, there are no shared counters for it: they would become wrong
     of a killed process is recovered. `linked` guarantees that a tla is put into the graveyard at most once, whoever takes out
     a tla that is not dead drops it.
   - acquire: dead tla from the graveyard, then dying ones, then the next slot, then a new slot. If the pool is exhausted all slots are
-    inspected. A tla of a dead thread that somebody is inspecting, cleaning or adopting at this moment is waited for, it is recognized by
-    `holder() != owner`. So acquire fails only if there are really too many living threads.
+    inspected. A tla of a dead thread that somebody is inspecting, cleaning or adopting at this moment is waited for. Whoever claims a tla
+    sets the state `Cleaning`, for a moment before that it is recognized by `holder() != owner` (ids are reused, so the state is needed).
+    So acquire fails only if there are really too many living threads.
   - retire (thread guard died): release idle memory, state Dying, put into the dying list. The thread may continue to use the tla,
     it still holds the lock.
   - cleanup: promote dying tlas whose owner is dead, clean one dead tla, inspect one slot. Hints are counters in the allocator.

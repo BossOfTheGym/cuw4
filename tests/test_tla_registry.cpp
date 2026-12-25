@@ -11,6 +11,7 @@
 #include <vector>
 
 #include <gtest/gtest.h>
+#include <unistd.h>
 
 #include "common/allocators.hpp"
 #include "common/checks.hpp"
@@ -273,6 +274,35 @@ TEST_P(TlaRegistry, AcquireWaitsForVisitors) {
         std::this_thread::sleep_for(std::chrono::milliseconds{20});
         test.registry.clean_(dead.tla, TlaMemoryView::no_limit);
         waiter.join();
+    }
+}
+
+// Ids of threads are reused: whoever works with the tla of a dead thread may have the same id as that thread.
+TEST_P(TlaRegistry, VisitorIsNotTakenForDeadOwner) {
+    AllocatorOptions options = TlaRegistry::options();
+    options.allocator.max_threads = 1;
+    for (bool retired : {false, true}) {
+        for (bool acquire : {false, true}) {
+            TestAllocator test{options};
+            DeadThread dead = run_dead_thread(test, 0, retired);
+            std::atomic_ref{dead.tla->owner}.store((uint32)gettid());
+            ASSERT_TRUE(test.registry.claim_(dead.tla));
+
+            std::latch started{1};
+            std::thread waiter{[&] {
+                started.count_down();
+                if (acquire) {
+                    EXPECT_EQ(test.registry.acquire(), dead.tla);
+                } else {
+                    test.registry.cleanup_all();
+                    EXPECT_EQ(dead.state(), TlaState::Free);
+                }
+            }};
+            started.wait();
+            std::this_thread::sleep_for(std::chrono::milliseconds{20});
+            test.registry.clean_(dead.tla, TlaMemoryView::no_limit);
+            waiter.join();
+        }
     }
 }
 

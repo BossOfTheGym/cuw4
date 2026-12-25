@@ -190,6 +190,8 @@ namespace cuw4 {
             view.lock().unlock();
             return false;
         }
+        // tells the others that the lock is not held by the thread that has used the tla
+        view.set_state(TlaState::Cleaning);
         return true;
     }
 
@@ -202,7 +204,10 @@ namespace cuw4 {
         switch (view.state()) {
             case TlaState::Corrupted: return false;
             case TlaState::Free: return holder;
-            // the thread that uses the tla holds the lock itself
+            case TlaState::Dead:
+            case TlaState::Cleaning: return true;
+            // The thread that uses the tla holds the lock itself. Ids are reused: a visitor may have the id of the dead owner, then it
+            // is not noticed until claim_ changes the state.
             default: return holder != std::atomic_ref{tla->owner}.load(std::memory_order_acquire);
         }
     }
@@ -243,7 +248,6 @@ namespace cuw4 {
 
     inline void TlaRegistryView::clean_(ThreadLocalAllocator* tla, uint64 max_arenas) {
         ThreadLocalAllocatorView view{tla};
-        view.set_state(TlaState::Cleaning);
         {
             TlaOperationScope scope{tla};
             TlaMemoryView memory{allocator, tla};

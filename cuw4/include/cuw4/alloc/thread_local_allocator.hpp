@@ -17,7 +17,7 @@
 //     Alive       used by a thread
 //     Dying       the thread is about to die but may still use the tla
 //     Dead        nobody uses it, something in it is still in use
-//     Cleaning    somebody works with it on behalf of the dead owner
+//     Cleaning    the owner is dead, somebody has taken it to clean or to use it
 //     Corrupted   the owner died in the middle of an operation, nobody touches it anymore. Its memory is lost
 //
 // Operations: whoever modifies the tla does it within TlaOperationScope, which raises `busy`. If the owner dies meanwhile, the next one

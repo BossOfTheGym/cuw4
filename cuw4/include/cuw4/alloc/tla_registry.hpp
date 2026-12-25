@@ -33,7 +33,7 @@
 //
 // A tla of a dead thread may be out of reach because another thread is inspecting, cleaning or adopting it right now. When such tlas are
 // the last hope, acquire and cleanup_all wait for them. This is safe: a thread waits for nothing while it holds a lock of a tla that is
-// not its own. `owner` tells whether the lock is held by the thread that uses the tla or by such a visitor.
+// not its own. The state and `owner` tell whether the lock is held by the thread that uses the tla or by such a visitor.
 //
 // A stopped process is not a dead one. If it is stopped while it works with a tla of a dead thread or with a slot that has just become
 // free, those who need this slot wait until the process continues.
@@ -72,7 +72,7 @@ namespace cuw4 {
         ThreadLocalAllocator* search_all_slots_();
         void start_life_(ThreadLocalAllocator* tla);
 
-        // On success the caller owns the lock of the tla, which is neither free nor corrupted.
+        // On success the caller owns the lock of the tla, its state is Cleaning. Free and corrupted tlas are not claimed.
         bool claim_(ThreadLocalAllocator* tla);
         // same for a tla that has just been taken out of the graveyard
         bool claim_unlinked_(ThreadLocalAllocator* tla);
