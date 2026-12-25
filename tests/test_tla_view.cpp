@@ -37,6 +37,10 @@ namespace {
         return stats.memory.chunks[(uint32)category];
     }
 
+    const AmountStats& cached_chunks(const ThreadStats& stats, RcaKind kind = RcaKind::Main) {
+        return stats.memory.cached_chunks[(uint32)kind];
+    }
+
     ArenaType arena_type(AllocatorView view, void* ptr) {
         return ArenaType::from_raw(((ChunkHeader*)view.find_rca(ptr).locate(ptr).handle.ptr)->type());
     }
@@ -53,7 +57,8 @@ namespace {
             EXPECT_TRUE(user.tla().empty());
             ThreadStats stats = user.view.stats();
             EXPECT_EQ(stats.memory.postponed_arenas, 0u);
-            EXPECT_EQ(stats.memory.cached_chunks.bytes, 0u);
+            EXPECT_EQ(cached_chunks(stats).bytes, 0u);
+            EXPECT_EQ(cached_chunks(stats, RcaKind::Huge).bytes, 0u);
         }
         EXPECT_EQ(used_chunks(test.stats()), 0u);
     }
@@ -214,13 +219,13 @@ TEST_P(TlaView, CachedChunkIsReused) {
     void* second = user.allocate(max_chunk / 2, 16);
     user.deallocate(second, max_chunk / 2);
     ThreadStats stats = user.view.stats();
-    EXPECT_EQ(stats.memory.cached_chunks.count, 1u);
+    EXPECT_EQ(cached_chunks(stats).count, 1u);
     EXPECT_EQ(chunks(stats, General).count, 1u);
     EXPECT_EQ(used_chunks(test.stats()), 2u);
     // even a small request of another category takes it
     void* third = user.allocate(1, 16, LongTerm);
     EXPECT_EQ(third, second);
-    EXPECT_EQ(user.view.stats().memory.cached_chunks.count, 0u);
+    EXPECT_EQ(cached_chunks(user.view.stats()).count, 0u);
     EXPECT_EQ(used_chunks(test.stats()), 2u);
     user.deallocate(first, max_chunk / 2);
     user.deallocate(third, 1);
@@ -242,7 +247,7 @@ TEST_P(TlaView, CacheLimits) {
         user.deallocate(ptr, size);
     }
     ThreadStats stats = user.view.stats();
-    EXPECT_LE(stats.memory.cached_chunks.bytes, 1u << 19);
+    EXPECT_LE(cached_chunks(stats).bytes, 1u << 19);
     expect_everything_returned(test, {user});
 }
 
@@ -267,11 +272,67 @@ TEST_P(TlaView, CacheIsProportionalToUsedMemory) {
         ThreadStats stats = user.view.stats();
         uint64 owned = chunks(stats, General).count;
         ASSERT_EQ(owned, count - i);
-        ASSERT_EQ(stats.memory.cached_chunks.count, std::min(i, owned)) << i;
-        ASSERT_EQ(used_chunks(test.stats()), owned + stats.memory.cached_chunks.count);
+        ASSERT_EQ(cached_chunks(stats).count, std::min(i, owned)) << i;
+        ASSERT_EQ(used_chunks(test.stats()), owned + cached_chunks(stats).count);
     }
 
     user.deallocate(allocated[0], size);
+    expect_everything_returned(test, {user});
+}
+
+// Chunks of one rca say nothing about the demand for chunks of the other one.
+TEST_P(TlaView, CachesOfRcasAreIndependent) {
+    AllocatorOptions options = TlaView::options();
+    options.allocator.cache_size_log2 = 19;
+    TestAllocator test{options};
+    TlaUser user = test.user();
+    constexpr uint64 size = 1 << 17;
+    constexpr uint64 max_cached = 4;
+    auto num_cached = [&] { return cached_chunks(user.view.stats()).count; };
+    auto num_cached_huge = [&] { return cached_chunks(user.view.stats(), RcaKind::Huge).count; };
+
+    // much more huge memory is in use than the cache of the main rca may take
+    std::vector<void*> huge;
+    for (uint32 i = 0; i < 3; i++) {
+        huge.push_back(user.allocate(max_chunk, 16, Huge));
+        ASSERT_NE(huge.back(), nullptr);
+    }
+    std::vector<void*> allocated;
+    for (uint64 i = 0; i < 2 * max_cached; i++) {
+        allocated.push_back(user.allocate(size));
+        ASSERT_NE(allocated.back(), nullptr);
+    }
+    for (void* ptr : allocated) {
+        user.deallocate(ptr, size);
+    }
+    EXPECT_EQ(num_cached(), max_cached);
+
+    // a huge chunk does not fit
+    for (void* ptr : huge) {
+        user.deallocate(ptr, max_chunk);
+        EXPECT_EQ(num_cached(), max_cached);
+        EXPECT_EQ(num_cached_huge(), 0u);
+    }
+    expect_everything_returned(test, {user});
+}
+
+TEST_P(TlaView, CacheOfHugeRca) {
+    TestAllocator test{options()};
+    TlaUser user = test.user();
+    void* first = user.allocate(max_chunk, 16, Huge);
+    void* second = user.allocate(max_chunk, 16, Huge);
+    void* third = user.allocate(max_chunk, 16, Huge);
+    user.deallocate(second, max_chunk);
+    EXPECT_EQ(cached_chunks(user.view.stats(), RcaKind::Huge).count, 1u);
+    user.deallocate(third, max_chunk);
+    EXPECT_EQ(cached_chunks(user.view.stats(), RcaKind::Huge).count, 1u);
+    EXPECT_EQ(used_chunks(test.stats().rca_huge), 2u);
+    // the other rca has nothing to offer or to take
+    void* general = user.allocate(max_chunk);
+    EXPECT_EQ(cached_chunks(user.view.stats(), RcaKind::Huge).count, 1u);
+    EXPECT_EQ(test.stats().cached_chunks.count, 1u);
+    user.deallocate(general, max_chunk);
+    user.deallocate(first, max_chunk);
     expect_everything_returned(test, {user});
 }
 
@@ -283,7 +344,7 @@ TEST_P(TlaView, CacheIsDisabled) {
     void* first = user.allocate(1 << 14);
     void* second = user.allocate(1 << 14);
     user.deallocate(second, 1 << 14);
-    EXPECT_EQ(user.view.stats().memory.cached_chunks.count, 0u);
+    EXPECT_EQ(cached_chunks(user.view.stats()).count, 0u);
     EXPECT_EQ(used_chunks(test.stats()), 1u);
     user.deallocate(first, 1 << 14);
 }

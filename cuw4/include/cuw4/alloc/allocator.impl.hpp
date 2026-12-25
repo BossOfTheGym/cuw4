@@ -191,7 +191,9 @@ namespace cuw4 {
             for (uint32 category = 0; category < num_arena_categories; category++) {
                 sum_amounts_(stats.chunks[category], memory.chunks[category]);
             }
-            sum_amounts_(stats.cached_chunks, memory.cached_chunks);
+            for (const AmountStats& cached : memory.cached_chunks) {
+                sum_amounts_(stats.cached_chunks, cached);
+            }
         }
         return stats;
     }

@@ -56,7 +56,10 @@ namespace cuw4 {
 
     inline bool ThreadLocalAllocatorView::empty() const {
         const ThreadMemoryStats& memory = tla->stats.memory;
-        uint64 num_chunks = memory.cached_chunks.count;
+        uint64 num_chunks = 0;
+        for (const AmountStats& cached : memory.cached_chunks) {
+            num_chunks += cached.count;
+        }
         for (const AmountStats& chunks : memory.chunks) {
             num_chunks += chunks.count;
         }

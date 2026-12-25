@@ -347,8 +347,11 @@ sum over the slots, there are no shared counters for it: they would become wrong
     owned by the category: small chunks become empty sooner, growth keeps their number logarithmic.
     If there are no chunks of the preferred size bigger ones are tried, then smaller ones that fit. If there are none at all the tla
     gives up everything idle, the other categories included, and tries once more.
-  - The cache of chunks is a list per chunk size. Its total size is at most what the arenas of the tla own, but at least `cache_size_log2`.
-    So the system is not involved while the demand of the thread is steady, and the committed memory is at most twice what is owned.
+  - Every rca has its own cache of chunks in the tla, a list per chunk size. Its total size is at most what the arenas of the tla own in
+    chunks of this rca, but at least `cache_size_log2`. So the system is not involved while the demand of the thread is steady, and the
+    committed memory is at most twice what is owned. The limits are independent: a huge chunk neither pushes out the chunks of the main
+    rca nor lets the tla keep more of them. No chunks are cached if the smallest one of the rca exceeds `cache_size_log2`, this is the
+    case for the default `[rca_huge]`.
   - tla == nullptr on free is valid: the free is always remote then.
   - Free: `owns` of rca, then rca_huge, then the chain of `prev_abandoned` (counted no-op), otherwise abort.
 - `alloc/tla_registry.hpp`, `TlaRegistryView { Allocator* }`: `acquire()`, `retire(tla)`, `cleanup()`, `cleanup_all()`,

@@ -71,7 +71,8 @@ The page size of the main one cannot be changed. `page_size_log2` of the second 
   - Chunks are never returned to the pool while the heap exists.
   - This mode was never tested with a real pool of free pages.
 
-By default all chunks of `[rca_huge]` are 1 GiB, even if the allocation is small. Example with transparent huge pages
+By default all chunks of `[rca_huge]` are 1 GiB, even if the allocation is small. A thread does not keep unused chunks of
+this section if the smallest one is bigger than `cache_size_log2`, so by default it keeps none. Example with transparent huge pages
 and chunks from 2 MiB to 64 MiB. Both limits have to be set, otherwise there are more than 8 chunk sizes and the section
 is rejected:
 

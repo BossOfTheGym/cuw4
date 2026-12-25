@@ -100,7 +100,8 @@ Alignment is reached by moving `top` to the next aligned address. The skipped by
 3. If the owner is the tla of the calling thread, the size is added to the counter of the arena. If nothing in the arena
    is in use anymore, the arena is reset. The current arena of the store stays in place, any other one gives its chunk
    to the cache of the tla. The cache is limited: 64 MiB (`cache_size_log2`), or as much as the chunks in use if it is
-   more. What exceeds the limit goes back to the rca, which returns the memory to the system.
+   more. What exceeds the limit goes back to the rca, which returns the memory to the system. Chunks of `[rca_huge]` have
+   a separate cache with the same rule.
 4. If the owner is another tla, the memory is retired.
 
 ```

@@ -26,7 +26,7 @@ namespace cuw4 {
     // What the tla owns, including everything it has inherited from its previous owners.
     struct ThreadMemoryStats {
         AmountStats chunks[num_arena_categories]{}; // chunks used as arenas
-        AmountStats cached_chunks{};                // unused chunks kept by the tla
+        AmountStats cached_chunks[num_rcas]{};      // unused chunks kept by the tla
         uint64 postponed_arenas{};                  // taken by reclaim but not processed yet because of the limit
     };
 

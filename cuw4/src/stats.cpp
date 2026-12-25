@@ -45,7 +45,10 @@ void cuw4_thread_stats(cuw4_thread_stats_t* result) {
     result->freed_remotely = to_public(operations.freed_remotely);
     result->reclaimed = to_public(operations.reclaimed);
     to_public(memory.chunks, result->chunks);
-    result->cached_chunks = to_public(memory.cached_chunks);
+    for (const AmountStats& cached : memory.cached_chunks) {
+        result->cached_chunks.count += cached.count;
+        result->cached_chunks.bytes += cached.bytes;
+    }
     result->postponed_arenas = memory.postponed_arenas;
 }
 

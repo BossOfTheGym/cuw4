@@ -153,7 +153,7 @@ TEST_P(TlaRegistry, RetiredThreadContinuesToUseTla) {
     for (uint i = 0; i < 3; i++) {
         test.registry.retire(user.view.tla);
         EXPECT_EQ(user.tla().state(), TlaState::Dying);
-        EXPECT_EQ(user.view.stats().memory.cached_chunks.count, 0u);
+        EXPECT_EQ(user.view.stats().memory.cached_chunks[0].count, 0u);
         EXPECT_EQ(used_chunks(test.stats()), 1u) << "idle memory is not released";
         test.cleanup_all();
         run_thread([&] { test.cleanup_all(); });
