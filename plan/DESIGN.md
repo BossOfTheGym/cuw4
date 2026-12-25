@@ -57,8 +57,6 @@ Only the api layer has global state and `.cpp` files. Everything else is header-
   `is_aligned`, `is_alignment`, `bitmask`. Only what is used. Binary operations are done in the common type of the arguments.
 - `ptr.hpp`: `advance_ptr`, `subptr`, `field_to_obj` + `cuw4_field_to_obj`, `PackedPtr<bits>`: pointer + small data in low bits.
 - `memory.hpp`: `Memory {ptr, size}` with `from`, `fits<T>()`, `fits(size, alignment)`.
-- `acquired.hpp`: `Acquired<T>` replaces AcquiredResource: optional-like (`explicit operator bool`, `*`, `->`) with a reason when
-  empty: `Acquired<T>::none()` (nothing available), `Acquired<T>::invalid()` (bad request).
 - `list.hpp`: intrusive doubly linked list from cuw3, reduced to what is used: `ListEntry`, plain pointers, no ops.
   Entries that are not in a list are zeroed. Getters return nullptr when there is no entry.
 - `bitmap.hpp`: `Bitmap<bit_capacity>` from cuw3, same rule: `set`, `unset`, `get`, `get_first_set(start)`.
