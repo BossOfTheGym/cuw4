@@ -41,9 +41,6 @@ namespace {
         bool threaded;  // is it interesting to run it in many threads
     };
 
-    constexpr Memory small{.min_size = 16, .max_size = 1024};
-    constexpr Memory medium{.min_size = 16 << 10, .max_size = 256 << 10, .touch_stride = 4096};
-    constexpr Memory mixed{.min_size = 16, .max_size = 256 << 10, .touch_stride = 4096};
     constexpr Memory large{.min_size = 1 << 20, .max_size = 16 << 20, .touch_stride = 4096};
 
     constexpr Memory aligned(Memory memory, uint32_t min_alignment_log2, uint32_t max_alignment_log2) {
@@ -67,6 +64,8 @@ namespace {
             10'000, 4096, false},
         {"small-align-any", "16 B - 1 KiB aligned to 16 B - 4 KiB, 10000 objects, a random one is replaced", Pattern::Random,
             aligned(small, 4, 12), 10'000, 4096, false},
+        {"tiny-random", "16 - 64 B, 10000 objects, a random one is replaced", Pattern::Random, tiny, 10'000, 4096, true},
+        {"moderate-random", "1 - 16 KiB, 500 objects, a random one is replaced", Pattern::Random, moderate, 500, 4096, true},
         {"medium-lifo", "16 - 256 KiB, 64 objects, last allocated is freed first", Pattern::Lifo, medium, 64, 1024, false},
         {"medium-fifo", "16 - 256 KiB, 64 objects, first allocated is freed first", Pattern::Fifo, medium, 64, 1024, false},
         {"medium-random", "16 - 256 KiB, 256 objects, a random one is replaced", Pattern::Random, medium, 256, 1024, true},

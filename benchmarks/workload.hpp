@@ -42,6 +42,12 @@ namespace bench {
         }
     };
 
+    inline constexpr Memory tiny{.min_size = 16, .max_size = 64};
+    inline constexpr Memory small{.min_size = 16, .max_size = 1024};
+    inline constexpr Memory moderate{.min_size = 1 << 10, .max_size = 16 << 10};
+    inline constexpr Memory medium{.min_size = 16 << 10, .max_size = 256 << 10, .touch_stride = 4096};
+    inline constexpr Memory mixed{.min_size = 16, .max_size = 256 << 10, .touch_stride = 4096};
+
     struct Request {
         uint32_t size{};
         uint32_t alignment{};

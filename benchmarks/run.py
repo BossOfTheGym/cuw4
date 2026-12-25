@@ -239,8 +239,9 @@ def run_speed(program, columns, raw):
 
     print("## Speed\n")
     print("Nanoseconds that a thread spends to allocate one object, write to it and free it, less is better. If the number does not grow "
-          "with the number of threads, the allocator scales perfectly. Writes: every cacheline of small objects, every page (4 KiB) of "
-          f"others if not said otherwise. {ARGS.speed_repeat} runs of {ARGS.duration} ms after a warm-up, threads are pinned to cpus.\n")
+          "with the number of threads, the allocator scales perfectly. Writes: every cacheline in `tiny-*`, `small-*`, "
+          "`moderate-*` and `thread-churn`, every page (4 KiB) in others if not said otherwise. "
+          f"{ARGS.speed_repeat} runs of {ARGS.duration} ms after a warm-up, threads are pinned to cpus.\n")
     print_scenarios(scenarios)
     for threads, table in tables.items():
         if not table:

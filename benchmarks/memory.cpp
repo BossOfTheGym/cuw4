@@ -122,10 +122,6 @@ namespace {
         }
     }
 
-    constexpr Memory small{.min_size = 16, .max_size = 1024};
-    constexpr Memory medium{.min_size = 16 << 10, .max_size = 256 << 10, .touch_stride = 4096};
-    constexpr Memory mixed{.min_size = 16, .max_size = 256 << 10, .touch_stride = 4096};
-
     // The live size is constant, objects are replaced at random: this is what fragmentation comes from.
     void run_replacement(const Memory& memory) {
         constexpr uint32_t num_replacements = 20;
@@ -256,6 +252,10 @@ namespace {
     const Scenario scenarios[] = {
         {"small-replacement", "constant number of objects of 16 B - 1 KiB, random ones are replaced, 20 times each on average",
             [] { run_replacement(small); }, small.mean_size(), 0},
+        {"tiny-replacement", "constant number of objects of 16 - 64 B, random ones are replaced, 20 times each on average",
+            [] { run_replacement(tiny); }, tiny.mean_size(), 0},
+        {"moderate-replacement", "constant number of objects of 1 - 16 KiB, random ones are replaced, 20 times each on average",
+            [] { run_replacement(moderate); }, moderate.mean_size(), 0},
         {"mixed-replacement", "constant number of objects of 16 B - 256 KiB, random ones are replaced, 20 times each on average",
             [] { run_replacement(mixed); }, mixed.mean_size(), 0},
         {"waves", "grows with objects of 16 B - 1 KiB, frees random 90 %, grows with objects of 16 - 256 KiB, frees random 90 %, 3 times",
