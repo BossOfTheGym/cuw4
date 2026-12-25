@@ -25,6 +25,7 @@ namespace cuw4 {
         uint64 size_cutoff_log2{conf_default_allocator_size_cutoff_log2};
         uint64 max_alignment_log2{conf_default_allocator_max_alignment_log2};
         uint64 cache_size_log2{conf_default_allocator_cache_size_log2};
+        uint64 max_cached_chunk_size_log2{conf_default_allocator_max_cached_chunk_size_log2};
     };
 
     // [reclaim]

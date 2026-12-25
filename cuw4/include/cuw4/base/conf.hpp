@@ -80,6 +80,7 @@ namespace cuw4 {
     inline constexpr uint64 conf_default_allocator_size_cutoff_log2 = CUW4_ALLOCATOR_SIZE_CUTOFF_LOG2;
     inline constexpr uint64 conf_default_allocator_max_alignment_log2 = CUW4_ALLOCATOR_MAX_ALIGNMENT_LOG2;
     inline constexpr uint64 conf_default_allocator_cache_size_log2 = CUW4_ALLOCATOR_CACHE_SIZE_LOG2;
+    inline constexpr uint64 conf_default_allocator_max_cached_chunk_size_log2 = CUW4_ALLOCATOR_MAX_CACHED_CHUNK_SIZE_LOG2;
 
     inline constexpr uint64 conf_default_reclaim_retired_period = CUW4_RECLAIM_RETIRED_PERIOD;
     inline constexpr uint64 conf_default_reclaim_dead_period = CUW4_RECLAIM_DEAD_PERIOD;

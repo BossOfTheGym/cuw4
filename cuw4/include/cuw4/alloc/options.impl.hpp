@@ -18,6 +18,7 @@ namespace cuw4 {
         visit("allocator", "size_cutoff_log2", options.allocator.size_cutoff_log2);
         visit("allocator", "max_alignment_log2", options.allocator.max_alignment_log2);
         visit("allocator", "cache_size_log2", options.allocator.cache_size_log2);
+        visit("allocator", "max_cached_chunk_size_log2", options.allocator.max_cached_chunk_size_log2);
 
         visit("reclaim", "retired_period", options.reclaim.retired_period);
         visit("reclaim", "dead_period", options.reclaim.dead_period);
@@ -106,6 +107,9 @@ namespace cuw4 {
         }
         if (common.cache_size_log2 > conf_max_chunk_size_log2) {
             return "cache_size_log2 is greater than 30";
+        }
+        if (common.max_cached_chunk_size_log2 > conf_max_chunk_size_log2) {
+            return "max_cached_chunk_size_log2 is greater than 30";
         }
         return nullptr;
     }

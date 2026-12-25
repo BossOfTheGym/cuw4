@@ -16,6 +16,7 @@ namespace cuw4 {
             .size_cutoff_log2 = 12,
             .max_alignment_log2 = 12,
             .cache_size_log2 = 21,
+            .max_cached_chunk_size_log2 = 30,
         };
         options.reclaim = {.retired_period = 8, .dead_period = 16, .max_arenas_per_reclaim = 4};
         options.rca = {

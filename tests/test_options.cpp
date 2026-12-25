@@ -97,6 +97,7 @@ namespace {
         "allocator/size_cutoff_log2 = 14",
         "allocator/max_alignment_log2 = 12",
         "allocator/cache_size_log2 = 26",
+        "allocator/max_cached_chunk_size_log2 = 30",
         "reclaim/retired_period = 64",
         "reclaim/dead_period = 1024",
         "reclaim/max_arenas_per_reclaim = 64",
@@ -165,14 +166,14 @@ TEST(Options, ConfigFilesListAllDefaults) {
 TEST(Options, EveryKeyIsParsed) {
     expect_valid(
         "[allocator]\nheap_sharing = shared\nmax_threads = 7\nsize_cutoff_log2 = 10\nmax_alignment_log2 = 16\n"
-        "cache_size_log2 = 0\n"
+        "cache_size_log2 = 0\nmax_cached_chunk_size_log2 = 20\n"
         "[reclaim]\nretired_period = 1\ndead_period = 2\nmax_arenas_per_reclaim = 3\n"
         "[rca]\nregion_size_log2 = 30\nmin_chunk_size_log2 = 16\nmax_chunk_size_log2 = 22\nsplits_log2 = 3\nretain = on\n"
         "[rca_huge]\nenabled = on\npage_size_log2 = 21\nregion_size_log2 = 35\nmin_chunk_size_log2 = 25\n"
         "max_chunk_size_log2 = 28\nsplits_log2 = 1\nretain = off\n"
         "[diagnostics]\narena_shadow = on\nshadow_alloc_size_log2 = 5\nchunk_shadow = on\n",
         [](AllocatorOptions& options) {
-            options.allocator = {HeapSharing::Shared, 7, 10, 16, 0};
+            options.allocator = {HeapSharing::Shared, 7, 10, 16, 0, 20};
             options.reclaim = {1, 2, 3};
             options.rca = {30, 16, 22, 3, 12, true};
             options.rca_huge = {true, {35, 25, 28, 1, 21, false}};
@@ -247,6 +248,7 @@ TEST(Options, InvalidAllocatorSection) {
     expect_invalid("allocator", "max_alignment_log2 = 4", bad_alignment);
     expect_invalid("allocator", "max_alignment_log2 = 22", bad_alignment);
     expect_invalid("allocator", "cache_size_log2 = 31", "cache_size_log2 is greater than 30");
+    expect_invalid("allocator", "max_cached_chunk_size_log2 = 31", "max_cached_chunk_size_log2 is greater than 30");
 }
 
 TEST(Options, InvalidReclaimSection) {
@@ -302,22 +304,22 @@ TEST(Options, InvalidRcaSection) {
 TEST(Options, LimitsAreInclusive) {
     expect_valid(
         "[allocator]\nheap_sharing = private\nmax_threads = 1048576\nsize_cutoff_log2 = 21\nmax_alignment_log2 = 21\n"
-        "cache_size_log2 = 30\n"
+        "cache_size_log2 = 30\nmax_cached_chunk_size_log2 = 30\n"
         "[rca]\nregion_size_log2 = 30\nmin_chunk_size_log2 = 21\nmax_chunk_size_log2 = 26\nsplits_log2 = 4\nretain = on\n"
         "[diagnostics]\nshadow_alloc_size_log2 = " + to_text(conf_min_chunk_size_log2),
         [](AllocatorOptions& options) {
-            options.allocator = {HeapSharing::Private, 1 << 20, 21, 21, 30};
+            options.allocator = {HeapSharing::Private, 1 << 20, 21, 21, 30, 30};
             options.rca = {30, 21, 26, 4, 12, true};
             options.diagnostics.shadow_alloc_size_log2 = conf_min_chunk_size_log2;
         }
     );
     expect_valid(
         "[allocator]\nheap_sharing = private\nmax_threads = 1\nsize_cutoff_log2 = 5\nmax_alignment_log2 = 5\n"
-        "cache_size_log2 = 0\n"
+        "cache_size_log2 = 0\nmax_cached_chunk_size_log2 = 0\n"
         "[rca]\nregion_size_log2 = " + to_text(conf_max_region_size_log2) + "\nmin_chunk_size_log2 = "
             + to_text(conf_min_chunk_size_log2) + "\nmax_chunk_size_log2 = 21\nsplits_log2 = 0\nretain = off\n",
         [](AllocatorOptions& options) {
-            options.allocator = {HeapSharing::Private, 1, 5, 5, 0};
+            options.allocator = {HeapSharing::Private, 1, 5, 5, 0, 0};
             options.rca = {conf_max_region_size_log2, conf_min_chunk_size_log2, 21, 0, 12, false};
         }
     );

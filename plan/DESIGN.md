@@ -320,7 +320,7 @@ the smallest chunk size of the enabled rcas.
 
 | section | keys (default) |
 | --- | --- |
-| `[allocator]` | `heap_sharing` (private), `max_threads` (1024), `size_cutoff_log2` (14), `max_alignment_log2` (12), `cache_size_log2` (26) |
+| `[allocator]` | `heap_sharing` (private), `max_threads` (1024), `size_cutoff_log2` (14), `max_alignment_log2` (12), `cache_size_log2` (26), `max_cached_chunk_size_log2` (30, no limit) |
 | `[reclaim]` | `retired_period` (64), `dead_period` (1024), `max_arenas_per_reclaim` (64) |
 | `[rca]` | `region_size_log2` (36), `min_chunk_size_log2` (21), `max_chunk_size_log2` (26), `splits_log2` (4), `retain` (off) |
 | `[rca_huge]` | `enabled` (off), `page_size_log2` (30), `region_size_log2` (36), `min_chunk_size_log2` (30), `max_chunk_size_log2` (30), `splits_log2` (0), `retain` (on) |
@@ -370,7 +370,7 @@ sum over the slots, there are no shared counters for it: they would become wrong
     chunks of this rca, but at least `cache_size_log2`. So the system is not involved while the demand of the thread is steady, and the
     committed memory is at most twice what is owned. The limits are independent: a huge chunk neither pushes out the chunks of the main
     rca nor lets the tla keep more of them. No chunks are cached if the smallest one of the rca exceeds `cache_size_log2`, this is the
-    case for the default `[rca_huge]`.
+    case for the default `[rca_huge]`. A chunk greater than `max_cached_chunk_size_log2` is returned to the rca at once.
   - tla == nullptr on free is valid: the free is always remote then.
   - Free: `owns` of rca, then rca_huge, then the chain of `prev_abandoned` (counted no-op), otherwise abort.
 - `alloc/tla_registry.hpp`, `TlaRegistryView { Allocator* }`: `acquire()`, `retire(tla)`, `cleanup()`, `cleanup_all()`,

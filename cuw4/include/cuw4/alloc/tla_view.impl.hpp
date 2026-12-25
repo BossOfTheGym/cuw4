@@ -275,6 +275,10 @@ namespace cuw4 {
         Chunk chunk = AllocatorView{allocator}.rca(kind).locate(view.memory());
         sub_amount_(tla->stats.memory.chunks[(uint32)category], chunk.size);
 
+        if (chunk.size > intpow2(allocator->options.allocator.max_cached_chunk_size_log2)) {
+            memory.release_chunk_(AllocatorView{allocator}.rca(kind), chunk);
+            return;
+        }
         list_push_head(&tla->cached_arenas[(uint32)kind][chunk.location.region], &arena->list_entry);
         add_amount_(tla->stats.memory.cached_chunks[(uint32)kind], chunk.size);
         memory.trim_cache_(kind, memory.max_cache_size_(kind));

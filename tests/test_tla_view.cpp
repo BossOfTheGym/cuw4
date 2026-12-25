@@ -336,6 +336,35 @@ TEST_P(TlaView, CacheOfHugeRca) {
     expect_everything_returned(test, {user});
 }
 
+TEST_P(TlaView, BigChunksAreNotCached) {
+    AllocatorOptions options = TlaView::options();
+    options.allocator.max_cached_chunk_size_log2 = 16;
+    TestAllocator test{options};
+    TlaUser user = test.user();
+    // arenas of the first two are current, so chunks of the others are released
+    void* current = user.allocate(1 << 17);
+    void* current_huge = user.allocate(max_chunk, 16, Huge);
+    void* big = user.allocate(1 << 17);
+    void* huge = user.allocate(max_chunk, 16, Huge);
+    void* small = user.allocate(1 << 16);
+    ASSERT_EQ(used_chunks(test.stats()), 5u);
+
+    user.deallocate(big, 1 << 17);
+    EXPECT_EQ(cached_chunks(user.view.stats()).count, 0u);
+    EXPECT_EQ(used_chunks(test.stats()), 4u);
+    user.deallocate(huge, max_chunk);
+    EXPECT_EQ(cached_chunks(user.view.stats(), RcaKind::Huge).count, 0u);
+    EXPECT_EQ(used_chunks(test.stats()), 3u);
+    // the limit is inclusive
+    user.deallocate(small, 1 << 16);
+    EXPECT_EQ(cached_chunks(user.view.stats()).bytes, 1u << 16);
+    EXPECT_EQ(used_chunks(test.stats()), 3u);
+
+    user.deallocate(current, 1 << 17);
+    user.deallocate(current_huge, max_chunk);
+    expect_everything_returned(test, {user});
+}
+
 TEST_P(TlaView, CacheIsDisabled) {
     AllocatorOptions options = TlaView::options();
     options.allocator.cache_size_log2 = 13;

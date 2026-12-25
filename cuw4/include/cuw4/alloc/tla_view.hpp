@@ -14,9 +14,10 @@
 //
 // Chunks: an arena that is not needed anymore gives its chunk to the cache of the tla. There is a separate cache for each rca. It may
 // hold as much memory as the arenas of the tla own in chunks of this rca, but at least the size from the options. So a tla that
-// allocates as much as it frees does not bother the system, and memory is given back when less than a half of it is in use. The size of
-// a new chunk is a small part of the memory the category owns: small chunks become empty sooner, big ones keep the number of chunks
-// logarithmic. If there are no chunks of the preferred size, any size that fits the request is used.
+// allocates as much as it frees does not bother the system, and memory is given back when less than a half of it is in use. Chunks greater
+// than max_cached_chunk_size_log2 are never cached. The size of a new chunk is a small part of the memory the category owns: small
+// chunks become empty sooner, big ones keep the number of chunks logarithmic. If there are no chunks of the preferred size, any size that
+// fits the request is used.
 //
 // Process that ends while one of its threads is in the middle of an operation in a shared heap: the tla of the thread is corrupted, that
 // is what `busy` is for. It does not matter if the process is killed or exits, see tla_registry.hpp. Other tlas stay valid. If the thread
@@ -79,7 +80,7 @@ namespace cuw4 {
         void trim_cache_(RcaKind kind, uint64 max_size);
         uint64 max_cache_size_(RcaKind kind) const;
         FastArena* create_arena_(const Chunk& chunk, ArenaType type);
-        // the chunk goes to the cache
+        // the chunk goes to the cache or, if it is too big for it, to the rca
         static void release_arena_(TlaMemoryView memory, FastArena* arena);
         void release_chunk_(RegionChunkAllocatorView rca, const Chunk& chunk);
 

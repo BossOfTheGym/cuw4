@@ -83,5 +83,5 @@ Sizes are rounded up to 32 bytes. Padding appears only where an alignment requir
 Protection of memory belongs to a process, so a shared heap cannot use it. For this reason lack of memory in a shared
 heap may show itself not as a failed allocation but on the first access.
 
-A chunk that a thread has released stays in the cache of its tla or goes to the rca. The rca returns the memory to the
+A chunk that a thread has released stays in the cache of its tla or, if it does not fit there, goes to the rca. The rca returns the memory to the
 system, unless `retain` is on or the chunk consists of explicit huge pages.

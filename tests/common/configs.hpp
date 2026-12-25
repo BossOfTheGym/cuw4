@@ -62,6 +62,7 @@ inline constexpr TestConfig test_configs[] = {
         "size_cutoff_log2 = 5\n"
         "max_alignment_log2 = 14\n"
         "cache_size_log2 = 16\n"
+        "max_cached_chunk_size_log2 = 15\n"
         "[rca]\n"
         "region_size_log2 = 24\n"
         "min_chunk_size_log2 = 14\n"

@@ -34,6 +34,9 @@ problem, the locks are robust. The alternative is a time limit after which an al
 A thread keeps unused chunks up to 64 MiB or up to the amount it has in use, whichever is greater (`cache_size_log2`). It makes medium
 and mixed sizes much faster (`medium-random`: 179 ns, without the cache 4947 ns), the price is memory that is not given back at once.
 
+`max_cached_chunk_size_log2` limits the size of a chunk in the cache in addition to the total size. By default there is no limit, another default
+needs measurements.
+
 ## 4. `retain` by default
 
 With `[rca] retain = on` free chunks stay committed, also after the death of a thread. `thread-churn` with 12 threads is 2.6 times faster,
