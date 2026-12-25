@@ -137,13 +137,13 @@ TEST(Options, EveryKeyIsParsed) {
         "[rca]\nregion_size_log2 = 30\nmin_chunk_size_log2 = 16\nmax_chunk_size_log2 = 22\nsplits_log2 = 3\nretain = on\n"
         "[rca_huge]\nenabled = on\npage_size_log2 = 21\nregion_size_log2 = 35\nmin_chunk_size_log2 = 25\n"
         "max_chunk_size_log2 = 28\nsplits_log2 = 1\nretain = off\n"
-        "[diagnostics]\narena_shadow = on\nshadow_alloc_size_log2 = 4\nchunk_shadow = on\n",
+        "[diagnostics]\narena_shadow = on\nshadow_alloc_size_log2 = 5\nchunk_shadow = on\n",
         [](AllocatorOptions& options) {
             options.allocator = {HeapSharing::Shared, 7, 10, 16, 0};
             options.reclaim = {1, 2, 3};
             options.rca = {30, 16, 22, 3, 12, true};
             options.rca_huge = {true, {35, 25, 28, 1, 21, false}};
-            options.diagnostics = {true, 4, true};
+            options.diagnostics = {true, 5, true};
         }
     );
 }
@@ -207,11 +207,11 @@ TEST(Options, InvalidAllocatorSection) {
     std::string bad_threads = "max_threads is not in [1, 1048576]";
     expect_invalid("allocator", "heap_sharing = shared\nmax_threads = 0", bad_threads);
     expect_invalid("allocator", "max_threads = 1048577", bad_threads);
-    std::string bad_cutoff = "size_cutoff_log2 is not in [4, min_chunk_size_log2]";
-    expect_invalid("allocator", "size_cutoff_log2 = 3", bad_cutoff);
+    std::string bad_cutoff = "size_cutoff_log2 is not in [5, min_chunk_size_log2]";
+    expect_invalid("allocator", "size_cutoff_log2 = 4", bad_cutoff);
     expect_invalid("allocator", "size_cutoff_log2 = 22", bad_cutoff);
-    std::string bad_alignment = "max_alignment_log2 is not in [4, min_chunk_size_log2]";
-    expect_invalid("allocator", "max_alignment_log2 = 3", bad_alignment);
+    std::string bad_alignment = "max_alignment_log2 is not in [5, min_chunk_size_log2]";
+    expect_invalid("allocator", "max_alignment_log2 = 4", bad_alignment);
     expect_invalid("allocator", "max_alignment_log2 = 22", bad_alignment);
     expect_invalid("allocator", "cache_size_log2 = 31", "cache_size_log2 is greater than 30");
 }
@@ -223,8 +223,8 @@ TEST(Options, InvalidReclaimSection) {
 }
 
 TEST(Options, InvalidDiagnosticsSection) {
-    std::string reason = "shadow_alloc_size_log2 is not in [4, 14]";
-    expect_invalid("diagnostics", "arena_shadow = on\nshadow_alloc_size_log2 = 3", reason);
+    std::string reason = "shadow_alloc_size_log2 is not in [5, 14]";
+    expect_invalid("diagnostics", "arena_shadow = on\nshadow_alloc_size_log2 = 4", reason);
     expect_invalid("diagnostics", "shadow_alloc_size_log2 = 15", reason);
 }
 
@@ -270,10 +270,10 @@ TEST(Options, LimitsAreInclusive) {
         }
     );
     expect_valid(
-        "[allocator]\nmax_threads = 1\nsize_cutoff_log2 = 4\nmax_alignment_log2 = 4\ncache_size_log2 = 0\n"
+        "[allocator]\nmax_threads = 1\nsize_cutoff_log2 = 5\nmax_alignment_log2 = 5\ncache_size_log2 = 0\n"
         "[rca]\nregion_size_log2 = 42\nmin_chunk_size_log2 = 14\nmax_chunk_size_log2 = 21\n",
         [](AllocatorOptions& options) {
-            options.allocator = {HeapSharing::Private, 1, 4, 4, 0};
+            options.allocator = {HeapSharing::Private, 1, 5, 5, 0};
             options.rca = {42, 14, 21, 4, 12, false};
         }
     );

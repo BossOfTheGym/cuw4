@@ -46,11 +46,11 @@ TEST(Api, AnySizeAndAlignment) {
     std::vector<Allocation> allocations;
     int pattern = 0;
     for (AllocFunction alloc : {cuw4_alloc, cuw4_alloc_short_term, cuw4_alloc_long_term}) {
-        for (uint64 size : {1, 16, 100, 4096, 16384, 16385, 100000, 5000000}) {
+        for (uint64 size : {1, 32, 33, 100, 4096, 16384, 16385, 100000, 5000000}) {
             for (uint64 alignment = 1; alignment <= cuw4_max_alignment(); alignment *= 2) {
                 void* ptr = alloc(size, alignment);
                 ASSERT_NE(ptr, nullptr);
-                ASSERT_TRUE(is_aligned((uintptr)ptr, alignment < 16 ? 16 : alignment));
+                ASSERT_TRUE(is_aligned((uintptr)ptr, alignment < 32 ? 32 : alignment));
                 std::memset(ptr, ++pattern, size);
                 allocations.push_back({ptr, size, alignment, pattern});
             }
@@ -65,8 +65,8 @@ TEST(Api, AnySizeAndAlignment) {
 }
 
 TEST(Api, Limits) {
-    EXPECT_EQ(cuw4_min_alloc_size(), 16u);
-    EXPECT_EQ(cuw4_min_alignment(), 16u);
+    EXPECT_EQ(cuw4_min_alloc_size(), 32u);
+    EXPECT_EQ(cuw4_min_alignment(), 32u);
     EXPECT_EQ(cuw4_max_alignment(), 4096u);
     EXPECT_EQ(cuw4_max_alloc_size(), 1u << 26);
     EXPECT_EQ(cuw4_max_alloc_size_huge(), 0u);
@@ -175,10 +175,10 @@ TEST(Api, Stats) {
         cuw4_reclaim();
 
         cuw4_thread_stats_t stats = thread_stats();
-        JOB_CHECK(stats.allocated.count == 7 && stats.allocated.bytes == 6 * 112 + (1 << 21));
-        JOB_CHECK(stats.freed.count == 3 && stats.freed.bytes == 2 * 112 + (1 << 21));
-        JOB_CHECK(stats.freed_remotely.count == 1 && stats.freed_remotely.bytes == 304);
-        JOB_CHECK(stats.reclaimed.count == 1 && stats.reclaimed.bytes == 112);
+        JOB_CHECK(stats.allocated.count == 7 && stats.allocated.bytes == 6 * 128 + (1 << 21));
+        JOB_CHECK(stats.freed.count == 3 && stats.freed.bytes == 2 * 128 + (1 << 21));
+        JOB_CHECK(stats.freed_remotely.count == 1 && stats.freed_remotely.bytes == 320);
+        JOB_CHECK(stats.reclaimed.count == 1 && stats.reclaimed.bytes == 128);
         JOB_CHECK(stats.chunks[CUW4_CATEGORY_GENERAL].count == 1 && stats.chunks[CUW4_CATEGORY_GENERAL].bytes == 1 << 21);
         JOB_CHECK(stats.chunks[CUW4_CATEGORY_LONG_TERM].count == 0);
         JOB_CHECK(stats.chunks[CUW4_CATEGORY_HUGE].count == 1 && stats.chunks[CUW4_CATEGORY_HUGE].bytes == 1 << 22);

@@ -88,6 +88,9 @@ namespace cuw4 {
     static_assert(CommonOptions{}.size_cutoff_log2 <= conf_min_chunk_size_log2_);
     static_assert(CommonOptions{}.max_alignment_log2 <= conf_min_chunk_size_log2_);
 
+    // the least size in the limits below
+    static_assert(conf_min_alloc_size == 1 << 5 && conf_min_alignment == 1 << 5);
+
     inline const char* rca_options_error_(const RcaConfig& config) {
         if (config.min_chunk_size_log2 < conf_min_chunk_size_log2_) {
             return "min_chunk_size_log2 is less than 14";
@@ -102,11 +105,11 @@ namespace cuw4 {
         if (common.max_threads < 1 || common.max_threads > 1 << 20) {
             return "max_threads is not in [1, 1048576]";
         }
-        if (common.size_cutoff_log2 < 4 || common.size_cutoff_log2 > min_chunk_size_log2) {
-            return "size_cutoff_log2 is not in [4, min_chunk_size_log2]";
+        if (common.size_cutoff_log2 < 5 || common.size_cutoff_log2 > min_chunk_size_log2) {
+            return "size_cutoff_log2 is not in [5, min_chunk_size_log2]";
         }
-        if (common.max_alignment_log2 < 4 || common.max_alignment_log2 > min_chunk_size_log2) {
-            return "max_alignment_log2 is not in [4, min_chunk_size_log2]";
+        if (common.max_alignment_log2 < 5 || common.max_alignment_log2 > min_chunk_size_log2) {
+            return "max_alignment_log2 is not in [5, min_chunk_size_log2]";
         }
         if (common.cache_size_log2 > conf_max_chunk_size_log2) {
             return "cache_size_log2 is greater than 30";
@@ -123,8 +126,8 @@ namespace cuw4 {
 
     inline const char* diagnostics_error_(const RcaDiagnostics& diagnostics) {
         // at least one record per chunk, records of smaller allocations make no sense
-        if (diagnostics.shadow_alloc_size_log2 < 4 || diagnostics.shadow_alloc_size_log2 > conf_min_chunk_size_log2_) {
-            return "shadow_alloc_size_log2 is not in [4, 14]";
+        if (diagnostics.shadow_alloc_size_log2 < 5 || diagnostics.shadow_alloc_size_log2 > conf_min_chunk_size_log2_) {
+            return "shadow_alloc_size_log2 is not in [5, 14]";
         }
         return nullptr;
     }

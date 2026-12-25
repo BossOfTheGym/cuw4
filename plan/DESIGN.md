@@ -38,7 +38,7 @@ Only the api layer has global state and `.cpp` files. Everything else is header-
 
 - `typedefs.hpp`: `uint8..uint64`, `int8..int64`, `uint`, `uintptr`, `ptrdiff`, concepts `Integer`, `UnsignedInteger`.
 - `config.hpp`: generated from `config.hpp.in`. `CUW4_VERSION*`, `CUW4_ENABLE_CHECKS` (0/1), `CUW4_BUILD_TYPE`.
-- `conf.hpp`: compile-time constants. `conf_cacheline = 64`, `conf_min_alloc_size = 16`, `conf_min_alignment = 16`,
+- `conf.hpp`: compile-time constants. `conf_cacheline = 64`, `conf_min_alloc_size = 32`, `conf_min_alignment = 32`,
   `conf_handle_size = 128`, `conf_max_regions = 8`, `conf_max_splits_log2 = 4`, `conf_owner_alignment = 64`,
   `conf_max_chunk_size_log2 = 30`, `conf_checks_enabled`.
 - `cancellation.hpp`: `CancellationGuard` forbids cancellation of the thread in a scope. Everything that calls open, read, write or
@@ -272,7 +272,7 @@ uint64 num_arenas() const;
   list is probed a bounded number of times, arenas probed in vain go to the tail so that they do not hide the others.
   An arena goes to the exhausted list if the request is more than twice its remaining size.
 - `arena/step_split.hpp`: pure math, size <-> bin index, short explanation from cuw3 with a diagram.
-  8 splits, 14 steps + zero step + 1 = 121 bins for any max chunk size of at least 2 MiB. The size is given to
+  8 splits, 14 steps + zero step + 1 = 121 bins for any max chunk size of at least 2 MiB (every second bin of the first two steps is never used then). The size is given to
   `StepSplitBinsView::create`.
 - `arena/step_split_bins.hpp`, `StepSplitBins`: current arena + bins + bitmap. Search uses the worst case
   `size + alignment - conf_min_alignment` if `alignment > conf_min_alignment`, so a found bin always satisfies the request.

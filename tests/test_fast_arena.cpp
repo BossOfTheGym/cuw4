@@ -113,10 +113,10 @@ TEST(FastArena, CreateFailure) {
     EXPECT_FALSE(create([&](FastArenaConfig& config) { config.owner = (char*)&owner + 32; }));
     EXPECT_FALSE(create([](FastArenaConfig& config) { config.type = 64; }));
     EXPECT_FALSE(create([](FastArenaConfig& config) { config.memory = nullptr; }));
-    EXPECT_FALSE(create([&](FastArenaConfig& config) { config.memory = memory + 8; }));
+    EXPECT_FALSE(create([&](FastArenaConfig& config) { config.memory = memory + 16; }));
     EXPECT_FALSE(create([](FastArenaConfig& config) { config.memory_size = 0; }));
-    EXPECT_FALSE(create([](FastArenaConfig& config) { config.memory_size = 248; }));
-    EXPECT_FALSE(create([](FastArenaConfig& config) { config.memory_size = (uint64{1} << conf_max_chunk_size_log2) + 16; }));
+    EXPECT_FALSE(create([](FastArenaConfig& config) { config.memory_size = 240; }));
+    EXPECT_FALSE(create([](FastArenaConfig& config) { config.memory_size = (uint64{1} << conf_max_chunk_size_log2) + 32; }));
     EXPECT_FALSE(create([&](FastArenaConfig& config) { config.shadow = {records, 16}; }));
     EXPECT_TRUE(create([&](FastArenaConfig& config) { config.shadow = {records, 24}; }));
 }
@@ -124,15 +124,15 @@ TEST(FastArena, CreateFailure) {
 TEST(FastArena, AllocateUntilExhausted) {
     TestArena arena{256};
     EXPECT_EQ(arena.view.allocate(1, 16), arena.memory);
-    EXPECT_EQ(arena.view.allocate(17, 16), arena.memory + 16);
-    EXPECT_EQ(arena.view.remaining(), 208u);
+    EXPECT_EQ(arena.view.allocate(33, 16), arena.memory + 32);
+    EXPECT_EQ(arena.view.remaining(), 160u);
     EXPECT_FALSE(arena.view.empty());
     EXPECT_FALSE(arena.view.resettable());
 
-    EXPECT_FALSE(arena.view.can_allocate(209, 16));
-    EXPECT_EQ(arena.view.allocate(209, 16), nullptr);
-    EXPECT_TRUE(arena.view.can_allocate(208, 16));
-    EXPECT_EQ(arena.view.allocate(208, 16), arena.memory + 48);
+    EXPECT_FALSE(arena.view.can_allocate(161, 16));
+    EXPECT_EQ(arena.view.allocate(161, 16), nullptr);
+    EXPECT_TRUE(arena.view.can_allocate(160, 16));
+    EXPECT_EQ(arena.view.allocate(160, 16), arena.memory + 96);
     EXPECT_EQ(arena.view.remaining(), 0u);
     EXPECT_FALSE(arena.view.can_allocate(1, 16));
     EXPECT_EQ(arena.view.allocate(1, 16), nullptr);
@@ -141,13 +141,13 @@ TEST(FastArena, AllocateUntilExhausted) {
 TEST(FastArena, HugeRequestsDoNotOverflow) {
     TestArena arena{256};
     (void)arena.view.allocate(16, 16);
-    for (uint64 size : {~uint64{}, ~uint64{} - 15, ~uint64{} - 16, uint64{1} << 63}) {
+    for (uint64 size : {~uint64{}, ~uint64{} - 31, ~uint64{} - 32, uint64{1} << 63}) {
         EXPECT_FALSE(arena.view.can_allocate(size, 16));
         EXPECT_EQ(arena.view.allocate(size, 16), nullptr);
         EXPECT_EQ(arena.view.allocate(size, 64), nullptr);
     }
     EXPECT_EQ(arena.view.allocate(16, uint64{1} << 63), nullptr);
-    EXPECT_EQ(arena.view.remaining(), 240u);
+    EXPECT_EQ(arena.view.remaining(), 224u);
 }
 
 TEST(FastArena, AlignmentPaddingIsFreed) {
@@ -156,13 +156,13 @@ TEST(FastArena, AlignmentPaddingIsFreed) {
     EXPECT_EQ(first, arena.memory);
     void* second = arena.view.allocate(100, 1024);
     EXPECT_EQ(second, arena.memory + 1024);
-    EXPECT_EQ(arena.handle.freed, 1024u - 16);
-    EXPECT_EQ(arena.handle.top, 1024u + 112);
+    EXPECT_EQ(arena.handle.freed, 1024u - 32);
+    EXPECT_EQ(arena.handle.top, 1024u + 128);
 
     // fits without the padding only
     EXPECT_FALSE(arena.view.can_allocate(4097, 4096));
     EXPECT_EQ(arena.view.allocate(4097, 4096), nullptr);
-    EXPECT_EQ(arena.handle.top, 1024u + 112);
+    EXPECT_EQ(arena.handle.top, 1024u + 128);
     EXPECT_EQ(arena.view.allocate(4096, 4096), arena.memory + 4096);
     EXPECT_EQ(arena.view.remaining(), 0u);
 
@@ -175,11 +175,11 @@ TEST(FastArena, AlignmentPaddingIsFreed) {
 
 // the address is aligned, not the offset
 TEST(FastArena, MemoryIsLessAlignedThanAllocation) {
-    TestArena arena{4096, 0, 48};
+    TestArena arena{4096, 0, 96};
     EXPECT_EQ(arena.view.allocate(16, 16), arena.memory);
-    EXPECT_EQ(arena.view.allocate(16, 64), arena.memory + 16);
-    EXPECT_EQ(arena.view.allocate(16, 2048), arena.memory + 2000);
-    EXPECT_EQ(arena.view.allocate(16, 4096), arena.memory + 4048);
+    EXPECT_EQ(arena.view.allocate(16, 64), arena.memory + 32);
+    EXPECT_EQ(arena.view.allocate(16, 2048), arena.memory + 1952);
+    EXPECT_EQ(arena.view.allocate(16, 4096), arena.memory + 4000);
 }
 
 TEST(FastArena, Reset) {
@@ -205,7 +205,7 @@ TEST(FastArena, SealedWhenRecordsRunOut) {
     for (uint round = 0; round < 3; round++) {
         ptrs[0] = arena.view.allocate(16, 16);
         ptrs[1] = arena.view.allocate(16, 64);
-        EXPECT_EQ(arena.view.remaining(), 1024u - 80);
+        EXPECT_EQ(arena.view.remaining(), 1024u - 96);
         ptrs[2] = arena.view.allocate(16, 16);
         ASSERT_TRUE(ptrs[2]);
         EXPECT_EQ(arena.view.remaining(), 0u);
@@ -230,7 +230,7 @@ TEST(FastArena, RetireAndReclaim) {
     EXPECT_FALSE(arena.view.retire(a, 100).retired());
     auto previous = arena.view.retire(c, 1);
     EXPECT_TRUE(previous.retired());
-    EXPECT_EQ(previous.data(), 112u);
+    EXPECT_EQ(previous.data(), 128u);
     EXPECT_FALSE(arena.view.resettable());
 
     arena.view.reclaim();
@@ -260,7 +260,7 @@ TEST(FastArena, RetiredArenas) {
 TEST(FastArena, RandomOperations) {
     std::minstd_rand random{42};
     for (uint64 num_records : {0, 100, 4000}) {
-        for (uint64 offset : {0, 16, 1040}) {
+        for (uint64 offset : {0, 32, 1056}) {
             TestArena arena{1 << 16, num_records, offset};
             std::vector<Allocation> allocations;
             uint64 top = 0, freed = 0, records = 0;
@@ -275,7 +275,7 @@ TEST(FastArena, RandomOperations) {
                     ASSERT_EQ(ptr, fits ? arena.memory + start : nullptr);
                     if (fits) {
                         freed += start - top;
-                        top = start + align(size, 16);
+                        top = start + align(size, conf_min_alignment);
                         if (++records == num_records) {
                             freed += arena.size - top;
                             top = arena.size;
@@ -288,7 +288,7 @@ TEST(FastArena, RandomOperations) {
                     Allocation allocation = allocations.back();
                     allocations.pop_back();
                     ASSERT_TRUE(allocation.intact());
-                    freed += align(allocation.size, 16);
+                    freed += align(allocation.size, conf_min_alignment);
                     if (random() % 2) {
                         arena.view.deallocate(allocation.ptr, allocation.size);
                     } else {
@@ -326,11 +326,11 @@ TEST(FastArenaDeathTest, InvalidFreeWithoutShadow) {
         auto free = [&](void* ptr, uint64 size) {
             retire ? (void)arena.view.retire(ptr, size) : arena.view.deallocate(ptr, size);
         };
-        EXPECT_DEATH(free(ptr - 16, 16), "not allocated from the arena");
+        EXPECT_DEATH(free(ptr - 32, 16), "not allocated from the arena");
         EXPECT_DEATH(free(ptr + 1024, 16), "not allocated from the arena");
         EXPECT_DEATH(free(ptr, 1025), "not allocated from the arena");
         EXPECT_DEATH(free(ptr, ~uint64{}), "not allocated from the arena");
-        EXPECT_DEATH(free(ptr + 8, 16), "pointer is not aligned");
+        EXPECT_DEATH(free(ptr + 16, 16), "pointer is not aligned");
         EXPECT_ASSERT(free(ptr, 0), "size is zero");
     }
     // only the owner knows what is not allocated yet
@@ -360,8 +360,8 @@ TEST(FastArenaDeathTest, InvalidFreeWithShadow) {
         auto free = [&](void* ptr, uint64 size) {
             retire ? (void)arena.view.retire(ptr, size) : arena.view.deallocate(ptr, size);
         };
-        EXPECT_DEATH(free(ptr + 16, 16), "invalid free: there is no allocation");
-        EXPECT_DEATH(free(aligned - 16, 16), "invalid free: there is no allocation"); // padding
+        EXPECT_DEATH(free(ptr + 32, 16), "invalid free: there is no allocation");
+        EXPECT_DEATH(free(aligned - 32, 16), "invalid free: there is no allocation"); // padding
         // the rounded size is the same
         EXPECT_DEATH(free(ptr, 101), "size mismatch");
         EXPECT_DEATH(free(freed, 16), "double free");

@@ -8,12 +8,12 @@
 using namespace cuw4;
 
 namespace {
-    // The maximum is 2 MiB, so a split of the zero step is 16 bytes and the sizes [256, 512) are divided into bins of 32 bytes.
+    // The maximum is 2 MiB, so sizes [256, 512) are divided into bins of 32 bytes and [512, 1024) into bins of 64 bytes.
     struct StepSplitBinsTest : testing::Test {
         // new arena with something in use and the given remaining size
         FastArena* arena(uint64 remaining, uint64 num_records = 0) {
-            ArenaChunk& chunk = chunks.emplace_back(&root, remaining + 16, num_records);
-            EXPECT_TRUE(chunk.view().allocate(16, 16));
+            ArenaChunk& chunk = chunks.emplace_back(&root, remaining + 32, num_records);
+            EXPECT_TRUE(chunk.view().allocate(32, 32));
             return &chunk.arena;
         }
 
@@ -47,7 +47,7 @@ TEST_F(StepSplitBinsTest, Create) {
     ASSERT_TRUE(view);
     EXPECT_EQ(view.current(), nullptr);
     EXPECT_EQ(view.num_arenas(), 0u);
-    EXPECT_EQ(view.acquire(16, 16), nullptr);
+    EXPECT_EQ(view.acquire(32, 32), nullptr);
 
     StepSplitBins other;
     auto create = [&](Memory memory, uint64 max_arena_size_log2) {
@@ -65,7 +65,7 @@ TEST_F(StepSplitBinsTest, CurrentIsTriedFirst) {
     FastArena* current = arena(4096);
     view.release(current);
     put(256);
-    EXPECT_EQ(view.acquire(256, 16), current);
+    EXPECT_EQ(view.acquire(256, 32), current);
     EXPECT_EQ(view.current(), nullptr);
     EXPECT_EQ(view.num_arenas(), 1u);
 }
@@ -73,16 +73,16 @@ TEST_F(StepSplitBinsTest, CurrentIsTriedFirst) {
 TEST_F(StepSplitBinsTest, CurrentIsReplacedByMuchBiggerOne) {
     FastArena* a = arena(1024);
     FastArena* b = arena(2048);
-    FastArena* c = arena(2064);
+    FastArena* c = arena(2080);
     for (FastArena* arena : {a, b, c}) {
         view.release(arena);
     }
     EXPECT_EQ(view.current(), c);
     EXPECT_EQ(view.num_arenas(), 3u);
-    EXPECT_EQ(view.acquire(2064, 16), c);
-    EXPECT_EQ(view.acquire(2048, 16), b);
-    EXPECT_EQ(view.acquire(1024, 16), a);
-    EXPECT_EQ(view.acquire(16, 16), nullptr);
+    EXPECT_EQ(view.acquire(2080, 32), c);
+    EXPECT_EQ(view.acquire(2048, 32), b);
+    EXPECT_EQ(view.acquire(1024, 32), a);
+    EXPECT_EQ(view.acquire(32, 32), nullptr);
 }
 
 TEST_F(StepSplitBinsTest, SmallestSuitableBin) {
@@ -90,29 +90,29 @@ TEST_F(StepSplitBinsTest, SmallestSuitableBin) {
     FastArena* big = put(1 << 20);
     FastArena* a = put(256);
     FastArena* b = put(288);
-    EXPECT_EQ(view.acquire(100, 16), a);
-    EXPECT_EQ(view.acquire(257, 16), b);
-    EXPECT_EQ(view.acquire(16, 16), big);
-    EXPECT_EQ(view.acquire(16, 16), nullptr);
+    EXPECT_EQ(view.acquire(100, 32), a);
+    EXPECT_EQ(view.acquire(257, 32), b);
+    EXPECT_EQ(view.acquire(32, 32), big);
+    EXPECT_EQ(view.acquire(32, 32), nullptr);
     EXPECT_EQ(view.num_arenas(), 1u);
 }
 
-// 272 and 256 are in the same bin, so the arena is big enough but is not found
+// 544 and 512 are in the same bin, so the arena is big enough but is not found
 TEST_F(StepSplitBinsTest, BinOfTheRequestIsSkipped) {
     release_exhausted_current();
-    FastArena* a = put(272);
-    EXPECT_EQ(view.acquire(272, 16), nullptr);
-    EXPECT_EQ(view.acquire(257, 16), nullptr);
-    EXPECT_EQ(view.acquire(256, 16), a);
+    FastArena* a = put(544);
+    EXPECT_EQ(view.acquire(544, 32), nullptr);
+    EXPECT_EQ(view.acquire(513, 32), nullptr);
+    EXPECT_EQ(view.acquire(512, 32), a);
 }
 
 TEST_F(StepSplitBinsTest, WorstPaddingIsAssumed) {
     release_exhausted_current();
     FastArena* a = put(320);
     EXPECT_EQ(view.acquire(256, 128), nullptr);
-    EXPECT_EQ(view.acquire(209, 128), nullptr);
-    EXPECT_EQ(view.acquire(208, 128), a);
-    EXPECT_TRUE(FastArenaView{a}.can_allocate(208, 128));
+    EXPECT_EQ(view.acquire(225, 128), nullptr);
+    EXPECT_EQ(view.acquire(224, 128), a);
+    EXPECT_TRUE(FastArenaView{a}.can_allocate(224, 128));
 
     // alignment less than the minimum changes nothing
     FastArena* b = put(256);
@@ -120,25 +120,25 @@ TEST_F(StepSplitBinsTest, WorstPaddingIsAssumed) {
 }
 
 TEST_F(StepSplitBinsTest, TooBigRequests) {
-    view.release(arena((1 << 21) - 16));
-    put((1 << 21) - 16);
-    EXPECT_EQ(view.acquire(1 << 21, 16), nullptr);
+    view.release(arena((1 << 21) - 32));
+    put((1 << 21) - 32);
+    EXPECT_EQ(view.acquire(1 << 21, 32), nullptr);
     EXPECT_EQ(view.acquire(1 << 21, 4096), nullptr);
-    EXPECT_EQ(view.acquire(uint64{1} << 48, 16), nullptr);
+    EXPECT_EQ(view.acquire(uint64{1} << 48, 32), nullptr);
     EXPECT_EQ(view.num_arenas(), 2u);
 }
 
 TEST_F(StepSplitBinsTest, ExtractFromAnyPlace) {
     FastArena* current = arena(1 << 20);
     view.release(current);
-    FastArena* arenas[] = {put(256), put(272), put(1024), put(0)};
+    FastArena* arenas[] = {put(512), put(544), put(1024), put(0)};
     uint64 num_arenas = 5;
     for (FastArena* arena : arenas) {
         view.extract(arena);
         EXPECT_EQ(view.num_arenas(), --num_arenas);
         EXPECT_EQ(arena->list_entry.next, nullptr);
         // the bit is reset together with the last arena of the bin
-        EXPECT_EQ(bins.present.get(bins.step_split.bin(256)), arena == arenas[0]);
+        EXPECT_EQ(bins.present.get(bins.step_split.bin(512)), arena == arenas[0]);
     }
     EXPECT_EQ(bins.present.get_first_set(), StepSplit::num_bins);
     view.extract(current);
@@ -152,7 +152,7 @@ TEST_F(StepSplitBinsTest, SealedArenaIsExhausted) {
     ASSERT_EQ(FastArenaView{sealed}.remaining(), 0u);
     view.release(sealed);
     EXPECT_TRUE(bins.present.get(0));
-    EXPECT_EQ(view.acquire(16, 16), nullptr);
+    EXPECT_EQ(view.acquire(32, 32), nullptr);
     view.extract(sealed);
     EXPECT_FALSE(bins.present.get(0));
 }

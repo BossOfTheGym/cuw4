@@ -146,7 +146,7 @@ TEST(ApiForkShared, MemoryIsShared) {
             return work();
         }));
         cuw4_reclaim();
-        JOB_CHECK(thread_stats().reclaimed.bytes == 1008);
+        JOB_CHECK(thread_stats().reclaimed.bytes == 1024);
         expose(*from_child);
         JOB_CHECK(from_child->destroy() && work());
 

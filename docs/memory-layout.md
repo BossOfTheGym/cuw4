@@ -70,7 +70,7 @@ A chunk contains only allocations, there are no headers between them:
     0                                                top                       chunk size
 ```
 
-Sizes are rounded up to 16 bytes. Padding appears only where an alignment requires it.
+Sizes are rounded up to 32 bytes. Padding appears only where an alignment requires it.
 
 ## Commit and decommit
 

@@ -10,8 +10,8 @@ namespace cuw4 {
 
     inline constexpr uint64 conf_cacheline = 64;
 
-    inline constexpr uint64 conf_min_alloc_size = 16;
-    inline constexpr uint64 conf_min_alignment = 16;
+    inline constexpr uint64 conf_min_alloc_size = 32;
+    inline constexpr uint64 conf_min_alignment = 32;
 
     // chunk handles are cells of this size, a handle has the same index as its chunk
     inline constexpr uint64 conf_handle_size = 128;

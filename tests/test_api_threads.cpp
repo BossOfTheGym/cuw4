@@ -182,7 +182,7 @@ TEST(ApiThreads, TooManyThreads) {
         third.join();
         JOB_CHECK(valid);
         cuw4_reclaim();
-        JOB_CHECK(thread_stats().reclaimed.bytes == 2 * 1008);
+        JOB_CHECK(thread_stats().reclaimed.bytes == 2 * 1024);
         return true;
     });
 }

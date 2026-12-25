@@ -16,7 +16,7 @@
 _Static_assert(sizeof(cuw4_handle) == 16, "a handle is 16 bytes");
 
 int main(void) {
-    CHECK(cuw4_min_alloc_size() == 16 && cuw4_min_alignment() == 16);
+    CHECK(cuw4_min_alloc_size() == 32 && cuw4_min_alignment() == 32);
     CHECK(cuw4_max_alloc_size() >= 1 << 21 && cuw4_max_alignment() >= 4096);
     CHECK(cuw4_huge_page_sizes(NULL, 0) <= 8);
 

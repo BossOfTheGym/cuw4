@@ -74,10 +74,10 @@ TEST_P(TlaView, AnySizeAndAlignment) {
     TlaUser user = test.user();
     for (ArenaCategory category : {General, ShortTerm, LongTerm, Huge}) {
         for (uint64 alignment = 1; alignment <= 4096; alignment *= 2) {
-            for (uint64 size : {0ul, 1ul, 16ul, 17ul, 4095ul, 4096ul, 4097ul, 100000ul, max_chunk - 1, max_chunk}) {
+            for (uint64 size : {0ul, 1ul, 32ul, 33ul, 4095ul, 4096ul, 4097ul, 100000ul, max_chunk - 1, max_chunk}) {
                 void* ptr = user.allocate(size, alignment, category);
                 ASSERT_NE(ptr, nullptr) << size << " " << alignment;
-                ASSERT_TRUE(is_aligned(ptr, alignment < 16 ? 16 : alignment));
+                ASSERT_TRUE(is_aligned(ptr, alignment < 32 ? 32 : alignment));
                 std::memset(ptr, 0xAB, size);
                 EXPECT_EQ(arena_type(test.view, ptr).category, category);
                 user.deallocate(ptr, size, alignment);
@@ -157,21 +157,21 @@ TEST_P(TlaView, Stats) {
 
     ThreadStats stats = owner.view.stats();
     EXPECT_EQ(stats.operations.allocated.count, 2u);
-    EXPECT_EQ(stats.operations.allocated.bytes, 112u + 16u);
+    EXPECT_EQ(stats.operations.allocated.bytes, 128u + 32u);
     EXPECT_EQ(stats.operations.freed.count, 1u);
-    EXPECT_EQ(stats.operations.freed.bytes, 112u);
+    EXPECT_EQ(stats.operations.freed.bytes, 128u);
     EXPECT_EQ(stats.operations.reclaimed.count, 0u);
     EXPECT_EQ(chunks(stats, General).count, 1u);
     EXPECT_EQ(chunks(stats, General).bytes, 1u << 14);
     stats = other.view.stats();
     EXPECT_EQ(stats.operations.freed.count, 0u);
     EXPECT_EQ(stats.operations.freed_remotely.count, 1u);
-    EXPECT_EQ(stats.operations.freed_remotely.bytes, 16u);
+    EXPECT_EQ(stats.operations.freed_remotely.bytes, 32u);
 
     EXPECT_EQ(owner.reclaim(), 1u);
     stats = owner.view.stats();
     EXPECT_EQ(stats.operations.reclaimed.count, 1u);
-    EXPECT_EQ(stats.operations.reclaimed.bytes, 16u);
+    EXPECT_EQ(stats.operations.reclaimed.bytes, 32u);
     expect_everything_returned(test, {owner, other});
 }
 

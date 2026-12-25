@@ -11,8 +11,8 @@ namespace {
     struct ArenaListTest : testing::Test {
         // new arena with something in use and the given remaining size
         FastArena* arena(uint64 remaining, uint64 num_records = 0) {
-            ArenaChunk& chunk = chunks.emplace_back(&root, remaining + 16, num_records);
-            EXPECT_TRUE(chunk.view().allocate(16, 16));
+            ArenaChunk& chunk = chunks.emplace_back(&root, remaining + 32, num_records);
+            EXPECT_TRUE(chunk.view().allocate(32, 32));
             return &chunk.arena;
         }
 
@@ -37,7 +37,7 @@ TEST_F(ArenaListTest, Create) {
     ASSERT_TRUE(view);
     EXPECT_EQ(view.current(), nullptr);
     EXPECT_EQ(view.num_arenas(), 0u);
-    EXPECT_EQ(view.acquire(16, 16), nullptr);
+    EXPECT_EQ(view.acquire(32, 32), nullptr);
 
     EXPECT_FALSE(ArenaListView::create({}));
     EXPECT_FALSE(ArenaListView::create({&list, sizeof(list) - 1}));
@@ -47,7 +47,7 @@ TEST_F(ArenaListTest, Create) {
 TEST_F(ArenaListTest, CurrentIsReplacedByMuchBiggerOne) {
     FastArena* a = arena(1024);
     FastArena* b = arena(2048);
-    FastArena* c = arena(2064);
+    FastArena* c = arena(2080);
     view.release(a);
     EXPECT_EQ(view.current(), a);
     view.release(b);
@@ -59,16 +59,16 @@ TEST_F(ArenaListTest, CurrentIsReplacedByMuchBiggerOne) {
 }
 
 TEST_F(ArenaListTest, EmptyCurrentIsNotReplaced) {
-    FastArena* small = arena(48);
+    FastArena* small = arena(96);
     view.release(small);
-    FastArenaView{small}.deallocate(FastArenaView{small}.memory(), 16);
+    FastArenaView{small}.deallocate(FastArenaView{small}.memory(), 32);
     FastArenaView{small}.reset();
     view.release(arena(1024));
     EXPECT_EQ(view.current(), small);
 
     // neither it is considered to be exhausted
-    EXPECT_NE(view.acquire(1024, 16), nullptr);
-    EXPECT_EQ(view.acquire(1024, 16), nullptr);
+    EXPECT_NE(view.acquire(1024, 32), nullptr);
+    EXPECT_EQ(view.acquire(1024, 32), nullptr);
     EXPECT_EQ(view.current(), small);
 }
 
@@ -77,10 +77,10 @@ TEST_F(ArenaListTest, AcquireExtracts) {
     FastArena* b = arena(1024);
     view.release(a);
     view.release(b);
-    EXPECT_EQ(view.acquire(1024, 16), a);
+    EXPECT_EQ(view.acquire(1024, 32), a);
     EXPECT_EQ(view.current(), nullptr);
     EXPECT_EQ(view.num_arenas(), 1u);
-    EXPECT_EQ(view.acquire(1024, 16), b);
+    EXPECT_EQ(view.acquire(1024, 32), b);
     EXPECT_EQ(b->list_entry.next, nullptr);
     EXPECT_EQ(view.num_arenas(), 0u);
 }
@@ -90,27 +90,27 @@ TEST_F(ArenaListTest, ExhaustedIfRequestIsMoreThanTwiceTheRemainingSize) {
     view.release(arena(128));
     ASSERT_EQ(length(&list.spare), 1u);
 
-    EXPECT_EQ(view.acquire(129, 16), nullptr);
+    EXPECT_EQ(view.acquire(129, 32), nullptr);
     EXPECT_EQ(view.current(), nullptr);
     EXPECT_EQ(length(&list.spare), 1u);
     EXPECT_EQ(length(&list.exhausted), 1u);
 
-    EXPECT_EQ(view.acquire(256, 16), nullptr);
+    EXPECT_EQ(view.acquire(256, 32), nullptr);
     EXPECT_EQ(length(&list.spare), 1u);
-    EXPECT_EQ(view.acquire(257, 16), nullptr);
+    EXPECT_EQ(view.acquire(257, 32), nullptr);
     EXPECT_EQ(length(&list.spare), 0u);
     EXPECT_EQ(length(&list.exhausted), 2u);
     EXPECT_EQ(view.num_arenas(), 2u);
 
     // never tried again
-    EXPECT_EQ(view.acquire(16, 16), nullptr);
+    EXPECT_EQ(view.acquire(32, 32), nullptr);
 }
 
 // padding does not make an arena exhausted
 TEST_F(ArenaListTest, AlignmentIsRespected) {
     FastArena* a = arena(2048);
     view.release(a);
-    EXPECT_EQ(view.acquire(16, 4096), nullptr);
+    EXPECT_EQ(view.acquire(32, 4096), nullptr);
     EXPECT_EQ(view.current(), a);
     EXPECT_EQ(view.acquire(1024, 1024), a);
 }
@@ -123,9 +123,10 @@ TEST_F(ArenaListTest, EverySpareArenaGetsItsTurn) {
     for (uint i = 0; i < 10; i++) {
         view.release(arena(64));
     }
-    EXPECT_EQ(view.acquire(96, 16), nullptr);
-    EXPECT_EQ(view.acquire(96, 16), nullptr);
-    EXPECT_EQ(view.acquire(96, 16), big);
+    for (uint64 i = 0; i < 10 / ArenaListView::max_probes; i++) {
+        EXPECT_EQ(view.acquire(96, 32), nullptr);
+    }
+    EXPECT_EQ(view.acquire(96, 32), big);
     EXPECT_EQ(length(&list.spare), 10u);
     EXPECT_EQ(length(&list.exhausted), 0u);
 }
@@ -133,9 +134,9 @@ TEST_F(ArenaListTest, EverySpareArenaGetsItsTurn) {
 TEST_F(ArenaListTest, ExtractFromAnyPlace) {
     FastArena* current = arena(1024);
     FastArena* spare = arena(1024);
-    FastArena* exhausted = arena(16);
+    FastArena* exhausted = arena(32);
     view.release(exhausted);
-    EXPECT_EQ(view.acquire(64, 16), nullptr);
+    EXPECT_EQ(view.acquire(65, 32), nullptr);
     view.release(current);
     view.release(spare);
     ASSERT_EQ(length(&list.exhausted), 1u);
@@ -147,14 +148,14 @@ TEST_F(ArenaListTest, ExtractFromAnyPlace) {
         EXPECT_EQ(view.num_arenas(), --num_arenas);
         EXPECT_EQ(arena->list_entry.next, nullptr);
     }
-    EXPECT_EQ(view.acquire(16, 16), nullptr);
+    EXPECT_EQ(view.acquire(32, 32), nullptr);
 }
 
 TEST_F(ArenaListTest, SealedArenaIsExhausted) {
     FastArena* sealed = arena(1024, 1);
     ASSERT_EQ(FastArenaView{sealed}.remaining(), 0u);
     view.release(sealed);
-    EXPECT_EQ(view.acquire(16, 16), nullptr);
+    EXPECT_EQ(view.acquire(32, 32), nullptr);
     EXPECT_EQ(view.current(), nullptr);
     EXPECT_EQ(length(&list.exhausted), 1u);
     view.extract(sealed);

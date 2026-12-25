@@ -28,7 +28,7 @@ the previous state. If the arena was not retired yet, the caller must put it int
 owner may already have released it. Read the address of the owner before `retire`.
 
 **What was passed to allocate is passed to free.** An arena does not store sizes of allocations. Without diagnostics it
-only checks that the memory is inside of the used part, is aligned to 16, and that no more was freed than allocated.
+only checks that the memory is inside of the used part, is aligned to 32, and that no more was freed than allocated.
 
 **Memory comes from the caller.** `create` functions get memory for the object and for everything it manages, and do not
 release it. What must be committed or zeroed in advance is written in the header. There are no `destroy` functions where

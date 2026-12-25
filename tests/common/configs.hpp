@@ -59,7 +59,7 @@ inline constexpr TestConfig test_configs[] = {
     {
         "SmallChunks",
         "[allocator]\n"
-        "size_cutoff_log2 = 4\n"
+        "size_cutoff_log2 = 5\n"
         "max_alignment_log2 = 14\n"
         "cache_size_log2 = 16\n"
         "[rca]\n"
@@ -68,7 +68,7 @@ inline constexpr TestConfig test_configs[] = {
         "max_chunk_size_log2 = 21\n"
         "splits_log2 = 3\n"
         CUW4_TEST_SMALL_HUGE CUW4_TEST_FREQUENT_RECLAIM,
-        1 << 4,
+        1 << 5,
     },
     // the cutoff and the maximum alignment are equal to the smallest chunk, chunks are never decommitted or cached
     {

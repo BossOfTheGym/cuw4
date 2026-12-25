@@ -456,7 +456,7 @@ TEST_P(TlaRegistry, MaintenancePeriods) {
             ASSERT_EQ(num_cleanups - num_cleanups_before, i / dead_period) << retired_period << " " << dead_period;
             // what was freed before the last attempt to reclaim
             uint64 expected = i < (uint64)retired_period ? 0 : i / retired_period * retired_period - 1;
-            ASSERT_EQ(user.view.stats().operations.reclaimed.bytes, 16 * expected) << retired_period << " " << dead_period;
+            ASSERT_EQ(user.view.stats().operations.reclaimed.bytes, 32 * expected) << retired_period << " " << dead_period;
             TlaMemoryView{test.view.allocator, nullptr}.deallocate(ptr, 16, 16);
         }
     }

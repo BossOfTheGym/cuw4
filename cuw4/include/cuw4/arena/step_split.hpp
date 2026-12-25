@@ -12,7 +12,8 @@
 //                         ||||||||| 8 splits of the size 2s / 8, bins 16..23
 //
 // 14 steps + the zero step give max = s * 2^14 and 15 * 8 + 1 = 121 bins for any maximum. The split of the zero step is max / 2^17,
-// it must not be less than the minimum alignment, so max is at least 2 MiB.
+// it must be at least a half of the minimum alignment, so max is at least 2 MiB. Remaining sizes of arenas are multiples of the minimum
+// alignment, so for max = 2 MiB every second bin of the first two steps is always empty. For greater ones all bins are used.
 //
 // Let x be the size measured in splits of the zero step. The zero step and the step s have splits of the same size, so for them
 // x is the bin. Every next step doubles the size of a split and starts 8 bins later. So for x with more than 4 significant bits:
@@ -29,7 +30,7 @@ namespace cuw4 {
         static constexpr uint64 num_steps = 14; // without the zero step
         static constexpr uint64 num_bins = mulpow2(num_steps + 1, num_splits_log2) + 1;
 
-        static constexpr uint64 min_max_size_log2 = intlog2(conf_min_alignment) + num_splits_log2 + num_steps;
+        static constexpr uint64 min_max_size_log2 = intlog2(conf_min_alignment) - 1 + num_splits_log2 + num_steps;
 
         // max_size_log2 must not be less than min_max_size_log2
         static constexpr StepSplit create(uint64 max_size_log2) {

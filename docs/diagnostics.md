@@ -9,7 +9,7 @@ any settings:
 
 - the pointer does not belong to cuw4;
 - the pointer belongs to a chunk that is not in use;
-- the pointer is not aligned to 16 bytes;
+- the pointer is not aligned to 32 bytes;
 - the freed range crosses the end of the chunk or, if the chunk belongs to the calling thread, of the memory that was
   allocated from it;
 - more memory is freed in an arena than was allocated.
@@ -42,8 +42,8 @@ the same address is already allocated again with the same size, the error is not
 
 The number of records is fixed: one per `2^shadow_alloc_size_log2` bytes of the chunk, 64 by default. A record takes 8
 bytes, so the table takes 1/8 of the chunk. When the records are over, nothing more is allocated from this arena even if
-it has space. If most allocations are smaller than 64 bytes, a smaller value uses fewer chunks but bigger tables: with 4
-a table takes 1/2 of the chunk.
+it has space. If most allocations are smaller than 64 bytes, a smaller value uses fewer chunks but bigger tables: with 5,
+the least one, a table takes 1/4 of the chunk.
 
 ## Chunk shadow
 

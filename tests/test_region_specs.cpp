@@ -40,7 +40,7 @@ TEST(RegionSpecs, InvalidConfig) {
     EXPECT_FALSE(RegionSpecs::create({}, no_diagnostics));
     EXPECT_FALSE(RegionSpecs::create(make_config(20, 12, 20, 0), no_diagnostics));
     EXPECT_FALSE(RegionSpecs::create(make_config(19, 12, 16, 4), no_diagnostics));
-    EXPECT_FALSE(RegionSpecs::create(make_config(20, 12, 16, 4), make_diagnostics(3)));
+    EXPECT_FALSE(RegionSpecs::create(make_config(20, 12, 16, 4), make_diagnostics(4)));
     EXPECT_FALSE(RegionSpecs::create(make_config(20, 12, 16, 4), make_diagnostics(31)));
     EXPECT_FALSE(RegionSpecs::create(make_config(20, 12, 16, 4), make_diagnostics(~uint64{0})));
     testing::internal::GetCapturedStderr();
@@ -99,8 +99,9 @@ TEST(RegionSpecs, SplitsTileRegions) {
 
 TEST(RegionSpecs, ShadowsTileMemory) {
     for (const RcaConfig& config : small_configs) {
-        for (uint64 alloc_size_log2 : {4, 6, 14}) {
+        for (uint64 alloc_size_log2 : {5, 6, 14}) {
             RegionSpecs specs = RegionSpecs::create(config, make_diagnostics(alloc_size_log2));
+            ASSERT_TRUE(specs);
             uint64 offset = 0;
             for (uint32 region = 0; region < specs.num_regions; region++) {
                 // 8 bytes per assumed allocation
@@ -136,20 +137,21 @@ TEST(RegionSpecs, FindRegion) {
 
 // the greatest config that is allowed: nothing overflows
 TEST(RegionSpecs, GreatestConfig) {
-    RegionSpecs specs = RegionSpecs::create(make_config(42, 12, 19, 4), make_diagnostics(4));
+    constexpr uint64 region_size = uint64{1} << conf_max_region_size_log2;
+    RegionSpecs specs = RegionSpecs::create(make_config(conf_max_region_size_log2, 12, 19, 4), make_diagnostics(5));
     ASSERT_TRUE(specs);
-    EXPECT_EQ(specs.regions_size(), uint64{1} << 45);
-    // 2^30 + 2^29 + ... + 2^23
-    EXPECT_EQ(specs.num_handles, (uint64{1} << 31) - (uint64{1} << 23));
-    // a page per chunk of 4 KiB, a half of the size for others
-    EXPECT_EQ(specs.shadows_size, (uint64{1} << 42) + 7 * (uint64{1} << 41));
+    EXPECT_EQ(specs.regions_size(), 8 * region_size);
+    // region_size / 2^12 + region_size / 2^13 + ... + region_size / 2^19
+    EXPECT_EQ(specs.num_handles, (region_size >> 11) - (region_size >> 19));
+    // a page per chunk of 4 and 8 KiB, a quarter of the size for others
+    EXPECT_EQ(specs.shadows_size, region_size + region_size / 2 + 6 * (region_size / 4));
 
     ChunkLocation last = specs.locate(specs.regions_size() - 1);
     EXPECT_EQ(last.region, 7u);
-    EXPECT_EQ(last.chunk, (1u << 23) - 1);
+    EXPECT_EQ(last.chunk, (region_size >> 19) - 1);
     EXPECT_EQ(last.handle, specs.num_handles - 1);
     EXPECT_EQ(specs.chunk_offset(last), specs.regions_size() - (uint64{1} << 19));
-    EXPECT_EQ(specs.shadow_offset(last), specs.shadows_size - (uint64{1} << 18));
+    EXPECT_EQ(specs.shadow_offset(last), specs.shadows_size - (uint64{1} << 17));
     EXPECT_EQ(specs.split(last), 15u);
     EXPECT_EQ(specs.first_handle(7, 16), specs.num_handles);
 }
