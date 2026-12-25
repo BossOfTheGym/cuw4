@@ -135,9 +135,11 @@ Besides `cuw4_alloc` there are:
 - [Threads and fork](docs/threads-and-fork.md): death of threads, private and shared heaps, killed processes.
 - [Configuration](docs/configuration.md): the config file.
 - [Diagnostics](docs/diagnostics.md): detection of errors, statistics, sanitizers.
+- [Benchmarks](docs/benchmarks.md): comparison with glibc, tcmalloc, tbbmalloc and cuw3, where cuw4 loses, choice of a config.
 - [How to add an arena allocator](docs/adding-an-arena-allocator.md): a guide with complete code.
 
-Details are in the comments at the top of the headers, the documents link to them. Benchmarks are in `benchmarks/`.
+Details are in the comments at the top of the headers, the documents link to them. The code of the
+benchmarks is in `benchmarks/`.
 
 ## Limitations
 
@@ -152,10 +154,12 @@ Details are in the comments at the top of the headers, the documents link to the
 - **`mlockall`.** With `MCL_FUTURE` the reserved range counts against `RLIMIT_MEMLOCK`, so the first allocation may
   fail. Locked memory is not returned to the system. A shared heap is locked as a whole, with all its unused memory,
   unless `MCL_ONFAULT` is set.
+- **Much more memory is held than is in use** if objects die in random order, and small objects with random lifetimes do
+  not scale to many threads. One live object holds its whole chunk. See the numbers in [benchmarks](docs/benchmarks.md).
 - **Memory comes back only when threads work.** A thread keeps free chunks for itself, up to 64 MiB by default or as
-  much as it has in use if this is more, and also the empty arenas it allocates from. What other threads free for it is taken back only
-  by its own operations, so a thread that sleeps holds this memory. `cuw4_reclaim` releases all of it, it must be called
-  by the thread itself.
+  much as it has in use if this is more, and also the empty arenas it allocates from. What other threads free for it is
+  taken back only by its own operations, so a thread that sleeps holds this memory. `cuw4_reclaim` releases all of it,
+  it must be called by the thread itself.
 - **Number of threads** that use the allocator at the same time is limited, 1024 by default. Other threads get null
   pointers.
 - **Shared heap and processes that end.** What a dead process has allocated stays allocated until somebody frees it. If
