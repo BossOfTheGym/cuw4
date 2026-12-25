@@ -256,14 +256,22 @@ TEST(StressThreadLimit, MemoryOfDeadThreadsIsAvailable) {
         start_watchdog();
         constexpr uint64 size = 1 << 22;
         constexpr uint32 num_chunks = 4;
+        constexpr uint32 num_cleaners = 2;
         std::atomic<bool> stop = false;
+        std::atomic<uint32> num_ready = 0;
         std::vector<std::thread> cleaners;
-        for (uint32 i = 0; i < 2; i++) {
+        for (uint32 i = 0; i < num_cleaners; i++) {
             cleaners.emplace_back([&] {
+                cuw4_free(cuw4_alloc(100, 16), 100, 16);
+                num_ready++;
                 while (!stop) {
                     cuw4_free(cuw4_alloc(100, 16), 100, 16);
                 }
             });
+        }
+        // A new thread may take over the tla of a dead one together with its memory. Cleaners must have got their own ones.
+        while (num_ready != num_cleaners) {
+            std::this_thread::yield();
         }
         for (uint64 i = 0; i < 1000 * test_scale(); i++) {
             Allocation allocations[num_chunks];

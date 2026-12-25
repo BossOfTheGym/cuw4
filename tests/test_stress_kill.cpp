@@ -49,10 +49,18 @@ namespace {
         return owned;
     }
 
-    // Killed processes leave many slots that are not used anymore, each cleanup inspects only one.
+    // Killed processes leave many slots that are not used anymore, each cleanup inspects only one and reclaims only several arenas.
+    // So the cleanup is repeated until nothing changes.
     void visit_all_slots() {
-        cuw4_allocator_stats_t stats = allocator_stats();
-        cleanup_all((uint32)(stats.tlas_free + stats.tlas_alive + stats.tlas_dying + stats.tlas_dead + stats.tlas_corrupted));
+        for (uint64 used_before = ~uint64{};;) {
+            cuw4_allocator_stats_t stats = allocator_stats();
+            cleanup_all((uint32)(stats.tlas_free + stats.tlas_alive + stats.tlas_dying + stats.tlas_dead + stats.tlas_corrupted));
+            uint64 used = used_chunks(allocator_stats());
+            if (used >= used_before) {
+                return;
+            }
+            used_before = used;
+        }
     }
 
     // Chunks that belong neither to the rca nor to any tla.
