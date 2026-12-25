@@ -54,14 +54,16 @@ namespace {
 
 TEST(ApiThreads, EveryThreadHasItsOwnTla) {
     expect_fresh_success("", [] {
-        std::latch ready{8};
+        std::latch started{8};
+        std::latch checked{8};
         run_threads(8, [&](uint i) {
             Block block = Block::create(1000, i);
-            ready.arrive_and_wait();
-            if (allocator_stats().tlas_alive + allocator_stats().tlas_dying != 8 || !block.destroy() || !work()) {
+            started.arrive_and_wait();
+            bool valid = allocator_stats().tlas_alive == 8;
+            checked.arrive_and_wait();
+            if (!valid || !block.destroy() || !work()) {
                 _exit(1);
             }
-            ready.wait();
         });
         cleanup_all();
         JOB_CHECK(allocator_stats().tlas_free == 8 && used_chunks(allocator_stats().rca) == 0);
