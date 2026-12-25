@@ -121,7 +121,7 @@ Branch `experiment/alignment-split`: arenas are divided by alignment as in cuw3.
 | 3-rca, 3-stores, 3-pool | done |
 | 4-allocator | done |
 | 5-api | done |
-| 6-integration, 6-benchmarks, 6-docs | in progress |
-| 7-review | todo |
+| 6-integration, 6-benchmarks, 6-docs | done |
+| 7-review | in progress |
 | 8-performance | todo |
 | 9-alignment-experiment | todo |
