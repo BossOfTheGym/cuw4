@@ -1,6 +1,5 @@
 #include "cuw4/alloc/tla_view.hpp"
 
-#include <atomic>
 #include <cstring>
 #include <ostream>
 #include <random>
@@ -10,7 +9,6 @@
 
 #include "common/allocators.hpp"
 #include "common/checks.hpp"
-#include "common/threads.hpp"
 
 using namespace cuw4;
 
@@ -658,50 +656,6 @@ TEST(TlaViewDiagnostics, RecordsOfPreviousUsers) {
             }
         }
     }
-}
-
-// Threads free memory while its owner gives chunks back as soon as possible: a thread that touches the table after the memory is given back
-// changes the record of another allocation or crashes.
-TEST(TlaViewDiagnostics, ChunksDisappearAfterRemoteFrees) {
-    constexpr uint num_freeing = 3;
-    constexpr uint64 num_allocations = 60000;
-    AllocatorOptions options = with_diagnostics(small_options());
-    options.allocator.max_cached_chunk_size_log2 = 0;
-    options.reclaim.retired_period = 1;
-    TestAllocator test{options};
-    std::atomic<uint64*> slots[8]{}; // the size is stored at the beginning of an allocation
-    std::atomic<bool> done = false;
-    run_threads(num_freeing + 1, [&](uint thread) {
-        if (thread < num_freeing) {
-            TlaMemoryView nobody{test.view.allocator, nullptr};
-            for (bool stop = false; !stop;) {
-                stop = done.load(std::memory_order_acquire);
-                for (auto& slot : slots) {
-                    if (uint64* ptr = slot.exchange(nullptr, std::memory_order_acquire)) {
-                        nobody.deallocate(ptr, *ptr, 16);
-                    }
-                }
-            }
-            return;
-        }
-        TlaUser user = test.mortal_user();
-        std::minstd_rand random{1};
-        for (uint64 i = 0; i < num_allocations; i++) {
-            uint64 size = 8 + random() % 8192;
-            auto* ptr = (uint64*)user.allocate(size);
-            ASSERT_NE(ptr, nullptr);
-            *ptr = size;
-            auto& slot = slots[random() % std::size(slots)];
-            if (slot.load(std::memory_order_relaxed)) {
-                user.deallocate(ptr, size);
-            } else {
-                slot.store(ptr, std::memory_order_release);
-            }
-        }
-        done.store(true, std::memory_order_release);
-    });
-    test.cleanup_all();
-    EXPECT_EQ(used_chunks(test.stats()), 0u);
 }
 
 // Several tlas allocate and free memory of each other in random order. Allocations do not overlap, nothing is lost.

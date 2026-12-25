@@ -587,3 +587,37 @@ TEST(FastArena, ConcurrentRetire) {
 TEST(FastArena, ConcurrentRetireWithShadow) {
     test_concurrent_retire(true);
 }
+
+// The only allocation of an arena is freed by another thread and allocated again right after that. If the record was changed after the memory
+// is given back it would be the record of the next allocation: either the memory looks given out twice or the record has a wrong size.
+TEST(FastArena, ReuseRightAfterRetireWithShadow) {
+    constexpr uint64 num_allocations = 500000;
+    TestArena arena{32, true};
+    std::atomic<uint64> size{0}; // zero if there is nothing to free
+    std::atomic<bool> done{false};
+    run_threads(2, [&](uint thread) {
+        if (thread == 0) {
+            while (!done.load(std::memory_order_relaxed)) {
+                if (uint64 freed_size = size.exchange(0, std::memory_order_acquire)) {
+                    (void)arena.view.retire(arena.memory, freed_size);
+                }
+            }
+            return;
+        }
+        TimeLimit limit;
+        for (uint64 i = 0; i < num_allocations; i++) {
+            uint64 next_size = 1 + i % 32;
+            EXPECT_EQ(arena.view.allocate(next_size, 32), arena.memory);
+            size.store(next_size, std::memory_order_release);
+            for (uint64 spins = 1; !RetireReclaimView{&arena.handle.retired}.any_retired(); spins++) {
+                if (spins % 1024 == 0 && !limit.wait()) {
+                    done.store(true, std::memory_order_relaxed);
+                    FAIL() << "the memory is not freed";
+                }
+            }
+            arena.view.reclaim();
+            arena.view.reset();
+        }
+        done.store(true, std::memory_order_relaxed);
+    });
+}
