@@ -16,7 +16,7 @@ Where the time of the [benchmarks](benchmarks.md) goes, measured with `perf` on 
 - Ryzen 9 5900X: 12 cores, 2 x 32 MiB of L3, cores 0 - 5 and 6 - 11. Linux 7.3.4, `perf` 7.3.4, governor and huge pages as in
   `benchmarks.md`
 - cuw4 `f2916b6`, `-O3 -DNDEBUG -g`, `CUW4_ENABLE_CHECKS=OFF`, default config, glibc 2.44, tcmalloc from gperftools 2.19.3
-- a desktop with a browser open, load average 1.9 before the first measurement, later 2 - 13, mostly the
+- a desktop with a browser open, load average 1.9 before the first measurement, later 2 - 23, mostly the
   benchmark itself
 - threads are pinned, thread `i` to core `i`: 4 threads share one L3. Medians of 3 - 5 runs, only the measured phase
 
@@ -130,7 +130,8 @@ to 24 MiB in a loop on another core:
 | glibc in the same scenarios | | at most 8 % slower | |
 
 Even without it two threads gave 212 - 406 ns in different runs. In 15 short runs on an idle machine: `moderate-random` 70 - 97
-ns with one thread, 989 - 1147 with 4 (in other runs with 12: 2724 - 3923), `tiny-random` 15.4 - 17.0 and 18.4 - 21.9. A difference of 2 times in `tiny-random` was
+ns with one thread, 989 - 1147 with 4 (in other runs with 12: 2724 - 3923),
+`tiny-random` 15.4 - 17.0 and 18.4 - 21.9. A difference of 2 times in `tiny-random` was
 not reproduced, the same reason is likely but not proven. For final numbers: nothing else on the machine, and the list of cpus
 in the description, because 4 threads on one L3 and on two are different experiments.
 
