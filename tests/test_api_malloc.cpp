@@ -52,6 +52,12 @@ namespace {
             }
         }
         cuw4_free_handle(cuw4_alloc_handle(1000, 64));
+        for (uint32 count : {10, 1000}) {
+            auto* batch = (char*)cuw4_alloc_batch(count, 100, 256);
+            for (uint32 i = 0; batch && i < count; i++) {
+                cuw4_free(batch + i * 256, 100, 256);
+            }
+        }
         (void)cuw4_alloc(cuw4_max_alloc_size() + 1, cuw4_max_alignment());
         (void)cuw4_max_alloc_size_huge();
         uint64_t huge_page_size;

@@ -190,6 +190,56 @@ TEST(FastArena, MemoryIsLessAlignedThanAllocation) {
     EXPECT_EQ(arena.view.allocate(16, 4096), arena.memory + 4000);
 }
 
+// A batch in the middle of an arena, pieces are freed in any order by both ways.
+TEST(FastArena, Divide) {
+    std::minstd_rand random{42};
+    for (bool with_shadow : {false, true}) {
+        for (uint64 size : {1, 32, 33, 100, 256}) {
+            for (uint64 stride : {32, 64, 128, 256}) {
+                for (uint64 count : {1, 2, 7}) {
+                    if (stride < size) {
+                        continue;
+                    }
+                    TestArena arena{4096, with_shadow};
+                    void* first = arena.view.allocate(32, 32);
+                    const BatchLayout batch{count, size, stride};
+                    const uint64 rounded_size = align(size, 32);
+                    auto* ptr = (char*)arena.view.allocate(batch.total_size(), 256);
+                    ASSERT_NE(ptr, nullptr);
+                    arena.view.divide(ptr, batch);
+                    // only the gaps and the padding are freed, there is no gap at the end
+                    EXPECT_EQ(arena.view.remaining(), 4096 - 256 - (count - 1) * stride - rounded_size);
+                    EXPECT_EQ(arena.handle.top - arena.handle.freed, 32 + count * rounded_size);
+
+                    std::vector<Allocation> pieces;
+                    for (uint64 i = 0; i < count; i++) {
+                        pieces.push_back({ptr + i * stride, size, (char)(i + 1)});
+                        pieces.back().fill();
+                    }
+                    std::shuffle(pieces.begin(), pieces.end(), random);
+                    uint64 num_retired = 0;
+                    for (const Allocation& piece : pieces) {
+                        ASSERT_TRUE(piece.intact());
+                        ASSERT_FALSE(arena.view.resettable());
+                        if (random() % 2) {
+                            (void)arena.view.retire(piece.ptr, size);
+                            num_retired++;
+                        } else {
+                            arena.view.deallocate(piece.ptr, size);
+                        }
+                    }
+                    if (num_retired) {
+                        arena.view.reclaim();
+                    }
+                    EXPECT_FALSE(arena.view.resettable());
+                    arena.view.deallocate(first, 32);
+                    EXPECT_TRUE(arena.view.resettable());
+                }
+            }
+        }
+    }
+}
+
 TEST(FastArena, Reset) {
     TestArena arena{256, true};
     for (uint round = 0; round < 3; round++) {
@@ -352,6 +402,38 @@ TEST(FastArenaDeathTest, InvalidFreeWithShadow) {
     EXPECT_DEATH((void)arena.view.retire(freed + 32, 16), "invalid free: there is no allocation");
 }
 
+TEST(FastArenaDeathTest, InvalidFreeOfPiece) {
+    TestArena arena{4096, true};
+    // there are old records under the batch
+    while (void* ptr = arena.view.allocate(32, 32)) {
+        arena.view.deallocate(ptr, 32);
+    }
+    arena.view.reset();
+    const BatchLayout batch{8, 100, 256};
+    auto* ptr = (char*)arena.view.allocate(batch.total_size(), 256);
+    arena.view.divide(ptr, batch);
+    char* piece = ptr + 3 * 256;
+    char* freed = ptr + 5 * 256;
+    arena.view.deallocate(freed, 100);
+    for (bool retire : {false, true}) {
+        auto free = [&](void* ptr, uint64 size) {
+            retire ? (void)arena.view.retire(ptr, size) : arena.view.deallocate(ptr, size);
+        };
+        EXPECT_DEATH(free(piece, 101), "size mismatch");
+        EXPECT_DEATH(free(piece, 256), "size mismatch");
+        EXPECT_DEATH(free(piece + 32, 68), "double free"); // of the old allocation
+        EXPECT_DEATH(free(piece + 128, 100), "double free"); // gap
+        EXPECT_DEATH(free(piece + 16, 84), "pointer is not aligned");
+        EXPECT_DEATH(free(freed, 100), "double free");
+        // pieces cannot be freed together
+        EXPECT_DEATH(free(ptr, batch.total_size()), "size mismatch");
+        EXPECT_DEATH(free(piece, 256 + 100), "size mismatch");
+    }
+    // the wrong allocation is divided
+    void* next = arena.view.allocate(100, 32);
+    EXPECT_DEATH(arena.view.divide(next, batch), "size mismatch");
+}
+
 // The table is not reset: records of previous rounds and of previous arenas in the same memory are never taken for live allocations.
 TEST(FastArenaDeathTest, OldRecords) {
     TestArena arena{1024, true};
@@ -434,7 +516,10 @@ TEST(FastArenaDeathTest, Misuse) {
     EXPECT_ASSERT((void)arena.view.allocate(16, 48), "invalid alignment");
     EXPECT_ASSERT((void)arena.view.allocate(16, 0), "invalid alignment");
     EXPECT_DEATH(arena.view.reclaim(), "resource that is not retired");
-    (void)arena.view.allocate(16, 16);
+    void* ptr = arena.view.allocate(16, 16);
+    EXPECT_ASSERT(arena.view.divide(ptr, {}), "batch is empty");
+    EXPECT_ASSERT(arena.view.divide(ptr, {1, 16, 48}), "invalid distance");
+    EXPECT_ASSERT(arena.view.divide(ptr, {1, 33, 32}), "invalid distance");
     EXPECT_DEATH(arena.view.reset(), "reset of an arena that is in use");
 }
 
@@ -457,6 +542,15 @@ TEST(FastArenaDeathTest, UnusedMemoryIsPoisoned) {
         arena.view.reclaim();
         arena.view.reset();
         EXPECT_DEATH(memory[19] = 1, "use-after-poison");
+
+        const BatchLayout batch{3, 20, 64};
+        arena.view.divide(arena.view.allocate(batch.total_size(), 64), batch);
+        for (uint i = 0; i < 3; i++) {
+            memory[i * 64] = 1;
+            memory[i * 64 + 19] = 1;
+            EXPECT_DEATH(memory[i * 64 + 20] = 1, "use-after-poison");
+            EXPECT_DEATH(memory[i * 64 + 63] = 1, "use-after-poison");
+        }
     }
 }
 

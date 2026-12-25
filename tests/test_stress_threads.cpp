@@ -1,5 +1,6 @@
 // Threads that come and go and free memory of each other in different ways.
 
+#include <barrier>
 #include <climits>
 #include <latch>
 #include <string>
@@ -229,6 +230,61 @@ namespace {
 }
 
 // There are always at most max_threads threads. So each of them gets a tla, no matter who is cleaning at this moment.
+// Every thread allocates a batch among its usual allocations, then all threads free pieces of all batches in random order.
+TEST_P(StressThreads, Batches) {
+    expect_fresh_success(GetParam().text, [] {
+        start_watchdog();
+        constexpr uint num_threads = 6;
+        constexpr uint64 max_batch_size = 1 << 18;
+        std::vector<Allocation> pieces[num_threads];
+        std::vector<Allocation> all;
+        std::atomic<uint64> next_piece = 0;
+        std::atomic<uint64> num_allocated = 0;
+        std::barrier allocated{num_threads, [&]() noexcept {
+            all.clear();
+            for (std::vector<Allocation>& batch : pieces) {
+                all.insert(all.end(), batch.begin(), batch.end());
+                batch.clear();
+            }
+            require_no_overlaps(all);
+            Random random{next_piece + 1};
+            std::shuffle(all.begin(), all.end(), random);
+            num_allocated += all.size();
+            next_piece = 0;
+        }};
+        std::barrier freed{num_threads};
+        run_threads(num_threads, [&](uint thread) {
+            RequestSource requests = source(thread);
+            for (uint64 round = 0; round < 100 * test_scale(); round++) {
+                Allocation neighbour = requests.allocate();
+                const uint64 size = requests.any_value(1 << 14);
+                const uint64 alignment = intpow2(requests.random() % 13);
+                const uint64 stride = align(std::max<uint64>(size, 1), std::max<uint64>(alignment, 32));
+                const uint64 count = 1 + requests.random() % std::min<uint64>(max_batch_size / stride, 1000);
+                auto* batch = (char*)cuw4_alloc_batch(count, size, alignment);
+                for (uint64 i = 0; batch && i < count; i++) {
+                    Allocation piece{.ptr = batch + i * stride, .size = size, .alignment = alignment};
+                    piece.pattern = (uint32)requests.random();
+                    JOB_REQUIRE(is_aligned((uintptr)piece.ptr, std::max<uint64>(alignment, 32)));
+                    std::memset(piece.ptr, (int)piece.pattern, size);
+                    pieces[thread].push_back(piece);
+                }
+                if (neighbour) {
+                    neighbour.destroy();
+                }
+                allocated.arrive_and_wait();
+                for (uint64 i = next_piece++; i < all.size(); i = next_piece++) {
+                    all[i].destroy();
+                }
+                freed.arrive_and_wait();
+            }
+        });
+        JOB_CHECK(num_allocated > 10000);
+        require_everything_returned(GetParam().retain);
+        return true;
+    });
+}
+
 TEST(StressThreadLimit, ExactlyMaxThreads) {
     for (const char* reclaim : {"", CUW4_TEST_FREQUENT_RECLAIM}) {
         expect_fresh_success(std::string{few_threads} + reclaim, [] {

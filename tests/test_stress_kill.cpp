@@ -233,6 +233,18 @@ INSTANTIATE_TEST_SUITE_P(Scenario, KillEveryPoint, testing::Values(
         cuw4_reclaim();
         return true;
     }},
+    Scenario{"batch", nothing, [](Allocation&) {
+        for (uint64 count : {3, 20}) {
+            auto* batch = (char*)cuw4_alloc_batch(count, 100, 256);
+            if (!batch) {
+                return false;
+            }
+            for (uint64 i = 0; i < count; i++) {
+                cuw4_free(batch + i * 256, 100, 256);
+            }
+        }
+        return true;
+    }},
     Scenario{"huge", nothing, [](Allocation&) {
         void* ptr = cuw4_alloc_huge(1 << 21, 16);
         cuw4_free(ptr, 1 << 21, 16);

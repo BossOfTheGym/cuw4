@@ -114,6 +114,56 @@ TEST(Allocator, AllowedRequests) {
     EXPECT_FALSE(limits.allow(ArenaCategory::Huge, 1, 16));
 }
 
+TEST(Allocator, BatchLayout) {
+    AllocatorOptions options = small_options();
+    options.rca_huge.enabled = false;
+    TestAllocator test{options};
+    const AllocatorLimits& limits = test.view.limits();
+    auto layout = [&](uint64 count, uint64 size, uint64 alignment) {
+        return limits.batch_layout(ArenaCategory::General, count, size, alignment);
+    };
+
+    BatchLayout batch = layout(10, 100, 16);
+    EXPECT_TRUE(batch.count == 10 && batch.size == 100 && batch.stride == 128 && batch.total_size() == 9 * 128 + 100);
+    EXPECT_EQ(layout(10, 0, 1).size, 1u);
+    EXPECT_EQ(layout(10, 0, 1).stride, 32u);
+    EXPECT_EQ(layout(10, 100, 4096).stride, 4096u);
+    EXPECT_EQ(layout(10, 4097, 4096).stride, 8192u);
+
+    EXPECT_FALSE(layout(0, 100, 16));
+    EXPECT_FALSE(layout(1, 100, 0));
+    EXPECT_FALSE(layout(1, 100, 48));
+    EXPECT_FALSE(layout(1, 100, 1 << 13));
+    EXPECT_FALSE(limits.batch_layout(ArenaCategory::Huge, 1, 1, 16));
+
+    constexpr uint64 max_size = 1 << 21;
+    for (uint64 alignment = 1; alignment <= 4096; alignment *= 2) {
+        for (uint64 size : {0ul, 1ul, 32ul, 33ul, 100ul, 4096ul, 4097ul, 700000ul, max_size - 1, max_size}) {
+            // pieces are placed one by one
+            const uint64 used_size = std::max<uint64>(size, 1);
+            uint64 max_count = 0;
+            for (uint64 end = 0; end + used_size <= max_size; max_count++) {
+                end = align(end + used_size, std::max<uint64>(alignment, 32));
+            }
+            for (uint64 count : {uint64{1}, max_count - 1, max_count}) {
+                EXPECT_EQ((bool)layout(count, size, alignment), count != 0) << count << " " << size << " " << alignment;
+            }
+            EXPECT_FALSE(layout(max_count + 1, size, alignment)) << size << " " << alignment;
+        }
+    }
+
+    // the product of the count and the size, or of the count and the stride, does not fit into 64 bits
+    for (uint64 factor_log2 = 0; factor_log2 < 64; factor_log2++) {
+        for (int64 delta : {-1, 0, 1}) {
+            uint64 factor = (uint64{1} << factor_log2) + delta;
+            for (uint64 other : {(uint64{1} << (63 - factor_log2)) * 2, ~uint64{} / std::max<uint64>(factor, 1), ~uint64{}}) {
+                EXPECT_FALSE(layout(factor, std::max(other, max_size + 1), 16)) << factor;
+                EXPECT_FALSE(layout(std::max(other, max_size + 1), factor, 16)) << factor;
+            }
+        }
+    }
+}
+
 TEST(Allocator, InvalidOptionsAreReplaced) {
     AllocatorOptions options;
     options.rca.max_chunk_size_log2 = 40;

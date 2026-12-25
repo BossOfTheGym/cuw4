@@ -2,6 +2,7 @@
 
 #include "cuw4/cuw4.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <iterator>
 #include <thread>
@@ -120,6 +121,54 @@ TEST(Api, Handle) {
     std::memcpy(words, &handle, sizeof(handle));
     EXPECT_EQ(words[0], 0u);
     EXPECT_EQ(words[1], 0u);
+}
+
+TEST(Api, Batch) {
+    for (uint64 size : {0, 1, 32, 100, 5000}) {
+        for (uint64 alignment = 1; alignment <= cuw4_max_alignment(); alignment *= 4) {
+            for (uint64 count : {1, 2, 100}) {
+                const uint64 stride = align(std::max<uint64>(size, 1), std::max(alignment, cuw4_min_alignment()));
+                cuw4_amount before = thread_stats().allocated;
+                auto* batch = (char*)cuw4_alloc_batch(count, size, alignment);
+                ASSERT_NE(batch, nullptr);
+                ASSERT_TRUE(is_aligned((uintptr)batch, alignment < 32 ? 32 : alignment));
+                cuw4_amount after = thread_stats().allocated;
+                EXPECT_EQ(after.count - before.count, count);
+                EXPECT_EQ(after.bytes - before.bytes, count * align(std::max<uint64>(size, 1), 32));
+                for (uint64 i = 0; i < count; i++) {
+                    std::memset(batch + i * stride, (int)i, size);
+                }
+                for (uint64 i = count; i-- > 0;) {
+                    for (uint64 j = 0; j < size; j++) {
+                        ASSERT_EQ(batch[i * stride + j], (char)i);
+                    }
+                    cuw4_free(batch + i * stride, size, alignment);
+                }
+            }
+        }
+    }
+}
+
+TEST(Api, BatchLimits) {
+    const uint64 max_size = cuw4_max_alloc_size();
+    EXPECT_EQ(cuw4_alloc_batch(0, 100, 16), nullptr);
+    EXPECT_EQ(cuw4_alloc_batch(1, 100, 0), nullptr);
+    EXPECT_EQ(cuw4_alloc_batch(1, 100, 48), nullptr);
+    EXPECT_EQ(cuw4_alloc_batch(1, 100, cuw4_max_alignment() * 2), nullptr);
+    EXPECT_EQ(cuw4_alloc_batch(1, max_size + 1, 16), nullptr);
+    EXPECT_EQ(cuw4_alloc_batch(2, max_size, 16), nullptr);
+    EXPECT_EQ(cuw4_alloc_batch(uint64{1} << 59, 32, 16), nullptr);
+    EXPECT_EQ(cuw4_alloc_batch(~uint64{}, ~uint64{}, 16), nullptr);
+
+    const uint64 size = 1 << 16;
+    const uint64 count = max_size / size;
+    EXPECT_EQ(cuw4_alloc_batch(count + 1, size, 16), nullptr);
+    auto* batch = (char*)cuw4_alloc_batch(count, size, 16);
+    ASSERT_NE(batch, nullptr);
+    batch[max_size - 1] = 1;
+    for (uint64 i = 0; i < count; i++) {
+        cuw4_free(batch + i * size, size, 16);
+    }
 }
 
 TEST(Api, HugePageSizes) {
@@ -260,6 +309,14 @@ TEST(Api, Diagnostics) {
     expect_fresh_death(diagnostics_config, [] {
         void* ptr = cuw4_alloc(100, 16);
         run_threads(2, [&](uint) { cuw4_free(ptr, 100, 16); });
+    }, "double free");
+    // a piece in the middle of a batch
+    expect_fresh_death(diagnostics_config, [] {
+        cuw4_free((char*)cuw4_alloc_batch(10, 100, 16) + 5 * 128, 128, 16);
+    }, "size mismatch");
+    expect_fresh_death(diagnostics_config, [] {
+        void* piece = (char*)cuw4_alloc_batch(10, 100, 16) + 5 * 128;
+        run_threads(2, [&](uint) { cuw4_free(piece, 100, 16); });
     }, "double free");
     expect_fresh_success(diagnostics_config, [] {
         for (int i = 0; i < 1000; i++) {

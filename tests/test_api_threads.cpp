@@ -230,6 +230,60 @@ TEST(ApiThreads, MemoryOfDeadThreadsIsTheLastReserve) {
     });
 }
 
+// Same for a batch, all chunks belong to a dead thread. A batch that is too big does not even try to get them.
+TEST(ApiThreads, BatchFromMemoryOfDeadThreads) {
+    constexpr const char* config =
+        "[reclaim]\n"
+        "dead_period = 1000000\n"
+        "[rca]\n"
+        "region_size_log2 = 22\n"
+        "min_chunk_size_log2 = 21\n"
+        "max_chunk_size_log2 = 22\n"
+        "splits_log2 = 0\n";
+    expect_fresh_success(config, [] {
+        void* own = cuw4_alloc_long_term(16, 16);
+        void* piece = nullptr;
+        void* other = nullptr;
+        std::thread{[&] {
+            piece = cuw4_alloc_batch(1 << 10, 1 << 12, 16);
+            other = cuw4_alloc(1 << 21, 16);
+        }}.join();
+        JOB_CHECK(own && piece && other);
+        JOB_CHECK(!cuw4_alloc_batch(1 << 9, 1 << 12, 16));
+        cuw4_free(other, 1 << 21, 16);
+        for (uint32 i = 0; i < 1 << 10; i++) {
+            cuw4_free((char*)piece + i * (1 << 12), 1 << 12, 16);
+        }
+        JOB_CHECK(!cuw4_alloc_batch((1 << 10) + 1, 1 << 12, 16));
+        JOB_CHECK(allocator_stats().tlas_dead == 1);
+        JOB_CHECK(cuw4_alloc_batch(1 << 10, 1 << 12, 16) == piece);
+        JOB_CHECK(allocator_stats().tlas_dead == 0);
+        return true;
+    });
+}
+
+// The first operation of a thread, also if there are too many of them.
+TEST(ApiThreads, BatchWithoutTla) {
+    expect_fresh_success("[allocator]\nmax_threads = 1\n", [] {
+        void* piece = nullptr;
+        std::latch allocated{1};
+        std::latch refused{1};
+        std::thread owner{[&] {
+            piece = cuw4_alloc_batch(2, 100, 16);
+            allocated.count_down();
+            refused.wait();
+        }};
+        allocated.wait();
+        bool failed = !cuw4_alloc_batch(2, 100, 16);
+        refused.count_down();
+        owner.join();
+        JOB_CHECK(piece && failed);
+        cuw4_free(piece, 100, 16);
+        cuw4_free((char*)piece + 128, 100, 16);
+        return true;
+    });
+}
+
 TEST(ApiThreads, Churn) {
     expect_fresh_success("", [] {
         run_threads(8, [](uint) {

@@ -36,9 +36,16 @@ int main(void) {
     CHECK(handle.ptr && handle.size == 1000 && handle.alignment_log2 == 8 && handle.reserved == 0);
     cuw4_free_handle(handle);
 
+    char* batch = cuw4_alloc_batch(10, 100, 16);
+    CHECK(batch && !cuw4_alloc_batch(0, 100, 16) && !cuw4_alloc_batch(UINT64_MAX, 100, 16));
+    for (int i = 0; i < 10; i++) {
+        memset(batch + i * 128, i, 100);
+        cuw4_free(batch + i * 128, 100, 16);
+    }
+
     cuw4_thread_stats_t thread;
     cuw4_thread_stats(&thread);
-    CHECK(thread.allocated.count == 4 && thread.freed.count == 4);
+    CHECK(thread.allocated.count == 14 && thread.freed.count == 14);
     CHECK(thread.chunks[CUW4_CATEGORY_SHORT_TERM].count == 1);
 
     cuw4_reclaim();

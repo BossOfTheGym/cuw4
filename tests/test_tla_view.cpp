@@ -1,8 +1,10 @@
 #include "cuw4/alloc/tla_view.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <ostream>
 #include <random>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -100,6 +102,131 @@ TEST_P(TlaView, OutOfLimits) {
     }
     EXPECT_EQ(used_chunks(test.stats()), 0u);
     EXPECT_EQ(user.view.stats().operations.allocated.count, 0u);
+}
+
+namespace {
+    uint64 batch_stride(uint64 size, uint64 alignment) {
+        return align(std::max<uint64>(size, 1), std::max<uint64>(alignment, 32));
+    }
+
+    bool filled_with(const void* ptr, uint64 size, uint8 value) {
+        auto* data = (const uint8*)ptr;
+        return std::all_of(data, data + size, [value](uint8 byte) { return byte == value; });
+    }
+}
+
+// Pieces are freed in random order by the owner, by another tla and by a thread without a tla.
+TEST_P(TlaView, Batch) {
+    TestAllocator test{options()};
+    TlaUser owner = test.user();
+    TlaUser other = test.user();
+    TlaMemoryView nobody{test.view.allocator, nullptr};
+    std::minstd_rand random{42};
+    uint64 num_pieces = 0;
+    uint64 num_bytes = 0;
+    for (ArenaCategory category : {General, LongTerm, Huge}) {
+        for (uint64 alignment = 1; alignment <= 4096; alignment *= 4) {
+            for (uint64 size : {0, 1, 32, 33, 1000, 5000, 100000}) {
+                for (uint64 count : {1, 2, 3, 100}) {
+                    const uint64 stride = batch_stride(size, alignment);
+                    // something in the arena is not a batch
+                    void* single = owner.allocate(100, 16, category);
+                    auto* batch = (char*)owner.allocate_batch(count, size, alignment, category);
+                    ASSERT_EQ(batch != nullptr, (count - 1) * stride + size <= max_chunk) << count << " " << size << " " << alignment;
+                    void* next = owner.allocate(100, 16, category);
+                    ASSERT_TRUE(single && next);
+                    std::memset(single, 0xAA, 100);
+                    std::memset(next, 0xBB, 100);
+                    std::vector<uint64> order(batch ? count : 0);
+                    for (uint64 i = 0; i < order.size(); i++) {
+                        order[i] = i;
+                        ASSERT_TRUE(is_aligned(batch + i * stride, std::max<uint64>(alignment, 32)));
+                        std::memset(batch + i * stride, (int)i, size);
+                    }
+                    EXPECT_TRUE(filled_with(single, 100, 0xAA) && filled_with(next, 100, 0xBB));
+                    owner.deallocate(single, 100);
+                    std::shuffle(order.begin(), order.end(), random);
+                    for (uint64 i : order) {
+                        ASSERT_TRUE(filled_with(batch + i * stride, size, (uint8)i));
+                        void* piece = batch + i * stride;
+                        switch (random() % 3) {
+                            case 0: owner.deallocate(piece, size, alignment); break;
+                            case 1: other.deallocate(piece, size, alignment); break;
+                            default: nobody.deallocate(piece, size, alignment); break;
+                        }
+                    }
+                    EXPECT_TRUE(filled_with(next, 100, 0xBB));
+                    owner.deallocate(next, 100);
+                    num_pieces += order.size();
+                    num_bytes += order.size() * batch_stride(size, 1);
+                }
+            }
+        }
+    }
+    ThreadOperationStats stats = owner.view.stats().operations;
+    EXPECT_GT(num_pieces, 1000u);
+    EXPECT_EQ(stats.allocated.count, num_pieces + 2 * 3 * 7 * 7 * 4);
+    EXPECT_EQ(stats.allocated.bytes, num_bytes + 128 * 2 * 3 * 7 * 7 * 4);
+    expect_everything_returned(test, {owner, other});
+    stats = owner.view.stats().operations;
+    EXPECT_EQ(stats.allocated.bytes, stats.freed.bytes + stats.reclaimed.bytes);
+}
+
+TEST_P(TlaView, BatchStats) {
+    TestAllocator test{options()};
+    TlaUser owner = test.user();
+    TlaUser other = test.user();
+    auto* batch = (char*)owner.allocate_batch(10, 100, 256);
+    ASSERT_NE(batch, nullptr);
+    EXPECT_EQ(owner.view.stats().operations.allocated.count, 10u);
+    EXPECT_EQ(owner.view.stats().operations.allocated.bytes, 1280u);
+    EXPECT_EQ(chunks(owner.view.stats(), General).count, 1u);
+    for (uint64 i = 0; i < 10; i++) {
+        (i < 4 ? owner : other).deallocate(batch + i * 256, 100, 256);
+    }
+    EXPECT_EQ(owner.view.stats().operations.freed.count, 4u);
+    EXPECT_EQ(owner.view.stats().operations.freed.bytes, 512u);
+    EXPECT_EQ(other.view.stats().operations.freed_remotely.count, 6u);
+    EXPECT_EQ(other.view.stats().operations.freed_remotely.bytes, 768u);
+    owner.reclaim();
+    EXPECT_EQ(owner.view.stats().operations.reclaimed.bytes, 768u);
+    EXPECT_EQ(owner.allocate_batch(0, 100), nullptr);
+    EXPECT_EQ(owner.view.stats().operations.allocated.count, 10u);
+    expect_everything_returned(test, {owner, other});
+}
+
+// The whole batch counts, not one piece: a small arena cannot be asked for more than the smallest chunk.
+TEST_P(TlaView, BatchSelectsArenasByWholeSize) {
+    TestAllocator test{options()};
+    TlaUser user = test.user();
+    EXPECT_EQ(arena_type(test.view, user.allocate_batch(128, 32)).kind, ArenaKind::Small);
+    EXPECT_EQ(arena_type(test.view, user.allocate_batch(129, 32)).kind, ArenaKind::Large);
+}
+
+TEST_P(TlaView, GreatestBatch) {
+    TestAllocator test{options()};
+    TlaUser user = test.user();
+    for (auto [size, alignment] : {std::pair<uint64, uint64>{32, 16}, {1000, 16}, {100, 4096}, {max_chunk, 16}, {max_chunk / 2, 4096}}) {
+        const uint64 stride = batch_stride(size, alignment);
+        const uint64 max_count = max_chunk / stride;
+        EXPECT_EQ(user.allocate_batch(max_count + 1, size, alignment), nullptr);
+        auto* batch = (char*)user.allocate_batch(max_count, size, alignment);
+        ASSERT_NE(batch, nullptr) << size;
+        EXPECT_EQ(chunk_size(test.view, batch), max_chunk);
+        std::memset(batch + (max_count - 1) * stride, 1, size);
+        for (uint64 i = 0; i < max_count; i++) {
+            user.deallocate(batch + i * stride, size, alignment);
+        }
+        EXPECT_EQ(user.view.stats().operations.allocated.bytes, user.view.stats().operations.freed.bytes);
+    }
+    for (uint64 count : {uint64{1} << 32, uint64{1} << 58, uint64{1} << 59, uint64{1} << 63, ~uint64{}}) {
+        EXPECT_EQ(user.allocate_batch(count, 32), nullptr);
+        EXPECT_EQ(user.allocate_batch(count, 33, 4096), nullptr);
+        EXPECT_EQ(user.allocate_batch(32, count), nullptr);
+        EXPECT_EQ(user.allocate_batch(1, count), nullptr);
+        EXPECT_EQ(user.allocate_batch(count, count), nullptr);
+    }
+    expect_everything_returned(test, {user});
 }
 
 TEST(TlaViewOptions, DisabledHugeRca) {
@@ -583,6 +710,27 @@ TEST(TlaViewDeathTest, Diagnostics) {
             EXPECT_DEATH(who->deallocate(advance_ptr(ptr, 16), 16), "invalid free");
         }
         user.deallocate(ptr, size);
+    }
+}
+
+TEST(TlaViewDeathTest, DiagnosticsOfBatch) {
+    TestAllocator test{with_diagnostics(small_options())};
+    TlaUser user = test.user();
+    TlaUser other = test.user();
+    // from both kinds of arenas
+    for (uint64 count : {5, 100}) {
+        auto* batch = (char*)user.allocate_batch(count, 100, 256);
+        char* piece = batch + 2 * 256;
+        char* freed = batch + 3 * 256;
+        other.deallocate(freed, 100, 256);
+        for (TlaUser* who : {&user, &other}) {
+            EXPECT_DEATH(who->deallocate(freed, 100, 256), "double free");
+            EXPECT_DEATH(who->deallocate(piece, 99, 256), "size mismatch");
+            EXPECT_DEATH(who->deallocate(piece, 100 + 256, 256), "size mismatch");
+            EXPECT_DEATH(who->deallocate(batch, (count - 1) * 256 + 100, 256), "size mismatch");
+            EXPECT_DEATH(who->deallocate(piece + 32, 68, 32), "there is no allocation at this address");
+            EXPECT_DEATH(who->deallocate(piece + 128, 100, 32), "there is no allocation at this address");
+        }
     }
 }
 

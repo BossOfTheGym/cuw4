@@ -73,6 +73,16 @@ namespace cuw4 {
             return ptr;
         }
 
+        void* allocate_batch(
+            uint64 count, uint64 size, uint64 alignment = 16, ArenaCategory category = ArenaCategory::General
+        ) {
+            CUW4_CHECK(view.tla, "a thread without a tla cannot allocate");
+            TlaOperationScope scope{view.tla};
+            void* ptr = view.allocate_batch(category, count, size, alignment);
+            TlaRegistryView{view.allocator}.maintain(view.tla);
+            return ptr;
+        }
+
         void deallocate(void* ptr, uint64 size, uint64 alignment = 16) {
             TlaOperationScope scope{view.tla};
             view.deallocate(ptr, size, alignment);
