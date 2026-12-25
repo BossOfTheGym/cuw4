@@ -28,7 +28,7 @@ A layer may include only layers above it in this list.
 | core | `.../core` | chunk header, retire-reclaim, fast arena, arena shadow, rca, chunk shadow, slot pool, graveyard |
 | arena | `.../arena` | arena stores (list, step-split bins) and the arena allocator template |
 | alloc | `.../alloc` | options, stats, tla, allocator, glue views |
-| api | `cuw4.hpp`, `cuw4/src` | process state, thread guard, fork handlers, public C interface |
+| api | `.../cuw4.hpp`, `cuw4/src` | process state, thread guard, fork handlers, public C interface |
 
 Only the api layer has global state and `.cpp` files. Everything else is header-only and testable in isolation.
 
@@ -328,7 +328,8 @@ An empty tla is valid for the next owner of the slot, so everything is created o
 `Allocator` is at the beginning of the area: options, area range, layout, limits, two rcas, slot pool, graveyard, `prev_abandoned`.
 `AllocatorView::create(options, prev_abandoned)`, `destroy`. `create` validates the options. The layout of the area is computed in one
 place, `allocator_layout`: allocator, metadata, tla slots, shadows, regions of rca, regions of rca_huge.
-`rca(kind)`, `find_rca(ptr)`, `abandoned(ptr)`, `limits()`: cutoff, max alignment, max allocation size per category (0 if disabled).
+`rca(kind)`, `find_rca(ptr)`, `abandoned(ptr)`, `limits()`: cutoff, max alignment, max allocation size per category (0 if disabled),
+`allow(category, size, alignment)` tells if a request can be served at all.
 `AllocatorStats`: `RcaStats` of both rcas, chunks per category, cached chunks, tlas by state, abandoned frees. Everything about tlas is a
 sum over the slots, there are no shared counters for it: they would become wrong if a process is killed.
 
@@ -374,16 +375,34 @@ cuw4_handle cuw4_alloc_handle(uint64_t size, uint64_t alignment); // 16 bytes
 void cuw4_free_handle(cuw4_handle handle);
 
 uint64_t cuw4_min_alloc_size(), cuw4_max_alloc_size(), cuw4_min_alignment(), cuw4_max_alignment();
+uint64_t cuw4_max_alloc_size_huge();                      // limit of cuw4_alloc_huge, 0 if disabled
+uint64_t cuw4_huge_page_sizes(uint64_t* sizes_log2, uint64_t capacity); // returns the number of supported sizes
 void cuw4_thread_stats(cuw4_thread_stats_t*); void cuw4_allocator_stats(cuw4_allocator_stats_t*);
 void cuw4_reclaim(); void cuw4_cleanup();
 ```
 
-- Process state: allocator pointer, creation lock, pthread key. `this_tla` is `thread_local constinit` with the initial-exec tls model
-  (other models may call malloc for the tls block).
-- Thread guard is a pthread key destructor, not a C++ thread_local destructor: `__cxa_thread_atexit` calls calloc.
-- `pthread_atfork`: prepare takes the creation lock, parent and child release it. Child resets `this_tla` and the key.
-  private: the allocator becomes `prev_abandoned` of a new one, options are copied, the config is not read again.
+The header can be compiled as C. The shared library exports only these functions (`cuw4/exports.map`) and is never unloaded (`nodelete`).
+
+- `src/process.hpp`: allocator pointer, options, lock, pthread key. `thread_state` (tla) is `thread_local constinit` with the initial-exec tls
+  model (other models may call malloc for the tls block).
+- The allocator is created and the config is read by the first operation. Statistics, reclaim and cleanup create nothing.
+- Thread guard is a pthread key destructor, not a C++ thread_local destructor: `__cxa_thread_atexit` calls calloc. It retires the tla,
+  the thread may use it afterwards. The guard is optional: without it dead tlas are found by the inspection of slots.
+- `pthread_atfork`: prepare takes the lock, parent and child release it. The child resets `thread_state`. The key keeps the inherited
+  value, the destructor looks only at `thread_state`.
+  - private: the allocator becomes `prev_abandoned` of a new one, which is created by the first operation of the child. Options are
+    inherited, the config is not read again.
+  - shared: prepare creates the allocator if there is none, otherwise the parent and the child would get different heaps.
+- Handlers and the key are registered by a constructor of the library. So handlers of the program run outside of ours and can allocate,
+  and libc has room for them without malloc.
 - Every operation is wrapped in `TlaOperationScope` and ends with `TlaRegistryView::maintain`.
+- Allocation fails: if the request is allowed, every slot is inspected once by `cleanup` and the allocation is repeated.
+- Free without a tla: one attempt to get it, if it fails the thread frees without a tla until it allocates successfully.
+
+Malloc inside of glibc (2.44):
+- `pthread_setspecific` calls calloc for keys with index 32 and greater. If the library gets such a key there is no thread guard.
+- `pthread_atfork` calls malloc for handler 49 and later. It is called once, when the library is loaded. This is the only possible malloc.
+- `pthread_key_create`, `fork`, mutexes and `secure_getenv` do not call it.
 
 ## Facts checked on the target machine (Linux 7.3, glibc)
 
