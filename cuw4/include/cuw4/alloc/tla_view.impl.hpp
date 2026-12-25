@@ -25,9 +25,11 @@ namespace cuw4 {
     template<class Function>
     [[gnu::always_inline]] inline auto TlaMemoryView::with_arenas_(ArenaType type, Function&& function) {
         ArenaSet& set = tla->arenas[(uint32)type.category];
-        return type.kind == ArenaKind::Small
-            ? function(ArenaAllocatorView<ArenaListView>{{&set.small}})
-            : function(ArenaAllocatorView<StepSplitBinsView>{{&set.large}});
+        switch (type.kind) {
+            case ArenaKind::Small: return function(ArenaAllocatorView<ArenaListView>{{&set.small}});
+            case ArenaKind::Large: return function(ArenaAllocatorView<StepSplitBinsView>{{&set.large}});
+        }
+        CUW4_ABORT("invalid kind of an arena");
     }
 
     inline void* TlaMemoryView::allocate(ArenaCategory category, uint64 size, uint64 alignment) {
@@ -161,7 +163,7 @@ namespace cuw4 {
     }
 
     inline void TlaMemoryView::release_idle() {
-        for (uint32 raw_type = 0; raw_type < num_arena_categories * 2; raw_type++) {
+        for (uint32 raw_type = 0; raw_type < num_arena_categories * num_arena_kinds; raw_type++) {
             FastArena* idle = with_arenas_(ArenaType::from_raw(raw_type), [](auto arenas) { return arenas.take_idle(); });
             if (idle) {
                 release_arena_(idle);

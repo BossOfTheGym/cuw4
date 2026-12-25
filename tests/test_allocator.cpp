@@ -28,10 +28,15 @@ namespace {
 INSTANTIATE_TEST_SUITE_P(HeapSharing, AllocatorTest, testing::Values(HeapSharing::Private, HeapSharing::Shared));
 
 TEST(ArenaType, RawValues) {
-    for (uint32 raw = 0; raw < num_arena_categories * 2; raw++) {
-        EXPECT_EQ(ArenaType::from_raw(raw).raw(), raw);
+    uint32 raw = 0;
+    for (uint32 category = 0; category < num_arena_categories; category++) {
+        for (uint32 kind = 0; kind < num_arena_kinds; kind++, raw++) {
+            ArenaType type = ArenaType::from_raw(raw);
+            EXPECT_EQ(type.category, (ArenaCategory)category);
+            EXPECT_EQ(type.kind, (ArenaKind)kind);
+            EXPECT_EQ(type.raw(), raw);
+        }
     }
-    EXPECT_EQ((ArenaType{ArenaCategory::Huge, ArenaKind::Large}.raw()), 7u);
     EXPECT_EQ(rca_kind(ArenaCategory::Huge), RcaKind::Huge);
     EXPECT_EQ(rca_kind(ArenaCategory::LongTerm), RcaKind::Main);
 }

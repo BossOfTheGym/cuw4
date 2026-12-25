@@ -321,7 +321,7 @@ Rest: retire root (always has the retired flag set) + postponed list, arena allo
 An empty tla is valid for the next owner of the slot, so everything is created once per slot.
 
 - `alloc/arena_category.hpp`: `ArenaCategory { General, ShortTerm, LongTerm, Huge }`. Each has `ArenaList small` and `StepSplitBins large`.
-  `ArenaType {category, kind}`, raw value = category * 2 + kind. `RcaKind {Main, Huge}`: `Huge` takes chunks from the second rca, others
+  `ArenaType {category, kind}`, raw value = category * num_arena_kinds + kind. `RcaKind {Main, Huge}`: `Huge` takes chunks from the second rca, others
   from the first one.
 - `TlaState { Free, Alive, Dying, Dead, Cleaning, Corrupted }`. A zeroed slot is `Free`.
 - `TlaOperationScope {tla}`: raises `busy`, resets it and calls `tsan_release(lock)` at the end. Not nested, nullptr is allowed.

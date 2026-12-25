@@ -30,6 +30,9 @@ namespace {
 
         static constexpr uint64 max_arena_size = 1 << 21;
         static constexpr uint64 max_size = 1 << 14;
+        // Whether arenas that are not the current one are found when the current one cannot serve a request. The contract does not
+        // require it, but this is what most stores are for.
+        static constexpr bool finds_listed = true;
 
         static View create(Store* store) {
             return View::create(Memory::from(store));
@@ -62,6 +65,7 @@ namespace {
 
         static constexpr uint64 max_arena_size = 1 << 21; // arenas may be smaller than the maximum of the store
         static constexpr uint64 max_size = 1 << 20;
+        static constexpr bool finds_listed = true;
 
         static View create(Store* store) {
             return View::create(Memory::from(store), {max_arena_size_log2});
@@ -345,7 +349,9 @@ TYPED_TEST(ArenaAllocatorTest, RandomOperations) {
     // the test has reached all interesting paths
     EXPECT_GT(num_new, 20u);
     EXPECT_GT(num_returned, 100u);
-    EXPECT_GT(num_acquired, 20u);
+    if (T::finds_listed) {
+        EXPECT_GT(num_acquired, 20u);
+    }
 }
 
 TYPED_TEST(ArenaAllocatorDeathTest, ArenaIsTooSmall) {

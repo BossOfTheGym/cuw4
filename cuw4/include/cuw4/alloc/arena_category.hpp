@@ -22,19 +22,21 @@ namespace cuw4 {
     // which arena allocator of the category
     enum class ArenaKind : uint32 { Small, Large };
 
+    inline constexpr uint32 num_arena_kinds = 2;
+
     // Type of an arena stored in its header, tells which arena allocator the arena belongs to.
     struct ArenaType {
         static constexpr ArenaType from_raw(uint32 raw) {
-            return {(ArenaCategory)(raw / 2), (ArenaKind)(raw % 2)};
+            return {(ArenaCategory)(raw / num_arena_kinds), (ArenaKind)(raw % num_arena_kinds)};
         }
 
         constexpr uint32 raw() const {
-            return (uint32)category * 2 + (uint32)kind;
+            return (uint32)category * num_arena_kinds + (uint32)kind;
         }
 
         ArenaCategory category{};
         ArenaKind kind{};
     };
 
-    static_assert(num_arena_categories * 2 <= ChunkHeader::num_types);
+    static_assert(num_arena_categories * num_arena_kinds <= ChunkHeader::num_types);
 }

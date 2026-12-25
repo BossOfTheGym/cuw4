@@ -139,6 +139,7 @@ header there and describe the store next to `ListTraits`:
 
         static constexpr uint64 max_arena_size = 1 << 21;
         static constexpr uint64 max_size = 1 << 14;
+        static constexpr bool finds_listed = true;
 
         static View create(Store* store) {
             return View::create(Memory::from(store));
@@ -172,8 +173,8 @@ cmake --build build --target test_arena_allocator
 build/tests/test_arena_allocator
 ```
 
-The random test requires that a store reuses arenas that are not the current one. A store that never does it is valid,
-but does not pass this check.
+`finds_listed` tells that the store reuses arenas that are not the current one, the random test checks it. A store that
+never does it is valid too, set the constant to `false` then.
 
 At this point the store can be used in any allocator built from the core. The next steps add it to the allocator of
 cuw4. All files are in [cuw4/include/cuw4/alloc](../cuw4/include/cuw4/alloc).
@@ -181,29 +182,13 @@ cuw4. All files are in [cuw4/include/cuw4/alloc](../cuw4/include/cuw4/alloc).
 ## 3. Add a kind of arenas
 
 The header of a chunk stores a type, which tells what arena allocator the arena belongs to. The type is a pair: category
-and kind. In `arena_category.hpp` add a kind and replace the number of kinds, which is written there as `2`:
+and kind. In `arena_category.hpp` add a kind and increment the number of kinds:
 
 ```cpp
     // which arena allocator of the category
     enum class ArenaKind : uint32 { Small, Large, Tiny };
 
     inline constexpr uint32 num_arena_kinds = 3;
-
-    // Type of an arena stored in its header, tells which arena allocator the arena belongs to.
-    struct ArenaType {
-        static constexpr ArenaType from_raw(uint32 raw) {
-            return {(ArenaCategory)(raw / num_arena_kinds), (ArenaKind)(raw % num_arena_kinds)};
-        }
-
-        constexpr uint32 raw() const {
-            return (uint32)category * num_arena_kinds + (uint32)kind;
-        }
-
-        ArenaCategory category{};
-        ArenaKind kind{};
-    };
-
-    static_assert(num_arena_categories * num_arena_kinds <= ChunkHeader::num_types);
 ```
 
 ## 4. Put the store into the tla
@@ -231,18 +216,12 @@ created even if it looks like it has nothing to initialize:
 
 ## 5. Use it
 
-Three places in `tla_view.impl.hpp`.
+Two places in `tla_view.impl.hpp`.
 
-`with_arenas_` finds the arena allocator by the type. Allocation, free and reclaim go through it:
+`with_arenas_` finds the arena allocator by the type. Allocation, free and reclaim go through it. Add a case:
 
 ```cpp
-        ArenaSet& set = tla->arenas[(uint32)type.category];
-        switch (type.kind) {
-            case ArenaKind::Small: return function(ArenaAllocatorView<ArenaListView>{{&set.small}});
-            case ArenaKind::Large: return function(ArenaAllocatorView<StepSplitBinsView>{{&set.large}});
             case ArenaKind::Tiny: return function(ArenaAllocatorView<FirstFitArenasView>{{&set.tiny}});
-        }
-        CUW4_ABORT("invalid type of an arena");
 ```
 
 `allocate` selects the kind for a request:
@@ -254,23 +233,12 @@ Three places in `tla_view.impl.hpp`.
         ArenaType type{category, tiny ? ArenaKind::Tiny : small ? ArenaKind::Small : ArenaKind::Large};
 ```
 
-`release_idle` goes through all types. **The compiler does not notice if this one is forgotten**, the last chunk of the
-new allocator would never be released:
-
-```cpp
-        for (uint32 raw_type = 0; raw_type < num_arena_categories * num_arena_kinds; raw_type++) {
-```
-
 Nothing else changes: free, retire, reclaim, death of threads and fork work with any arena.
 
 ## 6. Test the allocator
 
-Run all tests. Two of them fail because they check what was changed on purpose:
-
-- `ArenaType.RawValues` in `tests/test_allocator.cpp`: replace `2` by `num_arena_kinds`, and the expected value by that
-  of the last type, `ArenaKind::Tiny` and `11u`.
-- `TlaView.Stats` in `tests/test_tla_view.cpp`: allocations of 100 bytes and of 1 byte do not share a chunk anymore, so
-  2 chunks are expected instead of 1.
+Run all tests. `TlaView.Stats` in `tests/test_tla_view.cpp` fails because it checks what was changed on purpose:
+allocations of 100 bytes and of 1 byte do not share a chunk anymore, so 2 chunks are expected instead of 1.
 
 Add a check of the selection to `TlaView.CutoffSelectsArenas`:
 
