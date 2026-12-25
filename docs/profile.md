@@ -1,0 +1,210 @@
+# Profile
+
+Where the time of the [benchmarks](benchmarks.md) goes, measured with `perf` on 2026-12-26, before the pools of
+`plan/DESIGN_POOLS.md`. In short:
+
+- **Small and moderate objects that die in random order are limited by the memory of the machine, not by the allocator.**
+  Confirmed. The code of cuw4 takes 6 - 10 ns per object with any number of threads, the rest is the program waiting for lines
+  that have left the L3 cache.
+- **`small-exchange` and `small-fan-out` are limited by something else**: threads compete for the retire word in the handle of a
+  chunk.
+- Pools up to 4 KiB should solve the first problem for `small-random` and `tiny-random`, but not for `moderate-random`: 80 % of
+  its bytes are in bigger objects.
+
+## Environment
+
+- Ryzen 9 5900X: 12 cores, 2 x 32 MiB of L3, cores 0 - 5 and 6 - 11. Linux 7.3.4, `perf` 7.3.4, governor and huge pages as in
+  `benchmarks.md`
+- cuw4 `f2916b6`, `-O3 -DNDEBUG -g`, `CUW4_ENABLE_CHECKS=OFF`, default config, glibc 2.44, tcmalloc from gperftools 2.19.3
+- a desktop with a browser open, load average 1.9 before the first measurement, later it was mostly the benchmark itself (3 -
+  13)
+- threads are pinned, thread `i` to core `i`: 4 threads share one L3. Medians of 3 - 5 runs, only the measured phase
+
+"Lines from memory" are fills of L1 from memory plus prefetches of L2 from memory, 64 bytes each. Lines written back are not
+counted: the counters of the memory controller need a kernel module that is not loaded. In these scenarios almost every line is
+written, so the bus carries about twice as much.
+
+## What the machine can do
+
+A loop that writes one byte per cacheline of its own 64 MiB, the same way the benchmark does:
+
+| threads | GB/s, all threads | ns per line for a thread |
+| ---: | ---: | ---: |
+| 1 | 21 | 3.0 |
+| 4 | 18 | 14.4 |
+| 12 | 17 | 45.4 |
+
+Only reading gives 36 GB/s with 12 threads, writing past the caches 36. **One thread is enough to use the whole bandwidth for
+writing.** If the buffers fit into L3 a thread writes 100 GB/s and more.
+
+## Limited by the memory
+
+| scenario | threads | allocator | ns | lines from memory per object | GB/s | lines x 45.4 ns |
+| :--- | ---: | :--- | ---: | ---: | ---: | ---: |
+| small-random | 1 | cuw4 | 23.6 | 0.74 | 2.0 | |
+| | 4 | cuw4 | 67 | 5.6 | 21 | |
+| | 12 | cuw4 | 205 | 4.6 | 17 | 211 |
+| | 12 | glibc | 25 | 0.12 | 3.6 | |
+| tiny-random | 12 | cuw4 | 38 | 0.98 | 20 | 45 |
+| moderate-random | 1 | cuw4 | 70 | 0.27 | 0.3 | |
+| | 4 | cuw4 | 994 | 70 | 18 | |
+| | 12 | cuw4 | 3372 | 73 | 18 | 3320 |
+| | 12 | glibc | 171 | 0.5 | 2.3 | |
+| medium-random-written | 1 | cuw4 | 4813 | 1056 | 14 | |
+| | 1 | glibc | 1628 | 73 | 2.9 | |
+| | 12 | cuw4 | 65000 | 1362 | 15 | 61800 |
+| | 12 | glibc | 53500 | 1151 | 17 | 52300 |
+| small-lifetimes | 12 | cuw4 | 201 | 5.6 | 22 | |
+| | 12 | cuw4+cat | 41 | 1.2 | 23 | |
+| | 12 | glibc | 18 | 0.17 | 7.3 | |
+| mixed-random | 12 | cuw4 | 417 | 11 | 20 | |
+| small-align-any | 12 | cuw4 | 273 | 11 | 30 | |
+
+Measured:
+
+- cuw4 with 12 threads moves as much as the plain loop can. The time follows from the number of lines alone (last column).
+- glibc stays in L3 in `small-random`, `tiny-random` and `moderate-random`.
+- A thread walks over 32 MiB in `small-random` and 26 MiB in `moderate-random` (addresses sampled for one second), the live
+  objects take 2.5 MiB. The estimate before the measurement was 23 MB. A lower bound with 12 threads is 25 MiB per thread.
+- It is the capacity of L3 that matters. Two threads on one L3 against two threads on different ones: `small-random` 37 and 24.5
+  ns, `moderate-random` 223 and 74. Four threads on one L3 against 2 + 2: 68 and 53, 1074 and 209.
+- `small-lifo` and `small-pair` with 12 threads take 18.4 and 19.5 ns, with one 17.0 and 18.0: the code itself scales.
+
+Who the time belongs to, % of cycles. "Program" is the benchmark, it reads and writes the objects:
+
+| scenario | threads | cuw4 | program | kernel |
+| :--- | ---: | ---: | ---: | ---: |
+| small-lifo | 1 | 56 | 44 | 0 |
+| small-random | 1 / 4 / 12 | 24 / 13 / 4 | 74 / 82 / 95 | 2 / 4 / 0 |
+| tiny-random | 12 | 19 | 79 | 1 |
+| moderate-random | 1 / 12 | 11 / 2 | 88 / 93 | 1 / 5 |
+| medium-random-written | 1 | 0 | 95 | 5 |
+| mixed-random | 1 / 12 | 33 / 29 | 65 / 69 | 2 / 2 |
+| small-align-any | 1 / 12 | 12 / 9 | 86 / 91 | 2 / 0 |
+| small-exchange | 4 / 12 | **65 / 61** | 35 / 36 | 0 / 2 |
+| small-pipe | 4 / 12 | 31 / 31 | 69 / 67 | 0 / 1 |
+| small-fan-out | 4 / 12 | **77 / 83** | 22 / 13 | 1 / 1 |
+| large-random | 1 / 12 | 0 / 0 | 28 / 55 | **72 / 44** |
+| thread-churn | 1 / 4 / 12 | 10 / 10 / 10 | 15 / 17 / 15 | **72 / 68 / 69** |
+
+In `small-random` with 12 threads 65 % of all samples are at one place of the program: it has just read the first word of the
+object it is going to free. The read belongs to the program, but the line is not in the cache because of where the allocator
+puts objects.
+
+## Problems
+
+1. **Memory is reused too late**, all the scenarios of the first table. 75 - 95 % of the time with many threads.
+2. **The retire word**, scenarios where other threads free.
+   - `small-fan-out`: 75 % of cycles with 12 threads and 63 % with 4 are spent on one cacheline, the shared one of the handle:
+     the compare-and-swap of the retire word and the read of the owner next to it. 96 % of the latency of sampled loads is on
+     the lines of 4 handles.
+   - `small-exchange`: 50 % of cycles with 12 threads, 42 % with 4. Only 7 GB/s come from memory, so this is **not** the
+     bandwidth.
+   - `small-pipe`: 13 %, there is only one thread that frees.
+   - It is a loop with compare-and-swap, so under contention an attempt may fail and be repeated.
+3. **The kernel clears pages**: 64 % of `large-random` with one thread, 14 % of `thread-churn`. In the former the chunks do not
+   fit into the 64 MiB cache of the thread, in the latter a new thread has none. The rest of the kernel in `thread-churn` is
+   mostly the creation of threads, all allocators pay for it.
+4. **Length of the code**: 264 instructions per object in `small-random`, glibc has 152, tcmalloc 141, the loop of the benchmark
+   is included and the same for all. There is no single hot spot. This is why tcmalloc is faster in one thread, where the memory
+   is not the limit.
+5. Not explained: in `mixed-random` cuw4 takes 35 ns with one thread and 120 with 12, more than the code needs. The store queue
+   is full for 30 - 40 % of cycles, so probably stores of the allocator wait for the ones of the program. Not proven.
+
+## Why results differ between runs
+
+`moderate-random` is at the edge of L3: 26 MiB of 32. Anything else that uses the same L3 pushes it over. A program that writes
+to 24 MiB in a loop on another core:
+
+| ns | alone | on the same L3 | on the other L3 |
+| :--- | ---: | ---: | ---: |
+| moderate-random, 1 thread | 75 | **434** | 76 |
+| moderate-random, 2 threads | 371 | 841 | 361 |
+| moderate-random, 4 threads | 1118 | 1591 | 1106 |
+| small-random, 1 thread | 24 | 38 | 25 |
+| tiny-random, 2 threads | 17.4 | 21.2 | 16.9 |
+| glibc in the same scenarios | | at most 8 % slower | |
+
+Even without it two threads gave 212 - 406 ns in different runs. In 15 short runs on an idle machine: `moderate-random` 70 - 97
+ns with one thread, 989 - 1147 with 4, `tiny-random` 15.4 - 17.0 and 18.4 - 21.9. A difference of 2 times in `tiny-random` was
+not reproduced, the same reason is likely but not proven. For final numbers: nothing else on the machine, and the list of cpus
+in the description, because 4 threads on one L3 and on two are different experiments.
+
+## Minimum size of 32 bytes
+
+`ca9c858` against `f2916b6`, 6 alternating runs, median ns:
+
+| | small-pair | small-lifo | small-random | tiny-random |
+| :--- | ---: | ---: | ---: | ---: |
+| 1 thread | 17.7 / 18.0 | 17.2 / 17.0 | 27.3 / 25.6 | 16.2 / 16.1 |
+| 12 threads | 19.6 / 19.5 | 18.7 / 18.4 | 206 / 216 | **32.1 / 39.1** |
+
+The code is not slower. `tiny-random` with 12 threads is 22 % slower, `small-random` 5 %: objects take more space, 0.99 lines
+from memory instead of 0.81 per object of `tiny-random` at the same 20 - 21 GB/s.
+
+## What pools will solve
+
+These are conclusions, nothing of it is measured.
+
+- `small-random`, `tiny-random`, `small-lifetimes` without categories: yes. About 3 MiB per thread are in use, 6 threads fit
+  into one L3. The number to look at is lines from memory per object, it should drop from 4.6 to the level of glibc, 0.1.
+- `small-align-any`: yes for the traffic. But an object of 16 bytes aligned to 4 KiB takes a chunk of 4 KiB.
+- `moderate-random`: **no** with `max_size_log2 = 12`. Objects above 4 KiB have 80 % of the bytes and stay on arenas. Try 14.
+- `mixed-random`, `medium-random-written`: no, about 90 % of the touched pages of the former are in objects above 4 KiB, the
+  latter has only such.
+- `small-fan-out`: partly. Neighbouring objects of different sizes go to different segments, so there are about 10 words instead
+  of one. With one size only nothing changes.
+- **Direct retire keeps one word per chunk of the rca, the same as now**, and pushing to a list needs a compare-and-swap. Expect
+  it to lose in `small-fan-out`.
+- `small-exchange`: hardly. The word was last written by another thread in most cases, however many words there are.
+- `large-random`, `thread-churn`, one thread against tcmalloc: no.
+
+## Ideas for the rest
+
+The first three were tried, the numbers are ns before and after. The changes of the code are not in the repository and passed no
+tests, only the benchmarks.
+
+- **`fetch_add` instead of the loop in `retire_data`.** An amount is never zero, so a word that is not zero can mean "retired"
+  and no flag is needed. `small-fan-out` 106 -> 56 with 4 threads, 388 -> 199 with 12, `small-pipe` with 12 37 -> 20,
+  `small-exchange` with 12 224 -> 206 (one round of two, the other one was disturbed). No difference in one thread. Good for
+  arenas only, a list of chunks cannot do this.
+- **Smaller chunks**, `min_chunk_size_log2 = 18`, `max_chunk_size_log2 = 25`: `moderate-random` 1097 -> 311 with 4 threads, 3757
+  -> 707 with 12, `small-pipe` 35 -> 21 with 12, `small-exchange` 225 -> 184. A thread walks over 15 MiB instead of 26. No gain
+  in `small-random` with many threads, `mixed-random` and `medium-random-written`. The price is 10 - 13 % with one thread, there
+  are more misses of the tlb. Memory was not measured. With chunks of 16 KiB `small-fan-out` takes 136 instead of 383: more
+  words, less competition.
+- **A bigger cache of chunks**, `cache_size_log2 = 28`: `large-random` 34 -> 7.6 us with one thread, 211 -> 47 with 12, as good
+  as `retain`. It does nothing for `thread-churn`, `retain` does: 410 -> 123 with 12. A small common stock of committed chunks
+  for new threads might be enough.
+- A prefetch for writing before the owner is read gave nothing.
+
+## How to repeat
+
+Build with `-DCUW4_BUILD_BENCHMARKS=ON -DCUW4_ENABLE_CHECKS=OFF -DCMAKE_CXX_FLAGS=-g`. The benchmark runs as the user and only
+`perf` as root. The warm-up takes a half of the given time and does the same work, so it is enough to skip it.
+
+```bash
+bench() { # allocator library scenario threads
+    systemd-run --user --scope -q -p MemoryMax=9G -p MemorySwapMax=0 -p OOMPolicy=continue \
+        build/benchmarks/bench_speed "$@" 4000 0,1,2,3,4,5,6,7,8,9,10,11 &
+    sleep 3.5
+}
+counters() { sudo perf stat -p "$(pgrep -n bench_speed)" -e "$1" -- sleep 1; wait; }
+record() { sudo perf record -p "$(pgrep -n bench_speed)" -o build/perf.data "${@:2}" -e "$1" -- sleep 1; wait; sudo chown "$USER" build/perf.data; }
+
+bench cuw4 build/cuw4/libcuw4.so small-random 12
+counters ls_any_fills_from_sys.mem_io_local,l2_pf_miss_l2_l3,cycles:u,cycles:k
+```
+
+- Value per object = counter / (10^9 x threads / ns), where ns is the result of the benchmark. Halve the number of threads for
+  `small-pipe`. It does not work for `small-fan-out`.
+- Not more than 5 hardware events at once. Others: `ls_any_fills_from_sys.{lcl_l2,int_cache,ext_cache_local}`, `l1_dtlb_misses`,
+  `l2_dtlb_misses`, `instructions:u`, `page-faults`, `de_dis_dispatch_token_stalls1.store_queue_rsrc_stall`.
+- `thread-churn`: `-a -C 0-11` instead of `-p`.
+- Shares, they differ by a few % between runs: `record cycles -F 3000`, then `perf report -i build/perf.data --sort dso` or
+  `--sort srcline`. The kernel has names only with `sudo perf report -f`.
+- Competition for lines: `perf c2c` reports no HITM on this cpu. Instead `record ibs_op// -d -W -F 9000` and `perf script -i
+  build/perf.data -F tid,addr,weight,ip,srcline`, grouped by `addr / 64`. Lines used by several threads with a great sum of
+  `weight` are the ones.
+- Another allocator: `glibc -`, `tcmalloc /usr/lib/libtcmalloc_minimal.so.4`, `cuw4-categories build/cuw4/libcuw4.so`. Another
+  config: `CUW4_CONFIG=<file>`.
