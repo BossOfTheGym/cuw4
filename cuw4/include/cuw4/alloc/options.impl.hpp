@@ -38,8 +38,7 @@ namespace cuw4 {
         visit("rca_huge", "splits_log2", options.rca_huge.config.splits_log2);
         visit("rca_huge", "retain", options.rca_huge.config.retain);
 
-        visit("diagnostics", "arena_shadow", options.diagnostics.arena_shadow);
-        visit("diagnostics", "shadow_alloc_size_log2", options.diagnostics.shadow_alloc_size_log2);
+        visit("diagnostics", "alloc_shadow", options.diagnostics.alloc_shadow);
         visit("diagnostics", "chunk_shadow", options.diagnostics.chunk_shadow);
     }
 
@@ -121,14 +120,6 @@ namespace cuw4 {
         return nullptr;
     }
 
-    constexpr const char* diagnostics_error_(const RcaDiagnostics& diagnostics) {
-        // at least one record per chunk, records of smaller allocations make no sense
-        if (diagnostics.shadow_alloc_size_log2 < 5 || diagnostics.shadow_alloc_size_log2 > conf_min_chunk_size_log2) {
-            return "shadow_alloc_size_log2 is not in [5, " CUW4_TEXT(CUW4_MIN_CHUNK_SIZE_LOG2) "]";
-        }
-        return nullptr;
-    }
-
     // the least size in the limits above
     static_assert(conf_min_alloc_size == 1 << 5 && conf_min_alignment == 1 << 5);
 
@@ -136,7 +127,6 @@ namespace cuw4 {
     static_assert(!reclaim_options_error_(ReclaimOptions{}), "invalid build-time defaults of [reclaim], CUW4_RECLAIM_*");
     static_assert(!rca_options_error_(AllocatorOptions{}.rca), "invalid build-time defaults of [rca], CUW4_RCA_*");
     static_assert(!rca_options_error_(HugeRcaOptions{}.config), "invalid build-time defaults of [rca_huge], CUW4_RCA_HUGE_*");
-    static_assert(!diagnostics_error_(AllocatorOptions{}.diagnostics), "invalid build-time defaults of [diagnostics], CUW4_DIAGNOSTICS_*");
     // The defaults of [allocator] must fit any valid rca.
     static_assert(
         !common_options_error_(CommonOptions{}, conf_min_chunk_size_log2),
@@ -156,11 +146,10 @@ namespace cuw4 {
 
     inline void validate_options(AllocatorOptions& options) {
         const AllocatorOptions defaults;
-        auto& [allocator, reclaim, rca, rca_huge, diagnostics] = options;
+        auto& [allocator, reclaim, rca, rca_huge, diagnostics] = options; // [diagnostics] has only switches
         validate_section_("reclaim", reclaim_options_error_(reclaim), reclaim, defaults.reclaim);
         validate_section_("rca", rca_options_error_(rca), rca, defaults.rca);
         validate_section_("rca_huge", rca_options_error_(rca_huge.config), rca_huge, defaults.rca_huge);
-        validate_section_("diagnostics", diagnostics_error_(diagnostics), diagnostics, defaults.diagnostics);
 
         // goes last because it depends on the final chunk sizes
         uint64 min_chunk_size_log2 = rca.min_chunk_size_log2;

@@ -15,8 +15,7 @@ namespace cuw4 {
     };
 
     struct RcaDiagnostics {
-        bool arena_shadow{};
-        uint64 shadow_alloc_size_log2{}; // assumed size of an allocation, defines the number of records
+        bool alloc_shadow{};
         bool chunk_shadow{};
     };
 

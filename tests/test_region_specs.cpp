@@ -11,6 +11,7 @@ using namespace cuw4;
 
 namespace {
     constexpr RcaDiagnostics no_diagnostics{};
+    constexpr RcaDiagnostics with_shadow{.alloc_shadow = true};
 
     RcaConfig make_config(uint64 region, uint64 min_chunk, uint64 max_chunk, uint64 splits) {
         return {
@@ -20,10 +21,6 @@ namespace {
             .splits_log2 = splits,
             .page_size_log2 = 12,
         };
-    }
-
-    RcaDiagnostics make_diagnostics(uint64 alloc_size_log2) {
-        return {.arena_shadow = true, .shadow_alloc_size_log2 = alloc_size_log2};
     }
 
     const std::vector<RcaConfig> small_configs{
@@ -40,12 +37,7 @@ TEST(RegionSpecs, InvalidConfig) {
     EXPECT_FALSE(RegionSpecs::create({}, no_diagnostics));
     EXPECT_FALSE(RegionSpecs::create(make_config(20, 12, 20, 0), no_diagnostics));
     EXPECT_FALSE(RegionSpecs::create(make_config(19, 12, 16, 4), no_diagnostics));
-    EXPECT_FALSE(RegionSpecs::create(make_config(20, 12, 16, 4), make_diagnostics(4)));
-    EXPECT_FALSE(RegionSpecs::create(make_config(20, 12, 16, 4), make_diagnostics(31)));
-    EXPECT_FALSE(RegionSpecs::create(make_config(20, 12, 16, 4), make_diagnostics(~uint64{0})));
     testing::internal::GetCapturedStderr();
-    // the value is not used if the shadow is off
-    EXPECT_TRUE(RegionSpecs::create(make_config(20, 12, 16, 4), {.arena_shadow = false, .shadow_alloc_size_log2 = 100}));
 }
 
 TEST(RegionSpecs, ChunksTileRegions) {
@@ -99,22 +91,19 @@ TEST(RegionSpecs, SplitsTileRegions) {
 
 TEST(RegionSpecs, ShadowsTileMemory) {
     for (const RcaConfig& config : small_configs) {
-        for (uint64 alloc_size_log2 : {5, 6, 14}) {
-            RegionSpecs specs = RegionSpecs::create(config, make_diagnostics(alloc_size_log2));
-            ASSERT_TRUE(specs);
-            uint64 offset = 0;
-            for (uint32 region = 0; region < specs.num_regions; region++) {
-                // 8 bytes per assumed allocation
-                uint64 records_size = divpow2(intpow2(specs.chunk_size_log2(region)), alloc_size_log2) * 8;
-                uint64 shadow_size = std::max(records_size, vmem_page_size());
-                ASSERT_EQ(intpow2((uint64)specs.regions[region].shadow_size_log2), shadow_size);
-                for (uint32 chunk = 0; chunk < intpow2(specs.num_chunks_log2(region)); chunk++) {
-                    ASSERT_EQ(specs.shadow_offset({region, chunk, 0}), offset);
-                    offset += shadow_size;
-                }
+        RegionSpecs specs = RegionSpecs::create(config, with_shadow);
+        ASSERT_TRUE(specs);
+        uint64 offset = 0;
+        for (uint32 region = 0; region < specs.num_regions; region++) {
+            // 8 bytes per 32
+            uint64 shadow_size = std::max(intpow2(specs.chunk_size_log2(region)) / 4, vmem_page_size());
+            ASSERT_EQ(intpow2((uint64)specs.regions[region].shadow_size_log2), shadow_size);
+            for (uint32 chunk = 0; chunk < intpow2(specs.num_chunks_log2(region)); chunk++) {
+                ASSERT_EQ(specs.shadow_offset({region, chunk, 0}), offset);
+                offset += shadow_size;
             }
-            EXPECT_EQ(specs.shadows_size, offset);
         }
+        EXPECT_EQ(specs.shadows_size, offset);
     }
 }
 
@@ -138,7 +127,7 @@ TEST(RegionSpecs, FindRegion) {
 // the greatest config that is allowed: nothing overflows
 TEST(RegionSpecs, GreatestConfig) {
     constexpr uint64 region_size = uint64{1} << conf_max_region_size_log2;
-    RegionSpecs specs = RegionSpecs::create(make_config(conf_max_region_size_log2, 12, 19, 4), make_diagnostics(5));
+    RegionSpecs specs = RegionSpecs::create(make_config(conf_max_region_size_log2, 12, 19, 4), with_shadow);
     ASSERT_TRUE(specs);
     EXPECT_EQ(specs.regions_size(), 8 * region_size);
     // region_size / 2^12 + region_size / 2^13 + ... + region_size / 2^19

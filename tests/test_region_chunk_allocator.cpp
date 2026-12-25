@@ -19,6 +19,7 @@
 #include "common/processes.hpp"
 #include "common/threads.hpp"
 #include "cuw4/base/sanitizers.hpp"
+#include "cuw4/core/fast_arena.hpp"
 #include "cuw4/sys/huge_pages.hpp"
 
 using namespace cuw4;
@@ -27,7 +28,7 @@ namespace {
     using enum HeapSharing;
 
     constexpr RcaDiagnostics no_diagnostics{};
-    constexpr RcaDiagnostics all_diagnostics{.arena_shadow = true, .shadow_alloc_size_log2 = 6, .chunk_shadow = true};
+    constexpr RcaDiagnostics all_diagnostics{.alloc_shadow = true, .chunk_shadow = true};
 
     // regions of 32, 16 and 8 chunks, 4 splits
     RcaConfig small_config(bool retain = false) {
@@ -210,7 +211,6 @@ TEST(Rca, InvalidConfig) {
     EXPECT_FALSE(RegionChunkAllocatorView::create({}, rca.config));
     EXPECT_FALSE(RegionChunkAllocatorView::create({memory, sizeof(memory) - 1}, rca.config));
     EXPECT_FALSE(create([](auto& config) { config.rca.splits_log2 = 5; }));
-    EXPECT_FALSE(create([](auto& config) { config.diagnostics.shadow_alloc_size_log2 = 0; }));
     for (Memory RegionChunkAllocatorConfig::* field : {
              &RegionChunkAllocatorConfig::regions,
              &RegionChunkAllocatorConfig::handles,
@@ -272,13 +272,43 @@ TEST_P(RcaTest, BigRegions) {
             Chunk chunk = rca->allocate(region, hint);
             ASSERT_TRUE(chunk);
             EXPECT_EQ((uint64)((char*)chunk.memory - (char*)rca.config.regions.ptr), (region * 16 + hint) * (uint64{1} << 32));
-            EXPECT_EQ(chunk.shadow.size, chunk.size / 8);
+            EXPECT_EQ(chunk.shadow.size, chunk.size / 4);
             *((char*)chunk.memory + chunk.size - 1) = 1;
             *((char*)chunk.shadow.ptr + chunk.shadow.size - 1) = 1;
             rca->deallocate(chunk);
         }
         expect_region_stats(rca, region, uint64{1} << (15 - region), 0, 0);
     }
+}
+
+// The allocation shadow of a chunk of 1 GiB has 256 MiB, but only pages with records that are used take memory.
+TEST_P(RcaTest, ShadowIsLazy) {
+    TestRca rca{huge_config(12), all_diagnostics, GetParam()};
+    Chunk chunk = rca->allocate(0, 0);
+    ASSERT_TRUE(chunk);
+    ASSERT_EQ(chunk.shadow.size, uint64{1} << 28);
+    alignas(conf_owner_alignment) char owner[1];
+    FastArenaView arena = FastArenaView::create(chunk.handle, {
+        .owner = owner,
+        .type = 0,
+        .memory = chunk.memory,
+        .memory_size = chunk.size,
+        .shadow = chunk.shadow,
+    });
+    ASSERT_TRUE(arena);
+    EXPECT_EQ(num_resident_pages(chunk.shadow), 0u);
+
+    void* ptr = arena.allocate(chunk.size, 32);
+    ASSERT_EQ(ptr, chunk.memory);
+    arena.deallocate(ptr, chunk.size);
+    arena.reset();
+    uint64 num_resident = num_resident_pages(chunk.shadow);
+    EXPECT_GE(num_resident, 1u);
+    EXPECT_LE(num_resident, (1 << 21) / vmem_page_size()); // the system may use a huge page
+
+    unpoison_memory(chunk.memory, chunk.size);
+    rca->deallocate(chunk);
+    EXPECT_EQ(num_resident_pages(chunk.shadow), 0u);
 }
 
 TEST_P(RcaTest, ShadowIsEmptyIfDisabled) {

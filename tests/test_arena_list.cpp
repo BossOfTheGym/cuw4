@@ -10,8 +10,8 @@ using namespace cuw4;
 namespace {
     struct ArenaListTest : testing::Test {
         // new arena with something in use and the given remaining size
-        FastArena* arena(uint64 remaining, uint64 num_records = 0) {
-            ArenaChunk& chunk = chunks.emplace_back(&root, remaining + 32, num_records);
+        FastArena* arena(uint64 remaining) {
+            ArenaChunk& chunk = chunks.emplace_back(&root, remaining + 32);
             EXPECT_TRUE(chunk.view().allocate(32, 32));
             return &chunk.arena;
         }
@@ -151,14 +151,13 @@ TEST_F(ArenaListTest, ExtractFromAnyPlace) {
     EXPECT_EQ(view.acquire(32, 32), nullptr);
 }
 
-TEST_F(ArenaListTest, SealedArenaIsExhausted) {
-    FastArena* sealed = arena(1024, 1);
-    ASSERT_EQ(FastArenaView{sealed}.remaining(), 0u);
-    view.release(sealed);
+TEST_F(ArenaListTest, FullArenaIsExhausted) {
+    FastArena* full = arena(0);
+    view.release(full);
     EXPECT_EQ(view.acquire(32, 32), nullptr);
     EXPECT_EQ(view.current(), nullptr);
     EXPECT_EQ(length(&list.exhausted), 1u);
-    view.extract(sealed);
+    view.extract(full);
     EXPECT_EQ(view.num_arenas(), 0u);
 }
 

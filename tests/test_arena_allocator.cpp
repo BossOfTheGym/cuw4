@@ -115,8 +115,8 @@ namespace {
 
     template<class T>
     struct ArenaAllocatorTest : testing::Test {
-        FastArena* new_arena(uint64 size, uint64 num_records = 0) {
-            return &chunks.emplace_back(std::make_unique<ArenaChunk>(&root, size, num_records))->arena;
+        FastArena* new_arena(uint64 size, bool with_shadow = false) {
+            return &chunks.emplace_back(std::make_unique<ArenaChunk>(&root, size, with_shadow))->arena;
         }
 
         ArenaRoot root;
@@ -184,30 +184,30 @@ TYPED_TEST(ArenaAllocatorTest, OtherArenaIsReturned) {
     EXPECT_EQ(allocator.take_idle(), a);
 }
 
-// The allocation that seals the arena succeeds, the arena is replaced afterwards.
-TYPED_TEST(ArenaAllocatorTest, SealedArena) {
+// The allocation that fills the arena up succeeds, the arena is replaced afterwards.
+TYPED_TEST(ArenaAllocatorTest, FullArena) {
     auto& allocator = this->allocator;
-    FastArena* arena = this->new_arena(4096, 2);
-    void* ptrs[] = {allocator.allocate_from(arena, 16, 16), allocator.allocate(16, 16)};
+    FastArena* arena = this->new_arena(4096, true);
+    void* ptrs[] = {allocator.allocate_from(arena, 2048, 16), allocator.allocate(2048, 16)};
     ASSERT_TRUE(ptrs[1]);
     EXPECT_EQ(allocator.allocate(16, 16), nullptr);
 
-    FastArena* other = this->new_arena(4096, 2);
+    FastArena* other = this->new_arena(4096, true);
     ASSERT_TRUE(allocator.allocate_from(other, 16, 16));
     EXPECT_EQ(allocator.store.current(), other);
-    EXPECT_EQ(allocator.deallocate(arena, ptrs[0], 16), nullptr);
-    EXPECT_EQ(allocator.deallocate(arena, ptrs[1], 16), arena);
+    EXPECT_EQ(allocator.deallocate(arena, ptrs[0], 2048), nullptr);
+    EXPECT_EQ(allocator.deallocate(arena, ptrs[1], 2048), arena);
     EXPECT_EQ(FastArenaView{arena}.remaining(), 4096u);
 
-    // sealed by the very first allocation
-    FastArena* tiny = this->new_arena(4096, 1);
-    void* ptr = allocator.allocate_from(tiny, 16, 16);
+    // filled up by the very first allocation
+    FastArena* tiny = this->new_arena(4096, true);
+    void* ptr = allocator.allocate_from(tiny, 4096, 16);
     EXPECT_EQ(allocator.store.num_arenas(), 2u);
-    EXPECT_EQ(allocator.deallocate(tiny, ptr, 16), tiny);
+    EXPECT_EQ(allocator.deallocate(tiny, ptr, 4096), tiny);
 }
 
 // The owner allocates and frees at random, the memory is verified to belong only to one allocation at a time.
-// Arenas have different sizes, some of them are sealed early. A part of frees goes through retire-reclaim.
+// Arenas have different sizes, some of them have a shadow. A part of frees goes through retire-reclaim.
 TYPED_TEST(ArenaAllocatorTest, RandomOperations) {
     using T = TypeParam;
     constexpr uint64 num_operations = 60000;
@@ -274,8 +274,7 @@ TYPED_TEST(ArenaAllocatorTest, RandomOperations) {
             } else {
                 uint64 min_arena_size = std::max(std::bit_ceil(size), uint64{1} << 14);
                 uint64 arena_size = std::min(min_arena_size << random() % 6, T::max_arena_size);
-                constexpr uint64 records[] = {0, 1, 10, 300};
-                arena = this->new_arena(arena_size, records[random() % 4]);
+                arena = this->new_arena(arena_size, random() % 2);
                 num_new++;
             }
             ptr = (char*)allocator.allocate_from(arena, size, alignment);
@@ -394,7 +393,7 @@ TYPED_TEST(ArenaAllocatorTest, ConcurrentRetire) {
 
         std::vector<FastArena*> free_arenas;
         for (uint i = 0; i < 16; i++) {
-            free_arenas.push_back(this->new_arena(1 << 14, i % 4 ? 0 : 50));
+            free_arenas.push_back(this->new_arena(1 << 14, i % 2));
         }
         auto take_back = [&](FastArena* arena) {
             if (arena) {

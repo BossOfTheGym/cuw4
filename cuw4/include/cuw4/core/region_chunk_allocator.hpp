@@ -5,7 +5,9 @@
 //
 // * A chunk is aligned to its size. Any pointer into it is enough to find the chunk, its handle and its shadow.
 // * A handle is a cell of conf_handle_size bytes for the metadata of whoever uses the chunk.
-// * Content of a new chunk, its handle and its shadow is unspecified.
+// * Content of a new chunk and its handle is unspecified.
+// * The shadow of a chunk is memory for diagnostics of its allocations, see alloc_shadow.hpp. It is committed and decommitted together with
+//   the chunk. A new chunk has a zeroed shadow or, if the memory was not given back to the system, the one that the previous user has left.
 //
 // Memory: the caller provides all of it and releases it afterwards, there is nothing to destroy. The rca commits and decommits only
 // chunks and their shadows. Failure of commit is a failure of allocation, the rca stays usable. If the heap is shared commit
@@ -45,7 +47,7 @@ namespace cuw4 {
         uint64 regions_alignment{};
         uint64 handles_size{}; // committed, aligned to the cacheline
         uint64 links_size{};   // committed, aligned to uint32
-        uint64 shadow_size{};  // reserved, aligned to the page
+        uint64 shadow_size{};  // reserved and zeroed, aligned to the page
         uint64 owners_size{};  // committed and zeroed, aligned to a pointer
     };
 
@@ -73,7 +75,7 @@ namespace cuw4 {
         void* memory{};
         uint64 size{};
         Memory handle{};
-        Memory shadow{}; // for the arena shadow, empty if it is off
+        Memory shadow{}; // for the allocation shadow, empty if it is off
         ChunkLocation location{};
     };
 

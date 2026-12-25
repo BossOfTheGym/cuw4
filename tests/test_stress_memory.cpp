@@ -1,6 +1,7 @@
 // Memory consumption of a program that works for a long time and always keeps the same amount of memory.
 
 #include <latch>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -12,6 +13,7 @@
 #include "common/fresh_process.hpp"
 #include "common/threads.hpp"
 #include "common/workload.hpp"
+#include "cuw4/core/alloc_shadow.hpp"
 
 using namespace cuw4;
 
@@ -97,8 +99,10 @@ TEST_P(StressMemory, SteadyWorkload) {
 
         table->drain();
         require_everything_returned(GetParam().retain);
-        // what remains besides retained chunks is metadata
-        JOB_CHECK(resident_bytes() <= initial_resident + committed_bytes() + (16 << 20));
+        // what remains besides retained chunks and their shadows is metadata
+        bool has_shadow = std::string_view{GetParam().text}.find("alloc_shadow = on") != std::string_view::npos;
+        uint64 retained = committed_bytes() + (has_shadow ? alloc_shadow_size(committed_bytes()) : 0);
+        JOB_CHECK(resident_bytes() <= initial_resident + retained + (16 << 20));
         return true;
     });
 }

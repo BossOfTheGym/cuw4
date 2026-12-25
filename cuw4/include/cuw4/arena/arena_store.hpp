@@ -7,7 +7,6 @@
 //   extracting it: lists are arranged by the remaining size. Frees do not change it, so they are allowed anywhere.
 // * An arena that is reset must be the current one or extracted. So only the current arena may be empty, and an empty arena
 //   that nobody frees to anymore is never lost in a list.
-// * A sealed arena looks like an exhausted one, there is no special case for it.
 //
 // Threads: everything is called by the owner thread. Stores use only the volatile cacheline of an arena, so other threads
 // may retire memory of the stored arenas meanwhile.

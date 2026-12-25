@@ -38,12 +38,12 @@ namespace cuw4 {
                 .retain = true,
             },
         };
-        options.diagnostics = {.arena_shadow = false, .shadow_alloc_size_log2 = 6, .chunk_shadow = false};
+        options.diagnostics = {.alloc_shadow = false, .chunk_shadow = false};
         return options;
     }
 
     inline AllocatorOptions with_diagnostics(AllocatorOptions options) {
-        options.diagnostics = {.arena_shadow = true, .shadow_alloc_size_log2 = 6, .chunk_shadow = true};
+        options.diagnostics = {.alloc_shadow = true, .chunk_shadow = true};
         return options;
     }
 

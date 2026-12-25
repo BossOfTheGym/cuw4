@@ -34,7 +34,7 @@ namespace cuw4 {
             || CUW4_FAILS(config.handles.fits(layout.handles_size, conf_cacheline), "invalid memory of handles")
             || CUW4_FAILS(config.links.fits(layout.links_size, alignof(uint32)), "invalid memory of links")
             || CUW4_FAILS(
-                !layout.shadow_size || config.shadow.fits(layout.shadow_size, vmem_page_size()), "invalid memory of arena shadows"
+                !layout.shadow_size || config.shadow.fits(layout.shadow_size, vmem_page_size()), "invalid memory of allocation shadows"
             )
             || CUW4_FAILS(
                 !layout.owners_size || config.owners.fits(layout.owners_size, alignof(void*)), "invalid memory of chunk owners"

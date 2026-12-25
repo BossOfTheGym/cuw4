@@ -25,8 +25,9 @@ enum class StepResult { Killed, Finished, NotPermitted, Failed };
 
 // Executes at most max_steps instructions of the job and kills the child with SIGKILL. A system call is one instruction.
 // num_steps is the number of executed instructions, it includes a few that surround the job.
-template<class Job>
-StepResult run_steps(Job&& job, cuw4::uint64 max_steps, cuw4::uint64& num_steps) {
+// after_step() is called in the parent while the child is stopped after an instruction, it may look at shared memory.
+template<class Job, class AfterStep>
+StepResult run_steps(Job&& job, cuw4::uint64 max_steps, cuw4::uint64& num_steps, AfterStep&& after_step) {
     num_steps = 0;
     pid_t child = fork();
     if (child == 0) {
@@ -51,6 +52,7 @@ StepResult run_steps(Job&& job, cuw4::uint64 max_steps, cuw4::uint64& num_steps)
         ptrace(PTRACE_SINGLESTEP, child, nullptr, nullptr);
         waitpid(child, &status, 0);
         num_steps++;
+        after_step();
     }
     if (WIFEXITED(status)) {
         return WEXITSTATUS(status) == 0 ? StepResult::Finished : StepResult::Failed;
@@ -59,4 +61,9 @@ StepResult run_steps(Job&& job, cuw4::uint64 max_steps, cuw4::uint64& num_steps)
     kill(child, SIGKILL);
     waitpid(child, &status, 0);
     return stepped ? StepResult::Killed : StepResult::Failed;
+}
+
+template<class Job>
+StepResult run_steps(Job&& job, cuw4::uint64 max_steps, cuw4::uint64& num_steps) {
+    return run_steps(job, max_steps, num_steps, [] {});
 }

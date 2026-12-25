@@ -34,7 +34,7 @@ inline void PrintTo(const TestConfig& config, std::ostream* out) {
 
 #define CUW4_TEST_DIAGNOSTICS \
     "[diagnostics]\n" \
-    "arena_shadow = on\n" \
+    "alloc_shadow = on\n" \
     "chunk_shadow = on\n"
 
 inline constexpr TestConfig test_configs[] = {
@@ -87,7 +87,7 @@ inline constexpr TestConfig test_configs[] = {
         1 << 21,
         true,
     },
-    // all splits, arenas often run out of records
+    // all splits, both shadows
     {
         "Diagnostics",
         "[allocator]\n"
@@ -97,8 +97,7 @@ inline constexpr TestConfig test_configs[] = {
         "min_chunk_size_log2 = 18\n"
         "max_chunk_size_log2 = 21\n"
         "splits_log2 = 4\n"
-        CUW4_TEST_SMALL_HUGE CUW4_TEST_FREQUENT_RECLAIM CUW4_TEST_DIAGNOSTICS
-        "shadow_alloc_size_log2 = 10\n",
+        CUW4_TEST_SMALL_HUGE CUW4_TEST_FREQUENT_RECLAIM CUW4_TEST_DIAGNOSTICS,
         1 << 10,
     },
     {

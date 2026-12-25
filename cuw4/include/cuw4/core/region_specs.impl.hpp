@@ -4,7 +4,7 @@
 
 #include "cuw4/base/assert.hpp"
 #include "cuw4/base/bits.hpp"
-#include "cuw4/core/arena_shadow.hpp"
+#include "cuw4/core/alloc_shadow.hpp"
 #include "cuw4/core/region_specs.hpp"
 #include "cuw4/sys/vmem.hpp"
 
@@ -16,14 +16,6 @@ namespace cuw4 {
         if (CUW4_FAILS(!rca_config_error(config), "invalid config of rca")) {
             return {};
         }
-        uint64 alloc_size_log2 = diagnostics.shadow_alloc_size_log2;
-        if (CUW4_FAILS(
-                !diagnostics.arena_shadow
-                    || (intlog2(conf_min_alloc_size) <= alloc_size_log2 && alloc_size_log2 <= conf_max_chunk_size_log2),
-                "invalid shadow_alloc_size_log2"
-            )) {
-            return {};
-        }
 
         RegionSpecs specs{
             .num_regions = config.max_chunk_size_log2 - config.min_chunk_size_log2 + 1,
@@ -31,7 +23,6 @@ namespace cuw4 {
             .min_chunk_size_log2 = config.min_chunk_size_log2,
             .splits_log2 = config.splits_log2,
         };
-        constexpr uint64 record_size_log2 = intlog2(sizeof(ArenaShadowEntry));
         uint64 page_size_log2 = intlog2(vmem_page_size());
         for (uint32 region = 0; region < specs.num_regions; region++) {
             RegionSpec& spec = specs.regions[region];
@@ -39,12 +30,10 @@ namespace cuw4 {
             spec.first_handle = (uint32)specs.num_handles;
             spec.shadow_offset = specs.shadows_size;
             specs.num_handles += num_chunks;
-            if (diagnostics.arena_shadow) {
-                // a record per assumed allocation, but at least a page: shadows are committed separately
-                uint64 records_size_log2 = specs.chunk_size_log2(region) + record_size_log2;
-                spec.shadow_size_log2 = (uint32)(records_size_log2 > page_size_log2 + alloc_size_log2
-                    ? records_size_log2 - alloc_size_log2
-                    : page_size_log2);
+            if (diagnostics.alloc_shadow) {
+                // at least a page: shadows are committed separately
+                uint64 table_size_log2 = intlog2(alloc_shadow_size(intpow2(specs.chunk_size_log2(region))));
+                spec.shadow_size_log2 = (uint32)(table_size_log2 > page_size_log2 ? table_size_log2 : page_size_log2);
                 specs.shadows_size += mulpow2(num_chunks, spec.shadow_size_log2);
             }
         }

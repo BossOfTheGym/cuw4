@@ -1,5 +1,6 @@
 #include "cuw4/alloc/tla_view.hpp"
 
+#include <atomic>
 #include <cstring>
 #include <ostream>
 #include <random>
@@ -9,6 +10,7 @@
 
 #include "common/allocators.hpp"
 #include "common/checks.hpp"
+#include "common/threads.hpp"
 
 using namespace cuw4;
 
@@ -391,10 +393,8 @@ TEST_P(TlaView, OtherSizesAreUsedWhenRegionIsExhausted) {
     for (uint64 num : num_chunks) {
         EXPECT_GT(num, 0u);
     }
-    // the whole rca is used, up to records of the arena shadow
-    if (!GetParam().diagnostics) {
-        EXPECT_EQ(total, 8u << 24);
-    }
+    // the whole rca is used
+    EXPECT_EQ(total, 8u << 24);
     AllocatorStats stats = test.stats();
     for (uint32 region = 0; region < stats.rca.num_regions; region++) {
         EXPECT_EQ(stats.rca.regions[region].used, stats.rca.regions[region].total) << region;
@@ -606,23 +606,6 @@ TEST(TlaViewDiagnostics, ChunkOwners) {
     EXPECT_EQ(owner(huge), nullptr);
 }
 
-// An arena without records cannot be used anymore, but nothing is lost.
-TEST(TlaViewDiagnostics, RecordsRunOut) {
-    TestAllocator test{with_diagnostics(small_options())};
-    TlaUser user = test.user();
-    std::vector<void*> allocated;
-    for (uint i = 0; i < 20000; i++) {
-        allocated.push_back(user.allocate(16));
-        ASSERT_NE(allocated.back(), nullptr);
-    }
-    // a record per 32 bytes in the smallest chunks: their shadow takes a whole page
-    EXPECT_GT(user.view.stats().memory.chunks[0].bytes, 2 * 20000u * 16);
-    for (void* ptr : allocated) {
-        user.deallocate(ptr, 16);
-    }
-    expect_everything_returned(test, {user});
-}
-
 namespace {
     struct Allocation {
         void* ptr{};
@@ -640,6 +623,85 @@ namespace {
         }
         return true;
     }
+}
+
+// A chunk goes from one user to another with records of the previous one: other category, sizes and tla, committed again or retained.
+TEST(TlaViewDiagnostics, RecordsOfPreviousUsers) {
+    for (HeapSharing sharing : {HeapSharing::Private, HeapSharing::Shared}) {
+        for (bool retain : {false, true}) {
+            AllocatorOptions options = with_diagnostics(small_options(sharing));
+            options.rca = {
+                .region_size_log2 = 21,
+                .min_chunk_size_log2 = 21,
+                .max_chunk_size_log2 = 21,
+                .splits_log2 = 0,
+                .page_size_log2 = 12,
+                .retain = retain,
+            };
+            TestAllocator test{options}; // there is only one chunk
+            TlaUser users[] = {test.user(), test.user()};
+            void* chunk = nullptr;
+            for (uint64 size : {32, 100, 5000, 64, 100000, 33}) {
+                for (uint i = 0; i < 2; i++) {
+                    std::vector<void*> allocated;
+                    while (void* ptr = users[i].allocate(size, 16, size % 3 ? General : LongTerm)) {
+                        allocated.push_back(ptr);
+                    }
+                    ASSERT_GE(allocated.size(), max_chunk / align(size, 32));
+                    chunk = chunk ? chunk : allocated[0];
+                    ASSERT_EQ(allocated[0], chunk);
+                    for (uint64 j = 0; j < allocated.size(); j++) {
+                        users[j % 2].deallocate(allocated[j], size);
+                    }
+                    expect_everything_returned(test, {users[0], users[1]});
+                }
+            }
+        }
+    }
+}
+
+// Threads free memory while its owner gives chunks back as soon as possible: a thread that touches the table after the memory is given back
+// changes the record of another allocation or crashes.
+TEST(TlaViewDiagnostics, ChunksDisappearAfterRemoteFrees) {
+    constexpr uint num_freeing = 3;
+    constexpr uint64 num_allocations = 60000;
+    AllocatorOptions options = with_diagnostics(small_options());
+    options.allocator.max_cached_chunk_size_log2 = 0;
+    options.reclaim.retired_period = 1;
+    TestAllocator test{options};
+    std::atomic<uint64*> slots[8]{}; // the size is stored at the beginning of an allocation
+    std::atomic<bool> done = false;
+    run_threads(num_freeing + 1, [&](uint thread) {
+        if (thread < num_freeing) {
+            TlaMemoryView nobody{test.view.allocator, nullptr};
+            for (bool stop = false; !stop;) {
+                stop = done.load(std::memory_order_acquire);
+                for (auto& slot : slots) {
+                    if (uint64* ptr = slot.exchange(nullptr, std::memory_order_acquire)) {
+                        nobody.deallocate(ptr, *ptr, 16);
+                    }
+                }
+            }
+            return;
+        }
+        TlaUser user = test.mortal_user();
+        std::minstd_rand random{1};
+        for (uint64 i = 0; i < num_allocations; i++) {
+            uint64 size = 8 + random() % 8192;
+            auto* ptr = (uint64*)user.allocate(size);
+            ASSERT_NE(ptr, nullptr);
+            *ptr = size;
+            auto& slot = slots[random() % std::size(slots)];
+            if (slot.load(std::memory_order_relaxed)) {
+                user.deallocate(ptr, size);
+            } else {
+                slot.store(ptr, std::memory_order_release);
+            }
+        }
+        done.store(true, std::memory_order_release);
+    });
+    test.cleanup_all();
+    EXPECT_EQ(used_chunks(test.stats()), 0u);
 }
 
 // Several tlas allocate and free memory of each other in random order. Allocations do not overlap, nothing is lost.

@@ -7,7 +7,10 @@
 #include <random>
 #include <vector>
 
+#include <sys/mman.h>
+
 #include "common/checks.hpp"
+#include "common/single_step.hpp"
 #include "common/threads.hpp"
 #include "cuw4/base/backoff.hpp"
 #include "cuw4/base/ptr.hpp"
@@ -24,12 +27,17 @@ namespace {
 
     // Arena with its own memory. Offset shifts the memory from a boundary of the maximum alignment.
     struct TestArena {
-        explicit TestArena(uint64 size, uint64 num_records = 0, uint64 offset = 0, Owner* arena_owner = nullptr)
-            : size{size}, shadow(num_records ? num_records + 2 : 0) {
+        explicit TestArena(uint64 size, bool with_shadow = false, uint64 offset = 0, Owner* arena_owner = nullptr)
+            : size{size}, shadow(with_shadow ? size / conf_min_alignment : 0) {
             allocated = (char*)std::aligned_alloc(max_alignment, align(size + offset, max_alignment));
             memory = allocated + offset;
+            create(arena_owner ? arena_owner : &owner);
+        }
+
+        // also starts over, as if the chunk was released and allocated again
+        void create(Owner* arena_owner) {
             view = FastArenaView::create(Memory::from(&handle), {
-                .owner = arena_owner ? arena_owner : &owner,
+                .owner = arena_owner,
                 .type = 5,
                 .memory = memory,
                 .memory_size = size,
@@ -45,7 +53,7 @@ namespace {
         }
 
         Memory shadow_memory() {
-            return shadow.empty() ? Memory{} : Memory::from(shadow.data(), shadow.size() * sizeof(uint64));
+            return shadow.empty() ? Memory{} : Memory::from(shadow.data(), alloc_shadow_size(size));
         }
 
         uint64 offset_of(const void* ptr) const {
@@ -53,7 +61,7 @@ namespace {
         }
 
         uint64 size;
-        std::vector<uint64> shadow;
+        std::vector<AllocRecord> shadow;
         Owner owner;
         FastArena handle;
         char* allocated{};
@@ -96,7 +104,7 @@ TEST(FastArena, CreateFailure) {
     alignas(64) char memory[256];
     alignas(64) char handle[192];
     Owner owner;
-    uint64 records[4];
+    AllocRecord records[8];
     const FastArenaConfig valid{.owner = &owner, .type = 63, .memory = memory, .memory_size = 256};
     auto create = [&](auto&& change) {
         FastArenaConfig config = valid;
@@ -117,8 +125,8 @@ TEST(FastArena, CreateFailure) {
     EXPECT_FALSE(create([](FastArenaConfig& config) { config.memory_size = 0; }));
     EXPECT_FALSE(create([](FastArenaConfig& config) { config.memory_size = 240; }));
     EXPECT_FALSE(create([](FastArenaConfig& config) { config.memory_size = (uint64{1} << conf_max_chunk_size_log2) + 32; }));
-    EXPECT_FALSE(create([&](FastArenaConfig& config) { config.shadow = {records, 16}; }));
-    EXPECT_TRUE(create([&](FastArenaConfig& config) { config.shadow = {records, 24}; }));
+    EXPECT_FALSE(create([&](FastArenaConfig& config) { config.shadow = {records, 63}; }));
+    EXPECT_TRUE(create([&](FastArenaConfig& config) { config.shadow = {records, 64}; }));
 }
 
 TEST(FastArena, AllocateUntilExhausted) {
@@ -175,7 +183,7 @@ TEST(FastArena, AlignmentPaddingIsFreed) {
 
 // the address is aligned, not the offset
 TEST(FastArena, MemoryIsLessAlignedThanAllocation) {
-    TestArena arena{4096, 0, 96};
+    TestArena arena{4096, false, 96};
     EXPECT_EQ(arena.view.allocate(16, 16), arena.memory);
     EXPECT_EQ(arena.view.allocate(16, 64), arena.memory + 32);
     EXPECT_EQ(arena.view.allocate(16, 2048), arena.memory + 1952);
@@ -183,7 +191,7 @@ TEST(FastArena, MemoryIsLessAlignedThanAllocation) {
 }
 
 TEST(FastArena, Reset) {
-    TestArena arena{256, 4};
+    TestArena arena{256, true};
     for (uint round = 0; round < 3; round++) {
         EXPECT_TRUE(arena.view.empty());
         void* a = arena.view.allocate(100, 16);
@@ -199,30 +207,8 @@ TEST(FastArena, Reset) {
     }
 }
 
-TEST(FastArena, SealedWhenRecordsRunOut) {
-    TestArena arena{1024, 3};
-    void* ptrs[3];
-    for (uint round = 0; round < 3; round++) {
-        ptrs[0] = arena.view.allocate(16, 16);
-        ptrs[1] = arena.view.allocate(16, 64);
-        EXPECT_EQ(arena.view.remaining(), 1024u - 96);
-        ptrs[2] = arena.view.allocate(16, 16);
-        ASSERT_TRUE(ptrs[2]);
-        EXPECT_EQ(arena.view.remaining(), 0u);
-        EXPECT_FALSE(arena.view.can_allocate(1, 16));
-        EXPECT_EQ(arena.view.allocate(1, 16), nullptr);
-
-        for (void* ptr : ptrs) {
-            EXPECT_FALSE(arena.view.resettable());
-            arena.view.deallocate(ptr, 16);
-        }
-        EXPECT_TRUE(arena.view.resettable());
-        arena.view.reset();
-    }
-}
-
 TEST(FastArena, RetireAndReclaim) {
-    TestArena arena{1024, 8};
+    TestArena arena{1024, true};
     void* a = arena.view.allocate(100, 16);
     void* b = arena.view.allocate(16, 256);
     void* c = arena.view.allocate(1, 16);
@@ -259,11 +245,11 @@ TEST(FastArena, RetiredArenas) {
 
 TEST(FastArena, RandomOperations) {
     std::minstd_rand random{42};
-    for (uint64 num_records : {0, 100, 4000}) {
+    for (bool with_shadow : {false, true}) {
         for (uint64 offset : {0, 32, 1056}) {
-            TestArena arena{1 << 16, num_records, offset};
+            TestArena arena{1 << 16, with_shadow, offset};
             std::vector<Allocation> allocations;
-            uint64 top = 0, freed = 0, records = 0;
+            uint64 top = 0, freed = 0;
             for (uint i = 0; i < 20000; i++) {
                 if (random() % 100 < 52) {
                     uint64 size = 1 + random() % (random() % 8 ? 256 : 8192);
@@ -276,10 +262,6 @@ TEST(FastArena, RandomOperations) {
                     if (fits) {
                         freed += start - top;
                         top = start + align(size, conf_min_alignment);
-                        if (++records == num_records) {
-                            freed += arena.size - top;
-                            top = arena.size;
-                        }
                         allocations.push_back({ptr, size, (char)random()});
                         allocations.back().fill();
                     }
@@ -301,7 +283,7 @@ TEST(FastArena, RandomOperations) {
                 ASSERT_EQ(arena.view.resettable(), allocations.empty());
                 if (arena.view.resettable()) {
                     arena.view.reset();
-                    top = freed = records = 0;
+                    top = freed = 0;
                 }
                 if (arena.view.remaining() < 1024) { // start over sooner than random frees do it
                     for (Allocation& allocation : allocations) {
@@ -310,7 +292,7 @@ TEST(FastArena, RandomOperations) {
                     }
                     allocations.clear();
                     arena.view.reset();
-                    top = freed = records = 0;
+                    top = freed = 0;
                 }
             }
         }
@@ -351,7 +333,7 @@ TEST(FastArenaDeathTest, FreedMoreThanAllocated) {
 }
 
 TEST(FastArenaDeathTest, InvalidFreeWithShadow) {
-    TestArena arena{1024, 16};
+    TestArena arena{1024, true};
     auto* ptr = (char*)arena.view.allocate(100, 16);
     auto* aligned = (char*)arena.view.allocate(16, 256);
     auto* freed = (char*)arena.view.allocate(16, 16);
@@ -366,6 +348,84 @@ TEST(FastArenaDeathTest, InvalidFreeWithShadow) {
         EXPECT_DEATH(free(ptr, 101), "size mismatch");
         EXPECT_DEATH(free(freed, 16), "double free");
     }
+    // only the shadow knows what is not allocated yet if the thread is not the owner
+    EXPECT_DEATH((void)arena.view.retire(freed + 32, 16), "invalid free: there is no allocation");
+}
+
+// The table is not reset: records of previous rounds and of previous arenas in the same memory are never taken for live allocations.
+TEST(FastArenaDeathTest, OldRecords) {
+    TestArena arena{1024, true};
+    auto allocate_and_free = [&](uint64 size) {
+        std::vector<void*> ptrs;
+        while (void* ptr = arena.view.allocate(size, 16)) {
+            ptrs.push_back(ptr);
+        }
+        for (void* ptr : ptrs) {
+            arena.view.deallocate(ptr, size);
+        }
+        arena.view.reset();
+    };
+    allocate_and_free(32);
+    allocate_and_free(100);
+    arena.create(&arena.owner);
+    allocate_and_free(200);
+
+    auto* ptr = (char*)arena.view.allocate(1024, 16);
+    for (uint64 offset = 32; offset < arena.size; offset += 32) {
+        AllocRecord record = arena.shadow[offset / 32];
+        ASSERT_EQ(record.state, AllocState::Freed) << offset;
+    }
+    EXPECT_DEATH(arena.view.deallocate(ptr + 32, 32), "double free");
+    EXPECT_DEATH((void)arena.view.retire(ptr + 128, 100), "double free");
+    EXPECT_DEATH(arena.view.deallocate(ptr, 200), "size mismatch");
+    arena.view.deallocate(ptr, 1024);
+    EXPECT_TRUE(arena.view.resettable());
+}
+
+// The record must be changed before the memory is given back: right after that another thread may allocate the memory or release it
+// together with the table. The process that frees is stopped after every instruction.
+TEST(FastArena, ShadowIsUpdatedBeforeMemoryIsGivenBack) {
+    if (!can_trace_children()) {
+        GTEST_SKIP() << "the system does not permit to trace a child";
+    }
+    struct alignas(conf_cacheline) Shared {
+        FastArena handle;
+        AllocRecord records[2];
+        alignas(conf_min_alignment) char memory[64];
+    };
+    auto* shared = (Shared*)mmap(nullptr, sizeof(Shared), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    ASSERT_NE(shared, MAP_FAILED);
+    Owner owner;
+    for (bool retire : {false, true}) {
+        FastArenaView arena = FastArenaView::create(Memory::from(&shared->handle), {
+            .owner = &owner,
+            .type = 0,
+            .memory = shared->memory,
+            .memory_size = sizeof(shared->memory),
+            .shadow = Memory::from(shared->records, sizeof(shared->records)),
+        });
+        void* ptr = arena.allocate(40, 16);
+        ASSERT_NE(ptr, nullptr);
+        auto free = [&] {
+            retire ? (void)arena.retire(ptr, 40) : arena.deallocate(ptr, 40);
+            return true;
+        };
+        uint64 num_steps = 0;
+        uint64 num_steps_between = 0;
+        uint64 num_violations = 0;
+        StepResult result = run_steps(free, ~uint64{}, num_steps, [&] {
+            bool recorded = shared->records[0].state == AllocState::Freed;
+            bool given_back = arena.arena->freed || arena.arena->retired.raw;
+            num_steps_between += recorded && !given_back;
+            num_violations += given_back && !recorded;
+        });
+        EXPECT_EQ(result, StepResult::Finished);
+        EXPECT_GT(num_steps_between, 0u);
+        EXPECT_EQ(num_violations, 0u);
+        EXPECT_TRUE(arena.arena->freed || arena.arena->retired.raw);
+    }
+    unpoison_memory(shared->memory, sizeof(shared->memory));
+    munmap(shared, sizeof(Shared));
 }
 
 TEST(FastArenaDeathTest, Misuse) {
@@ -403,7 +463,7 @@ TEST(FastArenaDeathTest, UnusedMemoryIsPoisoned) {
 // The owner allocates from several arenas and passes the memory to other threads, they verify the content and retire it.
 // Nothing but retire-reclaim synchronizes these threads with the owner, so tsan verifies its memory orders:
 // the slots are acquire-release only on the way from the owner.
-static void test_concurrent_retire(uint64 num_records) {
+static void test_concurrent_retire(bool with_shadow) {
     constexpr uint num_retiring = 4;
     constexpr uint num_slots = 64;
     constexpr uint64 num_allocations = 300000;
@@ -425,9 +485,9 @@ static void test_concurrent_retire(uint64 num_records) {
     Owner owner;
     RetireReclaimView root{&owner.root};
     TestArena arenas[] = {
-        TestArena{1 << 13, num_records, 0, &owner},
-        TestArena{1 << 13, num_records, 0, &owner},
-        TestArena{1 << 13, num_records, 0, &owner},
+        TestArena{1 << 13, with_shadow, 0, &owner},
+        TestArena{1 << 13, with_shadow, 0, &owner},
+        TestArena{1 << 13, with_shadow, 0, &owner},
     };
     std::atomic<Content*> slots[num_slots]{};
     std::atomic<bool> done{false};
@@ -521,13 +581,9 @@ static void test_concurrent_retire(uint64 num_records) {
 }
 
 TEST(FastArena, ConcurrentRetire) {
-    test_concurrent_retire(0);
+    test_concurrent_retire(false);
 }
 
 TEST(FastArena, ConcurrentRetireWithShadow) {
-    test_concurrent_retire(1000);
-}
-
-TEST(FastArena, ConcurrentRetireWithSealing) {
-    test_concurrent_retire(40);
+    test_concurrent_retire(true);
 }

@@ -63,8 +63,7 @@ namespace cuw4 {
         HugeRcaOptions rca_huge;
         // [diagnostics]
         RcaDiagnostics diagnostics{
-            .arena_shadow = conf_default_diagnostics_arena_shadow,
-            .shadow_alloc_size_log2 = conf_default_diagnostics_shadow_alloc_size_log2,
+            .alloc_shadow = conf_default_diagnostics_alloc_shadow,
             .chunk_shadow = conf_default_diagnostics_chunk_shadow,
         };
     };

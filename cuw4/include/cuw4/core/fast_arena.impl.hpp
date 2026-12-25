@@ -6,22 +6,10 @@
 #include "cuw4/base/backoff.hpp"
 #include "cuw4/base/bits.hpp"
 #include "cuw4/base/ptr.hpp"
-#include "cuw4/base/raw_io.hpp"
 #include "cuw4/base/sanitizers.hpp"
 #include "cuw4/core/fast_arena.hpp"
 
 namespace cuw4 {
-    [[noreturn, gnu::cold, gnu::noinline]] inline void abort_invalid_free_(ArenaShadowStatus status, const void* ptr, uint64 size) {
-        RawMessage message;
-        message.append("free of ").append(ptr).append(", size ").append(size).append(" is rejected by the arena shadow");
-        warn(message.text());
-        switch (status) {
-            case ArenaShadowStatus::SizeMismatch: CUW4_ABORT("size mismatch: memory was allocated with another size");
-            case ArenaShadowStatus::DoubleFree: CUW4_ABORT("double free: memory is already freed");
-            default: CUW4_ABORT("invalid free: there is no allocation at this address");
-        }
-    }
-
     inline FastArenaView FastArenaView::create(Memory handle, const FastArenaConfig& config) {
         if (CUW4_FAILS(handle.fits<FastArena>(), "invalid handle memory") ||
             CUW4_FAILS(config.owner && is_aligned(config.owner, conf_owner_alignment), "invalid owner") ||
@@ -33,9 +21,9 @@ namespace cuw4 {
             return {};
         }
 
-        ArenaShadowView shadow;
+        AllocShadowView shadow;
         if (config.shadow) {
-            shadow = ArenaShadowView::create(config.shadow);
+            shadow = AllocShadowView::create({config.memory, config.memory_size}, config.shadow);
             if (!shadow) {
                 return {};
             }
@@ -44,7 +32,7 @@ namespace cuw4 {
         poison_memory(config.memory, config.memory_size);
         auto* arena = new (handle.ptr) FastArena{};
         arena->header = ChunkHeader::create(config.owner, config.type);
-        arena->range = {config.memory, config.memory_size, shadow.shadow};
+        arena->range = {config.memory, config.memory_size, shadow.records};
         arena->shared_range = arena->range;
         return {arena};
     }
@@ -73,26 +61,12 @@ namespace cuw4 {
         arena->top = rel_addr + align(size, conf_min_alignment);
         arena->freed += padding;
 
-        if (arena->range.shadow) [[unlikely]] {
-            ArenaShadowView shadow{arena->range.shadow};
-            shadow.record_alloc(rel_addr, size);
-            if (shadow.full()) {
-                arena->freed += remaining();
-                arena->top = arena->range.size;
-            }
-        }
-
         void* ptr = advance_ptr(arena->range.memory, rel_addr);
+        if (arena->range.records) [[unlikely]] {
+            shadow_(arena->range).record_alloc(ptr, size);
+        }
         unpoison_memory(ptr, size);
         return ptr;
-    }
-
-    // noinline: keeps diagnostics out of the hot path
-    [[gnu::noinline]] inline void check_free_(ArenaShadowView shadow, uint64 rel_addr, const void* ptr, uint64 size) {
-        ArenaShadowStatus status = shadow.record_free(rel_addr, size);
-        if (status != ArenaShadowStatus::Ok) {
-            abort_invalid_free_(status, ptr, size);
-        }
     }
 
     inline uint64 FastArenaView::release_(const FastArenaRange& range, uint64 used_size, void* ptr, uint64 size) {
@@ -102,8 +76,8 @@ namespace cuw4 {
         CUW4_CHECK(rel_addr < used_size && size <= used_size - rel_addr, "invalid free: memory is not allocated from the arena");
         CUW4_CHECK(is_aligned(rel_addr, conf_min_alignment), "invalid free: pointer is not aligned");
 
-        if (range.shadow) [[unlikely]] {
-            check_free_({range.shadow}, rel_addr, ptr, size);
+        if (range.records) [[unlikely]] {
+            shadow_(range).record_free(ptr, size);
         }
 
         uint64 rounded_size = align(size, conf_min_alignment);
@@ -137,9 +111,6 @@ namespace cuw4 {
 
         arena->top = 0;
         arena->freed = 0;
-        if (arena->range.shadow) [[unlikely]] {
-            ArenaShadowView{arena->range.shadow}.reset();
-        }
         // everything is already poisoned by frees
     }
 

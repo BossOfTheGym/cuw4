@@ -11,8 +11,8 @@ namespace {
     // The maximum is 2 MiB, so sizes [256, 512) are divided into bins of 32 bytes and [512, 1024) into bins of 64 bytes.
     struct StepSplitBinsTest : testing::Test {
         // new arena with something in use and the given remaining size
-        FastArena* arena(uint64 remaining, uint64 num_records = 0) {
-            ArenaChunk& chunk = chunks.emplace_back(&root, remaining + 32, num_records);
+        FastArena* arena(uint64 remaining) {
+            ArenaChunk& chunk = chunks.emplace_back(&root, remaining + 32);
             EXPECT_TRUE(chunk.view().allocate(32, 32));
             return &chunk.arena;
         }
@@ -146,14 +146,13 @@ TEST_F(StepSplitBinsTest, ExtractFromAnyPlace) {
     EXPECT_EQ(view.num_arenas(), 0u);
 }
 
-TEST_F(StepSplitBinsTest, SealedArenaIsExhausted) {
+TEST_F(StepSplitBinsTest, FullArenaIsExhausted) {
     release_exhausted_current();
-    FastArena* sealed = arena(1024, 1);
-    ASSERT_EQ(FastArenaView{sealed}.remaining(), 0u);
-    view.release(sealed);
+    FastArena* full = arena(0);
+    view.release(full);
     EXPECT_TRUE(bins.present.get(0));
     EXPECT_EQ(view.acquire(32, 32), nullptr);
-    view.extract(sealed);
+    view.extract(full);
     EXPECT_FALSE(bins.present.get(0));
 }
 

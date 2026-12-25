@@ -58,7 +58,7 @@ TEST(AllocatorLayout, PartsDoNotOverlap) {
         EXPECT_TRUE(is_aligned(layout.rcas[0].regions.offset, intpow2(options.rca.max_chunk_size_log2)));
         EXPECT_GE(layout.alignment, intpow2(options.rca.max_chunk_size_log2));
         EXPECT_EQ(layout.rcas[1].regions.size != 0, options.rca_huge.enabled);
-        EXPECT_EQ(layout.rcas[0].shadow.size != 0, options.diagnostics.arena_shadow);
+        EXPECT_EQ(layout.rcas[0].shadow.size != 0, options.diagnostics.alloc_shadow);
         EXPECT_EQ(layout.rcas[0].owners.size != 0, options.diagnostics.chunk_shadow);
     }
 }

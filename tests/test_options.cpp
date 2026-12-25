@@ -113,8 +113,7 @@ namespace {
         "rca_huge/max_chunk_size_log2 = 30",
         "rca_huge/splits_log2 = 0",
         "rca_huge/retain = on",
-        "diagnostics/arena_shadow = off",
-        "diagnostics/shadow_alloc_size_log2 = 6",
+        "diagnostics/alloc_shadow = off",
         "diagnostics/chunk_shadow = off",
     };
 
@@ -171,13 +170,13 @@ TEST(Options, EveryKeyIsParsed) {
         "[rca]\nregion_size_log2 = 30\nmin_chunk_size_log2 = 16\nmax_chunk_size_log2 = 22\nsplits_log2 = 3\nretain = on\n"
         "[rca_huge]\nenabled = on\npage_size_log2 = 21\nregion_size_log2 = 35\nmin_chunk_size_log2 = 25\n"
         "max_chunk_size_log2 = 28\nsplits_log2 = 1\nretain = off\n"
-        "[diagnostics]\narena_shadow = on\nshadow_alloc_size_log2 = 5\nchunk_shadow = on\n",
+        "[diagnostics]\nalloc_shadow = on\nchunk_shadow = on\n",
         [](AllocatorOptions& options) {
             options.allocator = {HeapSharing::Shared, 7, 10, 16, 0, 20};
             options.reclaim = {1, 2, 3};
             options.rca = {30, 16, 22, 3, 12, true};
             options.rca_huge = {true, {35, 25, 28, 1, 21, false}};
-            options.diagnostics = {true, 5, true};
+            options.diagnostics = {true, true};
         }
     );
 }
@@ -257,12 +256,6 @@ TEST(Options, InvalidReclaimSection) {
     }
 }
 
-TEST(Options, InvalidDiagnosticsSection) {
-    std::string reason = "shadow_alloc_size_log2 is not in [5, " + to_text(conf_min_chunk_size_log2) + "]";
-    expect_invalid("diagnostics", "arena_shadow = on\nshadow_alloc_size_log2 = 4", reason);
-    expect_invalid("diagnostics", "shadow_alloc_size_log2 = " + to_text(conf_min_chunk_size_log2 + 1), reason);
-}
-
 TEST(Options, InvalidRcaSection) {
     std::string huge_value = std::to_string(std::numeric_limits<uint64>::max());
     for (std::string section : {"rca", "rca_huge"}) {
@@ -305,12 +298,10 @@ TEST(Options, LimitsAreInclusive) {
     expect_valid(
         "[allocator]\nheap_sharing = private\nmax_threads = 1048576\nsize_cutoff_log2 = 21\nmax_alignment_log2 = 21\n"
         "cache_size_log2 = 30\nmax_cached_chunk_size_log2 = 30\n"
-        "[rca]\nregion_size_log2 = 30\nmin_chunk_size_log2 = 21\nmax_chunk_size_log2 = 26\nsplits_log2 = 4\nretain = on\n"
-        "[diagnostics]\nshadow_alloc_size_log2 = " + to_text(conf_min_chunk_size_log2),
+        "[rca]\nregion_size_log2 = 30\nmin_chunk_size_log2 = 21\nmax_chunk_size_log2 = 26\nsplits_log2 = 4\nretain = on\n",
         [](AllocatorOptions& options) {
             options.allocator = {HeapSharing::Private, 1 << 20, 21, 21, 30, 30};
             options.rca = {30, 21, 26, 4, 12, true};
-            options.diagnostics.shadow_alloc_size_log2 = conf_min_chunk_size_log2;
         }
     );
     expect_valid(

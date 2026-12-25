@@ -23,7 +23,7 @@ namespace cuw4 {
 
     struct RegionSpec {
         uint32 first_handle{};
-        uint32 shadow_size_log2{}; // shadow of one chunk, zero if there are no shadows
+        uint32 shadow_size_log2{}; // allocation shadow of one chunk, zero if it is off
         uint64 shadow_offset{};    // shadow of the first chunk
     };
 

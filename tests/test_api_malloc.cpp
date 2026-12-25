@@ -24,7 +24,7 @@ namespace {
         "enabled = on\n"
         "page_size_log2 = 21\n"
         "[diagnostics]\n"
-        "arena_shadow = on\n"
+        "alloc_shadow = on\n"
         "chunk_shadow = on\n";
 
     // falls back to default values

@@ -54,6 +54,7 @@ rejected "must be a number" ALLOCATOR_MAX_THREADS=18446744073709552640
 rejected "must be a number" GRAVEYARD_SLOTS=on
 rejected "must be on or off" RCA_RETAIN=1
 rejected "must be on or off" RCA_HUGE_ENABLED=yes
+rejected "must be on or off" DIAGNOSTICS_ALLOC_SHADOW=6
 rejected "must be a word" "CONFIG_VARIABLE=MY CONFIG"
 rejected "must be a word" 'ALLOCATOR_HEAP_SHARING="shared"'
 
@@ -68,7 +69,6 @@ rejected "defaults of [reclaim]" RECLAIM_RETIRED_PERIOD=0
 rejected "defaults of [rca]" RCA_SPLITS_LOG2=5
 rejected "defaults of [rca]" RCA_REGION_SIZE_LOG2=9999999999999999999
 rejected "defaults of [rca_huge]" RCA_HUGE_PAGE_SIZE_LOG2=31
-rejected "defaults of [diagnostics]" DIAGNOSTICS_SHADOW_ALLOC_SIZE_LOG2=4
 rejected "CUW4_MIN_CHUNK_SIZE_LOG2 is less than 14" MIN_CHUNK_SIZE_LOG2=13
 rejected "CUW4_MIN_CHUNK_SIZE_LOG2 is greater than 30" MIN_CHUNK_SIZE_LOG2=31
 rejected "defaults of [rca]" MIN_CHUNK_SIZE_LOG2=22

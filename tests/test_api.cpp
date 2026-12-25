@@ -11,6 +11,7 @@
 
 #include "common/api.hpp"
 #include "common/fresh_process.hpp"
+#include "common/threads.hpp"
 #include "cuw4/alloc/options.hpp"
 #include "cuw4/base/bits.hpp"
 #include "cuw4/sys/huge_pages.hpp"
@@ -33,7 +34,7 @@ namespace {
 
     constexpr const char* diagnostics_config =
         "[diagnostics]\n"
-        "arena_shadow = on\n"
+        "alloc_shadow = on\n"
         "chunk_shadow = on\n";
 }
 
@@ -251,6 +252,15 @@ TEST(Api, Diagnostics) {
         cuw4_free(ptr, 100, 16);
     }, "double free");
     expect_fresh_death(diagnostics_config, [] { cuw4_free(cuw4_alloc(100, 16), 200, 16); }, "size");
+    // the first address of an allocation is known to the shadow, addresses inside are not
+    expect_fresh_death(diagnostics_config, [] {
+        cuw4_free((char*)cuw4_alloc(100, 16) + 32, 32, 16);
+    }, "there is no allocation at this address");
+    // freed by two other threads at once, the owner has not noticed any of the frees yet
+    expect_fresh_death(diagnostics_config, [] {
+        void* ptr = cuw4_alloc(100, 16);
+        run_threads(2, [&](uint) { cuw4_free(ptr, 100, 16); });
+    }, "double free");
     expect_fresh_success(diagnostics_config, [] {
         for (int i = 0; i < 1000; i++) {
             cuw4_free(cuw4_alloc(i, 16), i, 16);

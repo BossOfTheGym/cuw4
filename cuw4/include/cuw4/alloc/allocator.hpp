@@ -4,7 +4,7 @@
 //
 // Everything lives in one area of memory. The allocator is at its beginning:
 //
-//     | allocator | metadata of rcas, links of tlas | tlas          | arena shadows | regions of the main rca | of the huge one |
+//     | allocator | metadata of rcas, links of tlas | tlas          | alloc shadows | regions of the main rca | of the huge one |
 //     | committed                                   | committed when they are used                                              |
 //
 // Fork:

@@ -7,8 +7,7 @@
 //
 // * top and freed are multiples of conf_min_alignment, sizes are rounded up to it.
 // * Alignment is reached by moving top. Skipped bytes are freed immediately, so they need no special treatment.
-// * With a shadow every free is verified. When its records run out the arena is sealed: the rest of the memory is counted as
-//   allocated and freed. So a sealed arena looks like an exhausted one, nobody else has to know about the shadow.
+// * With an allocation shadow every free is verified, see alloc_shadow.hpp.
 // * The memory that is not allocated is poisoned for asan, also after the arena is gone: there is nothing to destroy.
 //   Whoever uses the memory for something else than a new arena must unpoison it. Poisoning is local to a process, so asan
 //   cannot be used if memory is passed between processes.
@@ -30,7 +29,7 @@
 #include "cuw4/base/conf.hpp"
 #include "cuw4/base/list.hpp"
 #include "cuw4/base/memory.hpp"
-#include "cuw4/core/arena_shadow.hpp"
+#include "cuw4/core/alloc_shadow.hpp"
 #include "cuw4/core/chunk_header.hpp"
 #include "cuw4/core/retire_reclaim.hpp"
 
@@ -38,7 +37,7 @@ namespace cuw4 {
     struct FastArenaRange {
         void* memory{};
         uint64 size{};
-        ArenaShadow* shadow{}; // nullptr if diagnostics are off
+        AllocRecord* records{}; // nullptr if diagnostics are off
     };
 
     struct alignas(conf_cacheline) FastArena {
@@ -64,7 +63,7 @@ namespace cuw4 {
         uint32 type{};        // less than ChunkHeader::num_types
         void* memory{};       // aligned to conf_min_alignment
         uint64 memory_size{}; // multiple of conf_min_alignment, not greater than the maximum chunk size
-        Memory shadow{};      // empty if diagnostics are off
+        Memory shadow{};      // see alloc_shadow.hpp, empty if diagnostics are off
     };
 
     struct FastArenaView {
@@ -115,9 +114,13 @@ namespace cuw4 {
             return arena;
         }
 
+        static AllocShadowView shadow_(const FastArenaRange& range) {
+            return {range.memory, range.records};
+        }
+
         uint64 padding_(uint64 alignment) const;
         void add_freed_(uint64 size);
-        // verifies a free, returns the rounded size
+        // verifies a free, must be called before the memory is given back, returns the rounded size
         static uint64 release_(const FastArenaRange& range, uint64 used_size, void* ptr, uint64 size);
 
         FastArena* arena{};
