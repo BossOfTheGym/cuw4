@@ -439,6 +439,29 @@ TEST_P(TlaRegistry, Maintenance) {
     }
 }
 
+TEST_P(TlaRegistry, MaintenancePeriods) {
+    for (auto [retired_period, dead_period] : {std::pair{3, 5}, {5, 3}, {4, 4}, {2, 6}, {1, 7}, {7, 1}}) {
+        AllocatorOptions options = TlaRegistry::options();
+        options.reclaim.retired_period = retired_period;
+        options.reclaim.dead_period = dead_period;
+        TestAllocator test{options};
+        TlaUser user = test.user();
+        std::atomic_ref num_cleanups{test.view.allocator->graveyard_hint};
+        uint32 num_cleanups_before = num_cleanups;
+
+        // the arena does not run out of space, so nothing except maintenance reclaims memory
+        for (uint64 i = 1; i <= 100; i++) {
+            void* ptr = user.allocate(16);
+            ASSERT_NE(ptr, nullptr);
+            ASSERT_EQ(num_cleanups - num_cleanups_before, i / dead_period) << retired_period << " " << dead_period;
+            // what was freed before the last attempt to reclaim
+            uint64 expected = i < (uint64)retired_period ? 0 : i / retired_period * retired_period - 1;
+            ASSERT_EQ(user.view.stats().operations.reclaimed.bytes, 16 * expected) << retired_period << " " << dead_period;
+            TlaMemoryView{test.view.allocator, nullptr}.deallocate(ptr, 16, 16);
+        }
+    }
+}
+
 TEST(PrivateTlaRegistry, ForkedChildCreatesNewAllocator) {
     TestAllocator test{small_options()};
     TlaUser parent = test.user();

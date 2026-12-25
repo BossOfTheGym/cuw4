@@ -58,6 +58,7 @@ namespace cuw4 {
 
         // Private to the owner.
         alignas(conf_cacheline) ThreadStats stats{}; // atomic, may be read by anyone
+        uint64 ops_until_maintenance{};                    // the lesser of the next two, only this one changes with every operation
         uint64 ops_until_reclaim{};
         uint64 ops_until_cleanup{};
         RetiredArenas postponed{};                         // taken from `retired` but not processed yet

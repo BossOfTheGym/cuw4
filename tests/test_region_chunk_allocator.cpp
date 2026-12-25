@@ -239,6 +239,7 @@ TEST_P(RcaTest, ChunksDoNotOverlap) {
             ASSERT_TRUE(is_aligned(chunk.memory, chunk.size));
             ASSERT_EQ(chunk.handle.size, conf_handle_size);
             ASSERT_TRUE(is_aligned(chunk.handle.ptr, conf_cacheline));
+            ASSERT_EQ(rca->locate_handle((char*)chunk.memory + chunk.size - 1), chunk.handle.ptr);
             ASSERT_EQ(chunk.shadow.size, vmem_page_size());
             ASSERT_TRUE(is_aligned(chunk.shadow.ptr, vmem_page_size()));
             auto value = (char)(chunks.size() + 1);

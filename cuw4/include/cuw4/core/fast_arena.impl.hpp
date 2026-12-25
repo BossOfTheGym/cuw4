@@ -87,6 +87,14 @@ namespace cuw4 {
         return ptr;
     }
 
+    // noinline: keeps diagnostics out of the hot path
+    [[gnu::noinline]] inline void check_free_(ArenaShadowView shadow, uint64 rel_addr, const void* ptr, uint64 size) {
+        ArenaShadowStatus status = shadow.record_free(rel_addr, size);
+        if (status != ArenaShadowStatus::Ok) {
+            abort_invalid_free_(status, ptr, size);
+        }
+    }
+
     inline uint64 FastArenaView::release_(const FastArenaRange& range, uint64 used_size, void* ptr, uint64 size) {
         CUW4_ASSERT(size, "size is zero");
         // an address below the memory gives a huge value
@@ -95,10 +103,7 @@ namespace cuw4 {
         CUW4_CHECK(is_aligned(rel_addr, conf_min_alignment), "invalid free: pointer is not aligned");
 
         if (range.shadow) [[unlikely]] {
-            auto status = ArenaShadowView{range.shadow}.record_free(rel_addr, size);
-            if (status != ArenaShadowStatus::Ok) {
-                abort_invalid_free_(status, ptr, size);
-            }
+            check_free_({range.shadow}, rel_addr, ptr, size);
         }
 
         uint64 rounded_size = align(size, conf_min_alignment);

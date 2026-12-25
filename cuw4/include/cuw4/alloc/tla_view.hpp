@@ -51,7 +51,8 @@ namespace cuw4 {
             return allocator && tla;
         }
 
-        // gcc ignores noinline if only the definition has it
+        // Static: a view whose address is taken would have to live in memory, that is a cost for the hot path.
+        // gcc ignores noinline if only the definition has it.
         template<class ArenasView>
         [[gnu::noinline]] static void* allocate_slow_(
             TlaMemoryView view, ArenasView arenas, ArenaType type, uint64 size, uint64 alignment
@@ -64,13 +65,15 @@ namespace cuw4 {
         auto with_arenas_(ArenaType type, Function&& function);
 
         void deallocate_own_(FastArena* arena, void* ptr, uint64 size);
-        static void retire_(FastArena* arena, void* ptr, uint64 size);
+        // the caller may have no tla
+        static void deallocate_remote_(ThreadLocalAllocator* tla, FastArena* arena, void* ptr, uint64 size);
+        static void ignore_abandoned_(Allocator* allocator, const void* ptr);
         uint64 reclaim_postponed_(uint64 max_arenas);
 
         Chunk acquire_chunk_(ArenaCategory category, uint64 size);
         FastArena* create_arena_(const Chunk& chunk, ArenaType type);
         // the chunk goes to the cache or to the rca
-        void release_arena_(FastArena* arena);
+        static void release_arena_(TlaMemoryView memory, FastArena* arena);
         void release_chunk_(RegionChunkAllocatorView rca, const Chunk& chunk);
 
         Allocator* allocator{};

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 
 #include <sched.h>
@@ -105,6 +106,7 @@ namespace cuw4 {
         reset_counters(tla->stats.operations);
         tla->ops_until_reclaim = allocator->options.reclaim.retired_period;
         tla->ops_until_cleanup = allocator->options.reclaim.dead_period;
+        tla->ops_until_maintenance = std::min(tla->ops_until_reclaim, tla->ops_until_cleanup);
         ThreadLocalAllocatorView view{tla};
         // Before the owner is written: whoever sees the new owner sees that the number has changed, see search_all_slots_.
         std::atomic_ref{allocator->num_lives}.fetch_add(1, std::memory_order_relaxed);
@@ -151,23 +153,26 @@ namespace cuw4 {
     }
 
     inline void TlaRegistryView::maintain(ThreadLocalAllocator* tla) {
-        if (--tla->ops_until_reclaim == 0) [[unlikely]] {
-            reclaim_periodically_({allocator, tla});
-        }
-        if (--tla->ops_until_cleanup == 0) [[unlikely]] {
-            cleanup_periodically_({allocator, tla});
+        if (--tla->ops_until_maintenance == 0) [[unlikely]] {
+            maintain_periodically_({allocator, tla});
         }
     }
 
-    [[gnu::noinline]] inline void TlaRegistryView::reclaim_periodically_(TlaMemoryView view) {
+    [[gnu::noinline]] inline void TlaRegistryView::maintain_periodically_(TlaMemoryView view) {
         const ReclaimOptions& options = view.allocator->options.reclaim;
-        view.tla->ops_until_reclaim = options.retired_period;
-        view.reclaim(options.max_arenas_per_reclaim);
-    }
-
-    [[gnu::noinline]] inline void TlaRegistryView::cleanup_periodically_(TlaMemoryView view) {
-        view.tla->ops_until_cleanup = view.allocator->options.reclaim.dead_period;
-        TlaRegistryView{view.allocator}.cleanup();
+        ThreadLocalAllocator* tla = view.tla;
+        uint64 num_ops = std::min(tla->ops_until_reclaim, tla->ops_until_cleanup);
+        tla->ops_until_reclaim -= num_ops;
+        tla->ops_until_cleanup -= num_ops;
+        if (tla->ops_until_reclaim == 0) {
+            tla->ops_until_reclaim = options.retired_period;
+            view.reclaim(options.max_arenas_per_reclaim);
+        }
+        if (tla->ops_until_cleanup == 0) {
+            tla->ops_until_cleanup = options.dead_period;
+            TlaRegistryView{view.allocator}.cleanup();
+        }
+        tla->ops_until_maintenance = std::min(tla->ops_until_reclaim, tla->ops_until_cleanup);
     }
 
     inline bool TlaRegistryView::claim_(ThreadLocalAllocator* tla) {

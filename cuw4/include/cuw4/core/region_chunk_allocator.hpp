@@ -114,6 +114,8 @@ namespace cuw4 {
 
         // Chunk that contains the pointer, the pointer must belong to the rca. Does not tell if the chunk is in use.
         Chunk locate(const void* ptr) const;
+        // only the handle of the chunk, for the hot path
+        void* locate_handle(const void* ptr) const;
         bool owns(const void* ptr) const;
 
         // Region with the smallest chunks that fit the size, num_regions() if there is none.
@@ -147,6 +149,7 @@ namespace cuw4 {
         }
 
         Chunk chunk_(const ChunkLocation& location) const;
+        void* handle_(const ChunkLocation& location) const;
         bool commit_(const Chunk& chunk);
         void decommit_(const Chunk& chunk);
 

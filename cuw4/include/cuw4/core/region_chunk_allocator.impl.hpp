@@ -128,6 +128,15 @@ namespace cuw4 {
         return chunk_(rca->specs.locate((uint64)subptr(ptr, rca->regions)));
     }
 
+    inline void* RegionChunkAllocatorView::locate_handle(const void* ptr) const {
+        CUW4_ASSERT(owns(ptr), "pointer does not belong to the rca");
+        return handle_(rca->specs.locate((uint64)subptr(ptr, rca->regions)));
+    }
+
+    inline void* RegionChunkAllocatorView::handle_(const ChunkLocation& location) const {
+        return advance_ptr(rca->handles, (ptrdiff)(location.handle * conf_handle_size));
+    }
+
     inline bool RegionChunkAllocatorView::owns(const void* ptr) const {
         // pointers below the regions wrap around
         return (uintptr)ptr - (uintptr)rca->regions < rca->specs.regions_size();
@@ -153,7 +162,7 @@ namespace cuw4 {
         Chunk chunk{
             .memory = advance_ptr(rca->regions, (ptrdiff)specs.chunk_offset(location)),
             .size = intpow2(specs.chunk_size_log2(location.region)),
-            .handle = {advance_ptr(rca->handles, (ptrdiff)(location.handle * conf_handle_size)), conf_handle_size},
+            .handle = {handle_(location), conf_handle_size},
             .location = location,
         };
         if (rca->shadow) {
