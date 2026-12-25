@@ -30,8 +30,8 @@ namespace cuw4 {
     struct ArenaChunk {
         static constexpr uint64 alignment = 4096;
 
-        ArenaChunk(ArenaRoot* root, uint64 size, bool with_shadow = false)
-            : root{root}, size{size}, shadow(with_shadow ? size / conf_min_alignment : 0) {
+        ArenaChunk(ArenaRoot* root, uint64 size, bool with_shadow = false, uint32 group = 0)
+            : root{root}, size{size}, group{group}, shadow(with_shadow ? size / conf_min_alignment : 0) {
             memory = std::aligned_alloc(alignment, align(size, alignment));
             create_arena();
         }
@@ -48,6 +48,7 @@ namespace cuw4 {
             (void)FastArenaView::create(Memory::from(&arena), {
                 .owner = root,
                 .type = 1,
+                .group = group,
                 .memory = memory,
                 .memory_size = size,
                 .shadow = shadow.empty() ? Memory{} : Memory::from(shadow.data(), alloc_shadow_size(size)),
@@ -62,6 +63,7 @@ namespace cuw4 {
         FastArena arena;
         ArenaRoot* root;
         uint64 size;
+        uint32 group;
         std::vector<AllocRecord> shadow;
         void* memory{};
     };

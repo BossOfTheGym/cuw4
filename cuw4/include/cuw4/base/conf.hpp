@@ -32,6 +32,9 @@ namespace cuw4 {
     inline constexpr uint64 conf_max_splits_log2 = 4;
     inline constexpr uint64 conf_max_chunk_size_log2 = 30;
 
+    // arena stores: a group per chunk size is enough
+    inline constexpr uint64 conf_max_arena_groups = conf_max_regions;
+
     // Tunable constants.
 
     // name of the environment variable with the path to the config file
@@ -81,6 +84,12 @@ namespace cuw4 {
     inline constexpr uint64 conf_default_allocator_max_alignment_log2 = CUW4_ALLOCATOR_MAX_ALIGNMENT_LOG2;
     inline constexpr uint64 conf_default_allocator_cache_size_log2 = CUW4_ALLOCATOR_CACHE_SIZE_LOG2;
     inline constexpr uint64 conf_default_allocator_max_cached_chunk_size_log2 = CUW4_ALLOCATOR_MAX_CACHED_CHUNK_SIZE_LOG2;
+    inline constexpr std::string_view conf_default_allocator_chunk_order = CUW4_ALLOCATOR_CHUNK_ORDER;
+    static_assert(
+        conf_default_allocator_chunk_order == "none" || conf_default_allocator_chunk_order == "small_first"
+            || conf_default_allocator_chunk_order == "big_first",
+        "CUW4_ALLOCATOR_CHUNK_ORDER is not none, small_first or big_first"
+    );
 
     inline constexpr uint64 conf_default_reclaim_retired_period = CUW4_RECLAIM_RETIRED_PERIOD;
     inline constexpr uint64 conf_default_reclaim_dead_period = CUW4_RECLAIM_DEAD_PERIOD;

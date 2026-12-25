@@ -60,6 +60,7 @@ rejected "must be a word" 'ALLOCATOR_HEAP_SHARING="shared"'
 
 # by the compiler
 rejected "neither private nor shared" ALLOCATOR_HEAP_SHARING=both
+rejected "is not none, small_first or big_first" ALLOCATOR_CHUNK_ORDER=big
 rejected "defaults of [allocator]" ALLOCATOR_MAX_THREADS=0
 rejected "defaults of [allocator]" ALLOCATOR_SIZE_CUTOFF_LOG2=4
 rejected "defaults of [allocator]" ALLOCATOR_MAX_ALIGNMENT_LOG2=15
@@ -81,6 +82,7 @@ rejected "CUW4_GRAVEYARD_SLOTS is not in" GRAVEYARD_SLOTS=4294967297
 
 # the defaults of [allocator] may be greater if the least chunk is greater too
 accepted MIN_CHUNK_SIZE_LOG2=16 ALLOCATOR_SIZE_CUTOFF_LOG2=16 ALLOCATOR_MAX_ALIGNMENT_LOG2=16
+accepted ALLOCATOR_CHUNK_ORDER=big_first
 # an empty value is the standard one
 accepted ALLOCATOR_MAX_THREADS=
 diff "$root/cuw4.conf" "$build/cuw4/cuw4.conf" || fail "the installed config is not the standard one"

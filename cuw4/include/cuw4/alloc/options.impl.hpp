@@ -19,6 +19,7 @@ namespace cuw4 {
         visit("allocator", "max_alignment_log2", options.allocator.max_alignment_log2);
         visit("allocator", "cache_size_log2", options.allocator.cache_size_log2);
         visit("allocator", "max_cached_chunk_size_log2", options.allocator.max_cached_chunk_size_log2);
+        visit("allocator", "chunk_order", options.allocator.chunk_order);
 
         visit("reclaim", "retired_period", options.reclaim.retired_period);
         visit("reclaim", "dead_period", options.reclaim.dead_period);
@@ -68,6 +69,14 @@ namespace cuw4 {
             return false;
         }
         value = text == "shared" ? HeapSharing::Shared : HeapSharing::Private;
+        return true;
+    }
+
+    inline bool parse_value_(std::string_view text, ChunkOrder& value) {
+        if (text != "none" && text != "small_first" && text != "big_first") {
+            return false;
+        }
+        value = text == "none" ? ChunkOrder::None : text == "small_first" ? ChunkOrder::SmallFirst : ChunkOrder::BigFirst;
         return true;
     }
 

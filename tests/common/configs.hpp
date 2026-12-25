@@ -63,6 +63,7 @@ inline constexpr TestConfig test_configs[] = {
         "max_alignment_log2 = 14\n"
         "cache_size_log2 = 16\n"
         "max_cached_chunk_size_log2 = 15\n"
+        "chunk_order = small_first\n"
         "[rca]\n"
         "region_size_log2 = 24\n"
         "min_chunk_size_log2 = 14\n"
@@ -102,7 +103,7 @@ inline constexpr TestConfig test_configs[] = {
     },
     {
         "SharedDiagnostics",
-        "[allocator]\nheap_sharing = shared\n"
+        "[allocator]\nheap_sharing = shared\nchunk_order = big_first\n"
         "[rca]\n"
         "region_size_log2 = 25\n"
         "max_chunk_size_log2 = 23\n"

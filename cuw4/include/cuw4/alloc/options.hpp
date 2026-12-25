@@ -10,6 +10,7 @@
 
 #include <string_view>
 
+#include "cuw4/alloc/chunk_order.hpp"
 #include "cuw4/base/conf.hpp"
 #include "cuw4/base/typedefs.hpp"
 #include "cuw4/core/rca_config.hpp"
@@ -26,6 +27,11 @@ namespace cuw4 {
         uint64 max_alignment_log2{conf_default_allocator_max_alignment_log2};
         uint64 cache_size_log2{conf_default_allocator_cache_size_log2};
         uint64 max_cached_chunk_size_log2{conf_default_allocator_max_cached_chunk_size_log2};
+        ChunkOrder chunk_order{
+            conf_default_allocator_chunk_order == "small_first" ? ChunkOrder::SmallFirst
+            : conf_default_allocator_chunk_order == "big_first" ? ChunkOrder::BigFirst
+            : ChunkOrder::None
+        };
     };
 
     // [reclaim]

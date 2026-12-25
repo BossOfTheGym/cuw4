@@ -70,6 +70,7 @@ namespace cuw4 {
         uint32 id{};
         HeapSharing sharing{};
         uint64 max_chunk_size_log2[num_arena_categories]{};
+        uint64 num_arena_groups[num_arena_categories]{}; // see chunk_order.hpp
     };
 
     struct ThreadLocalAllocatorView {

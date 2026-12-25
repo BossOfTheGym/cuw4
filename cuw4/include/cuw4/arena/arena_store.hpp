@@ -8,6 +8,10 @@
 // * An arena that is reset must be the current one or extracted. So only the current arena may be empty, and an empty arena
 //   that nobody frees to anymore is never lost in a list.
 //
+// Groups: a store may be divided into groups, FastArena::group tells which one an arena belongs to. If the current arena cannot serve a
+// request the groups are tried in ascending order, a better fit in a later group does not matter. So arenas of the last groups starve,
+// become empty and are returned sooner. What the groups mean is up to the user of the store.
+//
 // Threads: everything is called by the owner thread. Stores use only the volatile cacheline of an arena, so other threads
 // may retire memory of the stored arenas meanwhile.
 //

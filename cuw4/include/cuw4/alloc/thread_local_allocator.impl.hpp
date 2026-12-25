@@ -18,8 +18,10 @@ namespace cuw4 {
         }
         for (uint32 i = 0; i < num_arena_categories; i++) {
             ArenaSet& set = tla->arenas[i];
-            if (!ArenaListView::create(Memory::from(&set.small))
-                || !StepSplitBinsView::create(Memory::from(&set.large), {.max_arena_size_log2 = config.max_chunk_size_log2[i]})) {
+            uint64 num_groups = config.num_arena_groups[i];
+            StepSplitBinsConfig bins_config{.max_arena_size_log2 = config.max_chunk_size_log2[i], .num_groups = num_groups};
+            if (!ArenaListView::create(Memory::from(&set.small), {.num_groups = num_groups})
+                || !StepSplitBinsView::create(Memory::from(&set.large), bins_config)) {
                 return {};
             }
         }

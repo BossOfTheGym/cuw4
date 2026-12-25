@@ -31,6 +31,10 @@ namespace {
         return value == HeapSharing::Private ? "private" : "shared";
     }
 
+    std::string to_text(ChunkOrder value) {
+        return value == ChunkOrder::None ? "none" : value == ChunkOrder::SmallFirst ? "small_first" : "big_first";
+    }
+
     std::string to_line(std::string_view section, std::string_view key, std::string_view value) {
         return std::string{section} + "/" + std::string{key} + " = " + std::string{value};
     }
@@ -98,6 +102,7 @@ namespace {
         "allocator/max_alignment_log2 = 12",
         "allocator/cache_size_log2 = 26",
         "allocator/max_cached_chunk_size_log2 = 30",
+        "allocator/chunk_order = none",
         "reclaim/retired_period = 64",
         "reclaim/dead_period = 1024",
         "reclaim/max_arenas_per_reclaim = 64",
@@ -165,14 +170,14 @@ TEST(Options, ConfigFilesListAllDefaults) {
 TEST(Options, EveryKeyIsParsed) {
     expect_valid(
         "[allocator]\nheap_sharing = shared\nmax_threads = 7\nsize_cutoff_log2 = 10\nmax_alignment_log2 = 16\n"
-        "cache_size_log2 = 0\nmax_cached_chunk_size_log2 = 20\n"
+        "cache_size_log2 = 0\nmax_cached_chunk_size_log2 = 20\nchunk_order = big_first\n"
         "[reclaim]\nretired_period = 1\ndead_period = 2\nmax_arenas_per_reclaim = 3\n"
         "[rca]\nregion_size_log2 = 30\nmin_chunk_size_log2 = 16\nmax_chunk_size_log2 = 22\nsplits_log2 = 3\nretain = on\n"
         "[rca_huge]\nenabled = on\npage_size_log2 = 21\nregion_size_log2 = 35\nmin_chunk_size_log2 = 25\n"
         "max_chunk_size_log2 = 28\nsplits_log2 = 1\nretain = off\n"
         "[diagnostics]\nalloc_shadow = on\nchunk_shadow = on\n",
         [](AllocatorOptions& options) {
-            options.allocator = {HeapSharing::Shared, 7, 10, 16, 0, 20};
+            options.allocator = {HeapSharing::Shared, 7, 10, 16, 0, 20, ChunkOrder::BigFirst};
             options.reclaim = {1, 2, 3};
             options.rca = {30, 16, 22, 3, 12, true};
             options.rca_huge = {true, {35, 25, 28, 1, 21, false}};
@@ -196,7 +201,7 @@ TEST(Options, BadValueKeepsDefault) {
     const char* lines[] = {
         "max_threads = ten", "max_threads = 10k", "max_threads = -1", "max_threads = +1", "max_threads = 0x10",
         "max_threads = 1.5", "max_threads = 1 2", "max_threads = 18446744073709551616", "heap_sharing = Shared",
-        "heap_sharing = on", "heap_sharing = private # comment",
+        "heap_sharing = on", "heap_sharing = private # comment", "chunk_order = small", "chunk_order = None", "chunk_order = 1",
     };
     for (std::string line : lines) {
         auto [options, warnings] = parse("[allocator]\n\n" + line + "\nsize_cutoff_log2 = 13\n");
@@ -297,20 +302,20 @@ TEST(Options, InvalidRcaSection) {
 TEST(Options, LimitsAreInclusive) {
     expect_valid(
         "[allocator]\nheap_sharing = private\nmax_threads = 1048576\nsize_cutoff_log2 = 21\nmax_alignment_log2 = 21\n"
-        "cache_size_log2 = 30\nmax_cached_chunk_size_log2 = 30\n"
+        "cache_size_log2 = 30\nmax_cached_chunk_size_log2 = 30\nchunk_order = none\n"
         "[rca]\nregion_size_log2 = 30\nmin_chunk_size_log2 = 21\nmax_chunk_size_log2 = 26\nsplits_log2 = 4\nretain = on\n",
         [](AllocatorOptions& options) {
-            options.allocator = {HeapSharing::Private, 1 << 20, 21, 21, 30, 30};
+            options.allocator = {HeapSharing::Private, 1 << 20, 21, 21, 30, 30, ChunkOrder::None};
             options.rca = {30, 21, 26, 4, 12, true};
         }
     );
     expect_valid(
         "[allocator]\nheap_sharing = private\nmax_threads = 1\nsize_cutoff_log2 = 5\nmax_alignment_log2 = 5\n"
-        "cache_size_log2 = 0\nmax_cached_chunk_size_log2 = 0\n"
+        "cache_size_log2 = 0\nmax_cached_chunk_size_log2 = 0\nchunk_order = small_first\n"
         "[rca]\nregion_size_log2 = " + to_text(conf_max_region_size_log2) + "\nmin_chunk_size_log2 = "
             + to_text(conf_min_chunk_size_log2) + "\nmax_chunk_size_log2 = 21\nsplits_log2 = 0\nretain = off\n",
         [](AllocatorOptions& options) {
-            options.allocator = {HeapSharing::Private, 1, 5, 5, 0, 0};
+            options.allocator = {HeapSharing::Private, 1, 5, 5, 0, 0, ChunkOrder::SmallFirst};
             options.rca = {conf_max_region_size_log2, conf_min_chunk_size_log2, 21, 0, 12, false};
         }
     );

@@ -7,12 +7,17 @@
 #include "cuw4/base/conf.hpp"
 
 namespace cuw4 {
-    inline ArenaListView ArenaListView::create(Memory memory) {
-        if (CUW4_FAILS(memory.fits<ArenaList>(), "invalid memory")) {
+    inline ArenaListView ArenaListView::create(Memory memory, const ArenaListConfig& config) {
+        if (CUW4_FAILS(memory.fits<ArenaList>(), "invalid memory") ||
+            CUW4_FAILS(config.num_groups && config.num_groups <= conf_max_arena_groups, "invalid number of groups")
+        ) {
             return {};
         }
         auto* list = new (memory.ptr) ArenaList{};
-        list_init(&list->spare);
+        list->num_groups = config.num_groups;
+        for (ListEntry& spare : list->spare) {
+            list_init(&spare);
+        }
         list_init(&list->exhausted);
         return {list};
     }
@@ -35,9 +40,18 @@ namespace cuw4 {
             }
         }
 
-        ListEntry* last = list->spare.prev; // do not try an arena twice
-        for (uint64 i = 0; i < conf_arena_list_probes && !list_empty(&list->spare); i++) {
-            FastArena* arena = entry_to_arena(list_pop_head(&list->spare));
+        for (uint64 group = 0; group < list->num_groups; group++) {
+            if (FastArena* arena = acquire_spare_(&list->spare[group], size, alignment)) {
+                return arena;
+            }
+        }
+        return nullptr;
+    }
+
+    inline FastArena* ArenaListView::acquire_spare_(ListEntry* spare, uint64 size, uint64 alignment) {
+        ListEntry* last = spare->prev; // do not try an arena twice
+        for (uint64 i = 0; i < conf_arena_list_probes && !list_empty(spare); i++) {
+            FastArena* arena = entry_to_arena(list_pop_head(spare));
             FastArenaView view{arena};
             if (view.can_allocate(size, alignment)) {
                 list->num_arenas--;
@@ -46,7 +60,7 @@ namespace cuw4 {
             if (arena_exhausted_(view, size)) {
                 list_push_head(&list->exhausted, &arena->list_entry);
             } else {
-                list_push_tail(&list->spare, &arena->list_entry);
+                list_push_tail(spare, &arena->list_entry);
             }
             if (&arena->list_entry == last) {
                 break;
@@ -56,8 +70,9 @@ namespace cuw4 {
     }
 
     inline void ArenaListView::release(FastArena* arena) {
+        CUW4_ASSERT(arena->group < list->num_groups, "invalid group of an arena");
         if (FastArena* spare = offer_current(list->current, arena)) {
-            list_push_head(&list->spare, &spare->list_entry);
+            list_push_head(&list->spare[spare->group], &spare->list_entry);
         }
         list->num_arenas++;
     }

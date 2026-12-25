@@ -378,6 +378,34 @@ TEST_P(TlaView, CacheIsDisabled) {
     user.deallocate(first, 1 << 14);
 }
 
+// Two chunks are partly used, the current one is full. Without the order the arena that fits better is taken.
+TEST_P(TlaView, ChunkOrder) {
+    constexpr uint64 small_chunk = 1 << 16;
+    struct Case {
+        ChunkOrder order;
+        uint64 small_remaining, big_remaining;
+        uint64 expected_chunk;
+    };
+    constexpr uint64 less = 12 << 10, more = 14 << 10;
+    for (Case c : {
+        Case{ChunkOrder::None, less, more, small_chunk}, Case{ChunkOrder::None, more, less, max_chunk},
+        Case{ChunkOrder::SmallFirst, less, more, small_chunk}, Case{ChunkOrder::SmallFirst, more, less, small_chunk},
+        Case{ChunkOrder::BigFirst, less, more, max_chunk}, Case{ChunkOrder::BigFirst, more, less, max_chunk},
+    }) {
+        AllocatorOptions options = TlaView::options();
+        options.allocator.chunk_order = c.order;
+        TestAllocator test{options};
+        TlaUser user = test.user();
+        // none of the next two has much more space than the first one, so it stays the current one
+        ASSERT_EQ(chunk_size(test.view, user.allocate((1 << 15) - less)), 1u << 15);
+        ASSERT_EQ(chunk_size(test.view, user.allocate(small_chunk - c.small_remaining)), small_chunk);
+        ASSERT_EQ(chunk_size(test.view, user.allocate(max_chunk - c.big_remaining)), max_chunk);
+        ASSERT_EQ(chunk_size(test.view, user.allocate(less)), 1u << 15);
+        EXPECT_EQ(chunk_size(test.view, user.allocate(10000)), c.expected_chunk)
+            << "order " << (int)c.order << ", " << c.small_remaining << " and " << c.big_remaining << " remain";
+    }
+}
+
 // If there are no chunks of the preferred size any other suitable size is used.
 TEST_P(TlaView, OtherSizesAreUsedWhenRegionIsExhausted) {
     TestAllocator test{options()};

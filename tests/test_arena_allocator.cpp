@@ -23,10 +23,12 @@ namespace {
         }
     }
 
+    template<uint64 num_arena_groups>
     struct ListTraits {
         using Store = ArenaList;
         using View = ArenaListView;
 
+        static constexpr uint64 num_groups = num_arena_groups;
         static constexpr uint64 max_arena_size = 1 << 21;
         static constexpr uint64 max_size = 1 << 14;
         // Whether arenas that are not the current one are found when the current one cannot serve a request. The contract does not
@@ -34,50 +36,62 @@ namespace {
         static constexpr bool finds_listed = true;
 
         static View create(Store* store) {
-            return View::create(Memory::from(store));
+            return View::create(Memory::from(store), {num_groups});
         }
 
         // everything except the current arena, the structure is verified by the way
         static std::vector<FastArena*> listed(Store& store) {
             std::vector<FastArena*> arenas;
-            append_list(arenas, &store.spare);
+            for (uint64 group = 0; group < num_groups; group++) {
+                uint64 first = arenas.size();
+                append_list(arenas, &store.spare[group]);
+                for (uint64 i = first; i < arenas.size(); i++) {
+                    EXPECT_EQ(arenas[i]->group, group);
+                }
+            }
             append_list(arenas, &store.exhausted);
             return arenas;
         }
 
         // verifies that a request was not rejected in vain
         static void check_rejected(Store& store, uint64 size, uint64 alignment) {
-            std::vector<FastArena*> spare;
-            append_list(spare, &store.spare);
-            if (spare.size() <= conf_arena_list_probes) {
-                for (FastArena* arena : spare) {
-                    EXPECT_FALSE(FastArenaView{arena}.can_allocate(size, alignment));
+            for (ListEntry& list : store.spare) {
+                std::vector<FastArena*> spare;
+                append_list(spare, &list);
+                if (spare.size() <= conf_arena_list_probes) {
+                    for (FastArena* arena : spare) {
+                        EXPECT_FALSE(FastArenaView{arena}.can_allocate(size, alignment));
+                    }
                 }
             }
         }
     };
 
-    template<uint64 max_arena_size_log2>
+    template<uint64 max_arena_size_log2, uint64 num_arena_groups>
     struct BinsTraits {
         using Store = StepSplitBins;
         using View = StepSplitBinsView;
 
+        static constexpr uint64 num_groups = num_arena_groups;
         static constexpr uint64 max_arena_size = 1 << 21; // arenas may be smaller than the maximum of the store
         static constexpr uint64 max_size = 1 << 20;
         static constexpr bool finds_listed = true;
 
         static View create(Store* store) {
-            return View::create(Memory::from(store), {max_arena_size_log2});
+            return View::create(Memory::from(store), {max_arena_size_log2, num_groups});
         }
 
         static std::vector<FastArena*> listed(Store& store) {
             std::vector<FastArena*> arenas;
-            for (uint64 bin = 0; bin < StepSplit::num_bins; bin++) {
-                uint64 first = arenas.size();
-                append_list(arenas, &store.bins[bin]);
-                EXPECT_EQ(store.present.get(bin), arenas.size() > first);
-                for (uint64 i = first; i < arenas.size(); i++) {
-                    EXPECT_EQ(store.step_split.bin(FastArenaView{arenas[i]}.remaining()), bin);
+            for (uint64 group = 0; group < num_groups; group++) {
+                for (uint64 bin = 0; bin < StepSplit::num_bins; bin++) {
+                    uint64 first = arenas.size();
+                    append_list(arenas, &store.bins[group][bin]);
+                    EXPECT_EQ(store.present[group].get(bin), arenas.size() > first);
+                    for (uint64 i = first; i < arenas.size(); i++) {
+                        EXPECT_EQ(store.step_split.bin(FastArenaView{arenas[i]}.remaining()), bin);
+                        EXPECT_EQ(arenas[i]->group, group);
+                    }
                 }
             }
             return arenas;
@@ -116,7 +130,8 @@ namespace {
     template<class T>
     struct ArenaAllocatorTest : testing::Test {
         FastArena* new_arena(uint64 size, bool with_shadow = false) {
-            return &chunks.emplace_back(std::make_unique<ArenaChunk>(&root, size, with_shadow))->arena;
+            auto group = (uint32)(chunks.size() % T::num_groups);
+            return &chunks.emplace_back(std::make_unique<ArenaChunk>(&root, size, with_shadow, group))->arena;
         }
 
         ArenaRoot root;
@@ -128,7 +143,7 @@ namespace {
     template<class T>
     using ArenaAllocatorDeathTest = ArenaAllocatorTest<T>;
 
-    using Stores = testing::Types<ListTraits, BinsTraits<21>, BinsTraits<30>>;
+    using Stores = testing::Types<ListTraits<1>, ListTraits<8>, BinsTraits<21, 1>, BinsTraits<30, 1>, BinsTraits<21, 8>>;
 }
 
 TYPED_TEST_SUITE(ArenaAllocatorTest, Stores);

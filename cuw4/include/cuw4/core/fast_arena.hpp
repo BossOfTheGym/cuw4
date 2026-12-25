@@ -53,6 +53,7 @@ namespace cuw4 {
         uint64 top{};
         uint64 freed{};
         FastArenaRange range{};
+        uint32 group{};              // for the store that keeps the arena, immutable
     };
 
     static_assert(sizeof(FastArena) == conf_handle_size && std::is_trivially_copyable_v<FastArena>);
@@ -61,6 +62,7 @@ namespace cuw4 {
     struct FastArenaConfig {
         void* owner{};        // aligned to conf_owner_alignment
         uint32 type{};        // less than ChunkHeader::num_types
+        uint32 group{};       // see arena_store.hpp
         void* memory{};       // aligned to conf_min_alignment
         uint64 memory_size{}; // multiple of conf_min_alignment, not greater than the maximum chunk size
         Memory shadow{};      // see alloc_shadow.hpp, empty if diagnostics are off

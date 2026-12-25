@@ -34,6 +34,7 @@ namespace cuw4 {
         arena->header = ChunkHeader::create(config.owner, config.type);
         arena->range = {config.memory, config.memory_size, shadow.records};
         arena->shared_range = arena->range;
+        arena->group = config.group;
         return {arena};
     }
 

@@ -254,9 +254,11 @@ namespace cuw4 {
     }
 
     inline FastArena* TlaMemoryView::create_arena_(const Chunk& chunk, ArenaType type) {
+        RegionChunkAllocatorView rca = AllocatorView{allocator}.rca(rca_kind(type.category));
         FastArenaView arena = FastArenaView::create(chunk.handle, {
             .owner = tla,
             .type = type.raw(),
+            .group = arena_group(allocator->options.allocator.chunk_order, chunk.location.region, rca.num_regions()),
             .memory = chunk.memory,
             .memory_size = chunk.size,
             .shadow = chunk.shadow,

@@ -86,9 +86,10 @@ namespace cuw4 {
         if (!created.load(std::memory_order_relaxed)) {
             ThreadLocalAllocatorConfig config{.id = pool.index(slot), .sharing = allocator->options.allocator.heap_sharing};
             for (uint32 i = 0; i < num_arena_categories; i++) {
-                // arenas of a disabled category are never used, any valid size is suitable
-                bool enabled = allocator->limits.max_alloc_size[i];
-                config.max_chunk_size_log2[i] = enabled ? intlog2(allocator->limits.max_alloc_size[i]) : conf_max_chunk_size_log2;
+                // arenas of a disabled category are never used, any valid values are suitable
+                RegionChunkAllocatorView rca = AllocatorView{allocator}.rca(rca_kind((ArenaCategory)i));
+                config.max_chunk_size_log2[i] = rca ? intlog2(rca.max_chunk_size()) : conf_max_chunk_size_log2;
+                config.num_arena_groups[i] = rca ? num_arena_groups(allocator->options.allocator.chunk_order, rca.num_regions()) : 1;
             }
             CUW4_CHECK(ThreadLocalAllocatorView::create({slot, sizeof(ThreadLocalAllocator)}, config), "cannot create a tla");
             // release: whoever sees the flag may access the lock
