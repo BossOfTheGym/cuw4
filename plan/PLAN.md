@@ -14,10 +14,18 @@ The coordinator is the session the owner talks to. It keeps its context small an
   status table. Send problems back to the same agent.
 - Deviations from `DESIGN.md` are fixed in `DESIGN.md`. Changes of `TASK.md` need the approval of the owner.
 - The repository is local, there is no remote. Talk to the owner in Russian, everything in the repository is in English.
+- Commits have no attribution lines, whatever the tool adds by default: `git log --format=%B | grep -ci co-authored` must give 0.
+- Tests by yourself, 3 - 4 minutes for all configs: in the worktree set `BUILD_ROOT=$PWD/build-coordinator JOBS=5 TEST_JOBS=3`, clone googletest once
+  (`git clone --depth 1 --branch v1.17.0 https://github.com/google/googletest.git $BUILD_ROOT/googletest-v1.17.0`; configs that start together would
+  clone it at the same time and fail), then run three chains in parallel: `tsan, clang`, `asan, nochecks`, `debug, static, release`, each config in its own
+  cgroup.
+- Benchmarks run alone on the machine, in a cgroup with `-p OOMPolicy=continue`, otherwise one failed scenario ends the whole run. Tell the owner
+  before a long run.
+- The machine has 31 GB of memory and no swap. It ran out of memory twice while tests were running, a program of the owner was killed.
 
 ## Rules for every agent
 
-1. Read `plan/TASK.md`, `plan/DESIGN.md` and your stage here. Read the cuw3 files listed in your stage. cuw3 is read-only.
+1. Read `plan/TASK.md`, `plan/DESIGN.md`, `plan/DESIGN_POOLS.md` (stages from 10 on) and your stage here. Read the cuw3 files listed in your stage. cuw3 is read-only.
 2. Work in your own worktree and branch, never in the main checkout:
    `git -C /home/pingas/Desktop/cuw4 worktree add /home/pingas/Desktop/cuw4-worktrees/<stage> -b stage/<stage> master`
 3. Stay inside the files of your stage. If you need a change elsewhere, make the minimal one and report it.
@@ -114,6 +122,35 @@ Branch `experiment/alignment-split`: arenas are divided by alignment as in cuw3.
 
 Decisions that are still up to the owner: `OPEN_QUESTIONS.md`.
 
+### 10-config
+Sections "Build-time config", "Minimum of 32 bytes" and "Cache of chunks" of `DESIGN_POOLS.md`. All comments, docs, tests and `cuw4.conf` that mention 16 bytes.
+
+### 10-benchmarks
+Only `benchmarks/`, runs in parallel with 10-config. No final numbers, only a check that everything works.
+- Speed with known lifetimes, see `OPEN_QUESTIONS.md`: most objects die soon, a few live long, 1, 4 and 12 threads. Column `cuw4+cat` for speed.
+- Random replacement of objects of 16 - 64 B and of 1 - 16 KiB, for speed and memory.
+
+### 11-shadow
+Section "Allocation shadow". Removes the old one completely, with its key and its tests. New tests: every kind of error, frees by several threads, records
+left from the previous use of a chunk.
+
+### 12-batch, 12-chunk-order
+In parallel. Sections "Batches" and "Order of chunks". Chunk order: measure `none` against the version before, and the three orders against each other
+in the memory scenarios.
+
+### 13-pools
+Branch `stage/13-pools`, **not merged into `master`**. The common part of "Pools": sizes, `SegmentChunkPool`, `SegmentPool`, common beginning of chunk handles,
+retire and reclaim through three levels, options. Tests of the components, also exhaustive ones for sizes and layout.
+
+### 14-pools-simple, 14-pools-grouped
+In parallel, branches `experiment/pools-simple` and `experiment/pools-grouped` from `stage/13-pools`. `PoolAllocator` in both variants, `list_internal` in the
+second one, connection to the tla. Full test matrix. Not merged.
+
+### 15-pools-comparison
+Runs alone on the machine. `master`, both branches, glibc, tcmalloc, tbbmalloc: all scenarios, the new ones included; powers of two alone against both sets;
+risks from `DESIGN_POOLS.md`. A report with a recommendation in `docs/` of both branches. **The owner chooses the variant**, then it is merged, docs are updated and
+final numbers are measured.
+
 ## Status
 
 | stage | state |
@@ -127,3 +164,9 @@ Decisions that are still up to the owner: `OPEN_QUESTIONS.md`.
 | 7-review | done |
 | 8-performance | done |
 | 9-alignment-experiment | done, not merged; result: keep the current design |
+| 10-config, 10-benchmarks | not started |
+| 11-shadow | not started |
+| 12-batch, 12-chunk-order | not started |
+| 13-pools | not started |
+| 14-pools-simple, 14-pools-grouped | not started |
+| 15-pools-comparison | not started |

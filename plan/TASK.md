@@ -22,7 +22,8 @@ A framework for building allocators rather than a single allocator.
 - Code style of cuw3: "pythonic C++". Data is separated from functionality: plain structs + views.
 - Objects are trivial, they are created and destroyed through static functions of their views.
 - Debug macros must not change control flow when they are disabled. Critical checks always stay enabled.
-- Compile definitions reach the code through a generated `config.hpp`.
+- Compile definitions reach the code through a generated `config.hpp`. Default values of the runtime config and the tunable constants can be set
+  when the library is built. They are collected in `conf.hpp`, components do not keep their own.
 
 ## Allocator
 
@@ -30,16 +31,44 @@ A framework for building allocators rather than a single allocator.
 - Interface: `allocate(size, alignment) -> ptr`, `deallocate(ptr, size, alignment)`. What was passed to allocate is passed
   to deallocate. Also a variant that returns a compact 16-byte handle: pointer 64 bits, size 48, alignment log2 8, reserved 8.
 - Any combination of size and alignment within the limits is supported. Limits can be queried: min/max allocation size,
-  min/max alignment. Min allocation is 16, min alignment is 16, max alignment is 4096 by default (configurable).
+  min/max alignment. Min allocation is 32, min alignment is 32, max alignment is 4096 by default (configurable).
   Max allocation is the largest chunk. Anything beyond the limits returns nullptr.
 - Categories: `general`, `short_term`, `long_term`. A category is nothing more than an additional set of arena allocators
   in the tla. The arena handle stores a type which tells what arena allocator the arena belongs to.
 - Alignment is handled by the arena: `top` is moved to the aligned address, skipped bytes go to the `freed` counter.
   So arenas are not divided by alignment. The small arena allocator uses a single list, step-split uses at most 128 lists.
   Size cutoff is a property of the outer allocator, not of the arena allocator.
+- Small allocations are served by pools, see below. `short_term` stays on arenas.
+- `alloc_batch(count, size, alignment)`: several equal allocations next to each other in one operation. Each of them is freed separately, by any
+  thread, as a usual allocation. One thread allocates, others free, nobody has to know who is the last.
+- The size of a chunk that a thread may keep in its cache is limited by the config, in addition to the total size.
+- Arenas (and pools later) can be grouped by the size of their chunks, with a preference for small or for big chunks. The chunks that are not
+  preferred starve, become empty and are given back sooner.
 - Contention splitting must not leak out of the rca interface.
 - Everything (allocator, metadata, all tlas, chunks) lives in one memory area.
 - Nothing in the allocator may call malloc, explicitly or implicitly. Only raw unbuffered read/write system calls for io.
+
+## Pools
+
+The rule "metadata is separate from memory" is given up for pools: handles of segments are at the beginning of a chunk.
+
+- `PoolAllocator` manages segment pools, `SegmentPool` manages the memory of a chunk of the rca, `SegmentChunkPool` gives out chunks
+  of one size from one segment. Reclamation goes the same way: chunk -> segment -> segment pool -> tla.
+- A chunk of the rca is divided into segments of equal size, 256 KiB for example. The handles of segments (128 bytes, two cachelines, the
+  second one is private to the owner) are at the beginning of the chunk, the number of a handle is the number of its segment. A segment that is
+  completely taken by handles is not used, a segment that is taken partly is used if at least one chunk fits.
+- Max alignment does not exceed the size of a segment.
+- Sizes are powers of two and half-steps (3/4 of a power of two). These are two separate sets, up to 16 sizes in each, the limit of each
+  is set in the config separately. An allocation goes to the smaller one of its two bins.
+- An empty segment can be used for another size. Segments never move between chunks of the rca. Full segments are in no list.
+- At most one freed allocation and at most one empty segment are cached. What other threads have freed is never cached.
+- Two variants are built in separate branches and compared, the owner chooses:
+  1. simple: a list of segments per size, segments of all chunks are mixed. A new segment is taken from the hot segment pool, the first one
+     in the list of pools.
+  2. grouped: in the list of every size the segments that belong to one chunk of the rca are a continuous range. A segment pool keeps the head
+     and the tail of its range for every size (2 sets x 16 sizes x 2 pointers = 512 bytes at the beginning of the chunk). List operations
+     on ranges are a separate component, `list_internal`.
+- Try powers of two alone and together with half-steps.
 
 ## Additional rca
 
@@ -72,9 +101,10 @@ A framework for building allocators rather than a single allocator.
 ## Diagnostics
 
 - Runtime mode, enabled in the config.
-- Arena shadow: every chunk has a shadow chunk with a record per allocation (relative address, size, in-use bit).
-  Detects invalid free, size mismatch and double free. If records run out nothing more can be allocated from the arena.
-  Assumed allocation size (defines the number of records) is configurable. The shadow lives in the same memory area.
+- Allocation shadow: every chunk has a table with a record of 8 bytes for every 32 bytes (min allocation) of the chunk. It is the same for arenas,
+  pools and batches. The place of a record follows from the address, so there is always a record and nothing is searched for. A record
+  keeps the exact size and the state. Detects invalid free, size mismatch and double free. Memory for the table is not economized.
+  The shadow lives in the same memory area.
 - Chunk shadow: tracker of chunk owners in the rca.
 
 ## Config

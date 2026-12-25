@@ -4,6 +4,8 @@ Interfaces below are the agreement between stages that are developed in parallel
 Private helpers are up to the author. If an interface turns out to be wrong, change it here in the same commit and say so
 in the report.
 
+This file describes what is built. What is going to be built is in `DESIGN_POOLS.md`: a stage that finishes a part of it moves that part here.
+
 ## Style
 
 - Namespace `cuw4`, macros `CUW4_*`. C++20, gcc and clang, no exceptions, no RTTI, no iostream, no allocation.

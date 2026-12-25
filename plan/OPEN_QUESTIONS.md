@@ -5,7 +5,7 @@ Numbers are from `docs/benchmarks.md`.
 
 | # | question | now | recommendation |
 | --- | --- | --- | --- |
-| 1 | reuse of arenas | only when completely empty | none, a change means another scheme |
+| 1 | reuse of arenas | only when completely empty | **decided**: pools for small allocations, see `DESIGN_POOLS.md` |
 | 2 | stopped process in a shared heap | others wait without a limit | keep |
 | 3 | size of the chunk cache | 64 MiB or as much as is in use | none |
 | 4 | `retain` by default | off | none |
@@ -21,6 +21,8 @@ An arena is used again only when everything in it is freed. This is the reason f
   they have their own category.
 
 Smaller chunks did not help with scaling. An improvement needs reuse of memory inside of an arena, so another scheme for small objects.
+
+Decided: pools, `DESIGN_POOLS.md`. Arenas stay for `short_term` and for sizes above the limit of pools.
 
 ## 2. Stopped process in a shared heap
 
@@ -60,6 +62,8 @@ the bandwidth of the memory is the limit (see question 1).
 
 What to do: add a speed scenario with known lifetimes to `benchmarks/speed.cpp`, most objects die soon and a few live long. Run it with 1, 4
 and 12 threads: cuw4 with categories and without them, glibc, tcmalloc, tbbmalloc.
+
+Planned as a part of the stage 10-benchmarks.
 
 - `run.py` uses the column `cuw4+cat` only for memory, speed needs it too.
 - Long-lived objects must be replaced from time to time, so that the amount of live memory stays constant. Without categories the
