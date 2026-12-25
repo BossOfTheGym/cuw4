@@ -1,0 +1,258 @@
+// Basic operations of the public interface.
+
+#include "cuw4/cuw4.hpp"
+
+#include <cstring>
+#include <iterator>
+#include <thread>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include "common/api.hpp"
+#include "common/fresh_process.hpp"
+#include "cuw4/base/bits.hpp"
+#include "cuw4/sys/huge_pages.hpp"
+
+using namespace cuw4;
+
+namespace {
+    using AllocFunction = void* (*)(uint64_t, uint64_t);
+
+    constexpr AllocFunction alloc_functions[] = {cuw4_alloc, cuw4_alloc_short_term, cuw4_alloc_long_term, cuw4_alloc_huge};
+
+    // The second rca has exactly one chunk.
+    constexpr const char* huge_config =
+        "[rca_huge]\n"
+        "enabled = on\n"
+        "page_size_log2 = 12\n"
+        "region_size_log2 = 22\n"
+        "min_chunk_size_log2 = 22\n"
+        "max_chunk_size_log2 = 22\n";
+
+    constexpr const char* diagnostics_config =
+        "[diagnostics]\n"
+        "arena_shadow = on\n"
+        "chunk_shadow = on\n";
+}
+
+TEST(Api, AnySizeAndAlignment) {
+    struct Allocation {
+        void* ptr;
+        uint64 size;
+        uint64 alignment;
+        int pattern;
+    };
+    std::vector<Allocation> allocations;
+    int pattern = 0;
+    for (AllocFunction alloc : {cuw4_alloc, cuw4_alloc_short_term, cuw4_alloc_long_term}) {
+        for (uint64 size : {1, 16, 100, 4096, 16384, 16385, 100000, 5000000}) {
+            for (uint64 alignment = 1; alignment <= cuw4_max_alignment(); alignment *= 2) {
+                void* ptr = alloc(size, alignment);
+                ASSERT_NE(ptr, nullptr);
+                ASSERT_TRUE(is_aligned((uintptr)ptr, alignment < 16 ? 16 : alignment));
+                std::memset(ptr, ++pattern, size);
+                allocations.push_back({ptr, size, alignment, pattern});
+            }
+        }
+    }
+    for (const Allocation& allocation : allocations) {
+        auto* data = (const uint8*)allocation.ptr;
+        ASSERT_EQ(data[0], (uint8)allocation.pattern);
+        ASSERT_EQ(std::memcmp(data, data + 1, allocation.size - 1), 0);
+        cuw4_free(allocation.ptr, allocation.size, allocation.alignment);
+    }
+}
+
+TEST(Api, Limits) {
+    EXPECT_EQ(cuw4_min_alloc_size(), 16u);
+    EXPECT_EQ(cuw4_min_alignment(), 16u);
+    EXPECT_EQ(cuw4_max_alignment(), 4096u);
+    EXPECT_EQ(cuw4_max_alloc_size(), 1u << 26);
+    EXPECT_EQ(cuw4_max_alloc_size_huge(), 0u);
+
+    void* ptr = cuw4_alloc(cuw4_max_alloc_size(), cuw4_max_alignment());
+    ASSERT_NE(ptr, nullptr);
+    ((char*)ptr)[cuw4_max_alloc_size() - 1] = 1;
+    cuw4_free(ptr, cuw4_max_alloc_size(), cuw4_max_alignment());
+}
+
+TEST(Api, RequestsOutOfLimits) {
+    EXPECT_EQ(cuw4_alloc(cuw4_max_alloc_size() + 1, 16), nullptr);
+    EXPECT_EQ(cuw4_alloc(~uint64{}, 16), nullptr);
+    EXPECT_EQ(cuw4_alloc(16, cuw4_max_alignment() * 2), nullptr);
+    EXPECT_EQ(cuw4_alloc(16, 0), nullptr);
+    EXPECT_EQ(cuw4_alloc(16, 48), nullptr);
+    EXPECT_EQ(cuw4_alloc_huge(16, 16), nullptr);
+}
+
+TEST(Api, NullAndZero) {
+    cuw4_free(nullptr, 100, 16);
+    cuw4_free_handle({});
+    void* first = cuw4_alloc(0, 16);
+    void* second = cuw4_alloc(0, 16);
+    ASSERT_TRUE(first && second);
+    EXPECT_NE(first, second);
+    cuw4_free(first, 0, 16);
+    cuw4_free(second, 0, 16);
+}
+
+TEST(Api, Handle) {
+    static_assert(sizeof(cuw4_handle) == 16);
+    cuw4_handle handle = cuw4_alloc_handle(100000, 1024);
+    ASSERT_NE(handle.ptr, nullptr);
+    EXPECT_TRUE(is_aligned((uintptr)handle.ptr, 1024));
+
+    // ptr:64, size:48, alignment_log2:8, reserved:8
+    uint64 words[2];
+    std::memcpy(words, &handle, sizeof(handle));
+    EXPECT_EQ(words[0], (uintptr)handle.ptr);
+    EXPECT_EQ(words[1], 100000 | uint64{10} << 48);
+
+    uint64 freed = thread_stats().freed.bytes;
+    cuw4_free_handle(handle);
+    EXPECT_EQ(thread_stats().freed.bytes - freed, 100000u);
+
+    handle = cuw4_alloc_handle(cuw4_max_alloc_size() + 1, 16);
+    std::memcpy(words, &handle, sizeof(handle));
+    EXPECT_EQ(words[0], 0u);
+    EXPECT_EQ(words[1], 0u);
+}
+
+TEST(Api, HugePageSizes) {
+    const HugePageSizes& expected = system_huge_page_sizes();
+    uint64_t sizes[HugePageSizes::capacity]{};
+    ASSERT_EQ(cuw4_huge_page_sizes(sizes, std::size(sizes)), expected.count);
+    for (uint64 i = 0; i < expected.count; i++) {
+        EXPECT_TRUE(expected.contains(sizes[i]));
+    }
+    uint64_t untouched = 77;
+    EXPECT_EQ(cuw4_huge_page_sizes(&untouched, 0), expected.count);
+    EXPECT_EQ(untouched, 77u);
+}
+
+TEST(Api, CategoriesHaveOwnChunks) {
+    expect_fresh_success(huge_config, [] {
+        JOB_CHECK(cuw4_max_alloc_size_huge() == 1 << 22);
+        void* ptrs[CUW4_NUM_CATEGORIES];
+        for (uint32 i = 0; i < CUW4_NUM_CATEGORIES; i++) {
+            ptrs[i] = alloc_functions[i](1000, 16);
+            JOB_CHECK(ptrs[i]);
+            for (uint32 other = 0; other < CUW4_NUM_CATEGORIES; other++) {
+                JOB_CHECK(thread_stats().chunks[other].count == (other <= i));
+            }
+        }
+        for (void* ptr : ptrs) {
+            cuw4_free(ptr, 1000, 16);
+        }
+        return true;
+    });
+}
+
+// Counters have different values, so none of them can be confused with another one.
+TEST(Api, Stats) {
+    expect_fresh_success(huge_config, [] {
+        cuw4_thread_stats_t empty = thread_stats();
+        JOB_CHECK(empty.allocated.count == 0 && empty.chunks[0].count == 0);
+        JOB_CHECK(allocator_stats().rca.num_regions == 0);
+
+        void* ptrs[5];
+        for (void*& ptr : ptrs) {
+            ptr = cuw4_alloc(100, 16);
+        }
+        void* large = cuw4_alloc_long_term(1 << 21, 16);
+        void* huge = cuw4_alloc_huge(100, 16);
+        JOB_CHECK(large && huge);
+        cuw4_free(ptrs[0], 100, 16);
+        cuw4_free(ptrs[1], 100, 16);
+        cuw4_free(large, 1 << 21, 16);
+        void* foreign = nullptr;
+        std::thread{[&] {
+            foreign = cuw4_alloc(300, 16);
+            cuw4_free(ptrs[2], 100, 16);
+        }}.join();
+        cuw4_free(foreign, 300, 16);
+        cuw4_reclaim();
+
+        cuw4_thread_stats_t stats = thread_stats();
+        JOB_CHECK(stats.allocated.count == 7 && stats.allocated.bytes == 6 * 112 + (1 << 21));
+        JOB_CHECK(stats.freed.count == 3 && stats.freed.bytes == 2 * 112 + (1 << 21));
+        JOB_CHECK(stats.freed_remotely.count == 1 && stats.freed_remotely.bytes == 304);
+        JOB_CHECK(stats.reclaimed.count == 1 && stats.reclaimed.bytes == 112);
+        JOB_CHECK(stats.chunks[CUW4_CATEGORY_GENERAL].count == 1 && stats.chunks[CUW4_CATEGORY_GENERAL].bytes == 1 << 21);
+        JOB_CHECK(stats.chunks[CUW4_CATEGORY_LONG_TERM].count == 0);
+        JOB_CHECK(stats.chunks[CUW4_CATEGORY_HUGE].count == 1 && stats.chunks[CUW4_CATEGORY_HUGE].bytes == 1 << 22);
+        JOB_CHECK(stats.cached_chunks.count == 0 && stats.postponed_arenas == 0);
+
+        cuw4_allocator_stats_t all = allocator_stats();
+        JOB_CHECK(all.rca.num_regions == 6 && all.rca_huge.num_regions == 1);
+        JOB_CHECK(all.rca.regions[0].total == 1 << 15 && all.rca.regions[0].used == 2 && all.rca.regions[0].committed == 2);
+        JOB_CHECK(all.rca_huge.regions[0].total == 1 && all.rca_huge.regions[0].used == 1);
+        JOB_CHECK(all.chunks[CUW4_CATEGORY_GENERAL].count == 2 && all.chunks[CUW4_CATEGORY_HUGE].count == 1);
+        JOB_CHECK(all.tlas_alive == 1 && all.tlas_dying + all.tlas_dead == 1 && all.tlas_free == 0 && all.tlas_corrupted == 0);
+        JOB_CHECK(all.abandoned_frees == 0);
+
+        // the memory of the dead thread is not in use anymore
+        cuw4_cleanup();
+        all = allocator_stats();
+        JOB_CHECK(all.tlas_alive == 1 && all.tlas_free == 1 && all.chunks[CUW4_CATEGORY_GENERAL].count == 1);
+        return true;
+    });
+}
+
+TEST(Api, ReclaimReturnsMemory) {
+    expect_fresh_success("", [] {
+        cuw4_reclaim();
+        cuw4_cleanup();
+        JOB_CHECK(allocator_stats().tlas_alive == 0);
+
+        void* ptr = cuw4_alloc(1 << 20, 16);
+        cuw4_free(ptr, 1 << 20, 16);
+        JOB_CHECK(used_chunks(allocator_stats().rca) == 1);
+        cuw4_reclaim();
+        JOB_CHECK(used_chunks(allocator_stats().rca) == 0);
+        return true;
+    });
+}
+
+TEST(Api, ConfigIsUsed) {
+    constexpr const char* config =
+        "[allocator]\n"
+        "max_alignment_log2 = 14\n"
+        "[rca]\n"
+        "max_chunk_size_log2 = 22\n"
+        "wrong_key = 1\n";
+    expect_fresh_success(config, [] {
+        JOB_CHECK(cuw4_max_alignment() == 1 << 14 && cuw4_max_alloc_size() == 1 << 22);
+        void* ptr = cuw4_alloc(1 << 22, 1 << 14);
+        JOB_CHECK(ptr && is_aligned((uintptr)ptr, 1 << 14));
+        JOB_CHECK(!cuw4_alloc((1 << 22) + 1, 16) && !cuw4_alloc(16, 1 << 15));
+        cuw4_free(ptr, 1 << 22, 1 << 14);
+        return true;
+    }, "unknown key");
+}
+
+TEST(Api, InvalidFree) {
+    static char foreign[64];
+    expect_fresh_death("", [] { cuw4_free(foreign, 16, 1); }, "invalid free");
+    expect_fresh_death("", [] {
+        (void)cuw4_alloc(16, 16);
+        cuw4_free(foreign, 16, 1);
+    }, "does not belong to the allocator");
+}
+
+TEST(Api, Diagnostics) {
+    expect_fresh_death(diagnostics_config, [] {
+        void* ptr = cuw4_alloc(100, 16);
+        (void)cuw4_alloc(100, 16);
+        cuw4_free(ptr, 100, 16);
+        cuw4_free(ptr, 100, 16);
+    }, "double free");
+    expect_fresh_death(diagnostics_config, [] { cuw4_free(cuw4_alloc(100, 16), 200, 16); }, "size");
+    expect_fresh_success(diagnostics_config, [] {
+        for (int i = 0; i < 1000; i++) {
+            cuw4_free(cuw4_alloc(i, 16), i, 16);
+        }
+        return true;
+    });
+}
