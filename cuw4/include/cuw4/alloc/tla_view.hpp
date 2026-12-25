@@ -50,8 +50,11 @@ namespace cuw4 {
             return allocator && tla;
         }
 
+        // gcc ignores noinline if only the definition has it
         template<class ArenasView>
-        static void* allocate_slow_(TlaMemoryView view, ArenasView arenas, ArenaType type, uint64 size, uint64 alignment);
+        [[gnu::noinline]] static void* allocate_slow_(
+            TlaMemoryView view, ArenasView arenas, ArenaType type, uint64 size, uint64 alignment
+        );
         template<class ArenasView>
         void* allocate_from_new_(ArenasView arenas, ArenaType type, uint64 size, uint64 alignment);
 

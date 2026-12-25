@@ -93,6 +93,20 @@ TEST_P(AllocatorTest, CreateWithDefaults) {
     EXPECT_EQ(user.allocate(1000, 16, ArenaCategory::Huge), nullptr);
 }
 
+TEST(Allocator, AllowedRequests) {
+    AllocatorOptions options = small_options();
+    options.rca_huge.enabled = false;
+    TestAllocator test{options};
+    const AllocatorLimits& limits = test.view.limits();
+    EXPECT_TRUE(limits.allow(ArenaCategory::General, 1, 1));
+    EXPECT_TRUE(limits.allow(ArenaCategory::LongTerm, 1 << 21, 1 << 12));
+    EXPECT_FALSE(limits.allow(ArenaCategory::General, (1 << 21) + 1, 16));
+    EXPECT_FALSE(limits.allow(ArenaCategory::General, 16, 1 << 13));
+    EXPECT_FALSE(limits.allow(ArenaCategory::General, 16, 0));
+    EXPECT_FALSE(limits.allow(ArenaCategory::General, 16, 48));
+    EXPECT_FALSE(limits.allow(ArenaCategory::Huge, 1, 16));
+}
+
 TEST(Allocator, InvalidOptionsAreReplaced) {
     AllocatorOptions options;
     options.rca.max_chunk_size_log2 = 40;

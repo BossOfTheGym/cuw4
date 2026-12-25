@@ -21,8 +21,9 @@ namespace cuw4 {
         counter_sub(stats.bytes, bytes);
     }
 
+    // always_inline: otherwise everything the function captures is passed through memory
     template<class Function>
-    auto TlaMemoryView::with_arenas_(ArenaType type, Function&& function) {
+    [[gnu::always_inline]] inline auto TlaMemoryView::with_arenas_(ArenaType type, Function&& function) {
         ArenaSet& set = tla->arenas[(uint32)type.category];
         return type.kind == ArenaKind::Small
             ? function(ArenaAllocatorView<ArenaListView>{{&set.small}})
@@ -32,7 +33,7 @@ namespace cuw4 {
     inline void* TlaMemoryView::allocate(ArenaCategory category, uint64 size, uint64 alignment) {
         const AllocatorLimits& limits = allocator->limits;
         size = size ? size : 1;
-        if (size > limits.max_alloc_size[(uint32)category] || alignment > limits.max_alignment || !is_alignment(alignment)) [[unlikely]] {
+        if (!limits.allow(category, size, alignment)) [[unlikely]] {
             return nullptr;
         }
 
@@ -50,7 +51,7 @@ namespace cuw4 {
 
     // Static: a view whose address is taken would have to live in memory, that is a cost for the hot path.
     template<class ArenasView>
-    [[gnu::noinline]] void* TlaMemoryView::allocate_slow_(
+    void* TlaMemoryView::allocate_slow_(
         TlaMemoryView view, ArenasView arenas, ArenaType type, uint64 size, uint64 alignment
     ) {
         if (view.reclaim(view.allocator->options.reclaim.max_arenas_per_reclaim)) {

@@ -61,6 +61,10 @@ namespace cuw4 {
         return layout;
     }
 
+    inline bool AllocatorLimits::allow(ArenaCategory category, uint64 size, uint64 alignment) const {
+        return size <= max_alloc_size[(uint32)category] && alignment <= max_alignment && is_alignment(alignment);
+    }
+
     inline AllocatorView AllocatorView::create(const AllocatorOptions& options, Allocator* prev_abandoned) {
         AllocatorOptions valid_options = options;
         validate_options(valid_options);

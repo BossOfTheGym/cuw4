@@ -61,6 +61,7 @@ namespace cuw4 {
     // One thread with a tla does what the public functions do.
     struct TlaUser {
         void* allocate(uint64 size, uint64 alignment = 16, ArenaCategory category = ArenaCategory::General) {
+            CUW4_CHECK(view.tla, "a thread without a tla cannot allocate");
             TlaOperationScope scope{view.tla};
             void* ptr = view.allocate(category, size, alignment);
             TlaRegistryView{view.allocator}.maintain(view.tla);
