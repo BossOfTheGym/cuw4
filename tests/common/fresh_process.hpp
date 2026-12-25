@@ -6,6 +6,7 @@
 #include <string>
 #include <string_view>
 
+#include <fcntl.h>
 #include <gtest/gtest.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -22,12 +23,22 @@ inline void set_config(std::string_view text) {
     setenv("CUW4_CONFIG", ("/proc/self/fd/" + std::to_string(fd)).c_str(), 1);
 }
 
+// If a test takes too much memory the system must kill it and not something else. Inherited by children.
+inline void volunteer_for_oom_killer() {
+    int fd = open("/proc/self/oom_score_adj", O_WRONLY | O_CLOEXEC);
+    if (fd < 0 || write(fd, "1000", 4) != 4) {
+        std::abort();
+    }
+    close(fd);
+}
+
 // Runs the job in a fresh process, it returns true on success. gtest macros do not work there. stderr must match the pattern.
 template<class Job>
 void expect_fresh_success(std::string_view config, Job&& job, const char* stderr_pattern = "^$") {
     GTEST_FLAG_SET(death_test_style, "threadsafe");
     EXPECT_EXIT(
         {
+            volunteer_for_oom_killer();
             set_config(config);
             _exit(job() ? 0 : 1);
         },
@@ -41,6 +52,7 @@ void expect_fresh_death(std::string_view config, Job&& job, const char* stderr_p
     GTEST_FLAG_SET(death_test_style, "threadsafe");
     EXPECT_EXIT(
         {
+            volunteer_for_oom_killer();
             set_config(config);
             job();
             _exit(0);
