@@ -48,6 +48,11 @@ namespace cuw4 {
             munmap(ptr, size);
             return {};
         }
+        // Otherwise a core dump of one process allocates every page of the range, and other processes keep them.
+        if (sharing == HeapSharing::Shared && madvise(ptr, size, MADV_DONTDUMP) != 0) {
+            munmap(ptr, size);
+            return {};
+        }
         return {ptr, size};
     }
 

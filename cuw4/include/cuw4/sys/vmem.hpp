@@ -4,6 +4,7 @@
 // * private: a forked child gets a copy of the memory. Only committed memory is accessible.
 // * shared: a forked child shares the memory. Protection is a property of a process, so it cannot be used to track commits
 //   made by other processes: the whole range is always accessible, commit does nothing, decommit gives the memory back.
+//   For the same reason it is excluded from core dumps: to write one, the system would allocate the whole range.
 //
 // Ranges passed to commit, decommit, advise and populate must be aligned to the page. Memory is zeroed when it is committed for the
 // first time and when it is committed after decommit. Functions that return bool return false on failure, errno tells the reason.
