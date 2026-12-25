@@ -56,7 +56,6 @@ namespace {
         Allocation items[capacity]{};
     };
 
-    // The queue is never full of nothing: the consumer waits until the producer is done.
     void produce(Channel& channel, RequestSource source, uint64 num_allocations) {
         for (uint64 i = 0; i < num_allocations; i++) {
             Allocation allocation = source.allocate();

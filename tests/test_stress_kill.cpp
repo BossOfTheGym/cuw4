@@ -49,27 +49,25 @@ namespace {
         return owned;
     }
 
+    // Killed processes leave many slots that are not used anymore, each cleanup inspects only one.
+    void visit_all_slots() {
+        cuw4_allocator_stats_t stats = allocator_stats();
+        cleanup_all((uint32)(stats.tlas_free + stats.tlas_alive + stats.tlas_dying + stats.tlas_dead + stats.tlas_corrupted));
+    }
+
     // Chunks that belong neither to the rca nor to any tla.
     int64 lost_chunks(const cuw4_allocator_stats_t& stats) {
         return (int64)used_chunks(stats) - (int64)owned_chunks(stats);
     }
 
-    struct StressKill : testing::TestWithParam<const char*> {};
-}
-
-INSTANTIATE_TEST_SUITE_P(Diagnostics, StressKill, testing::Values("", CUW4_TEST_DIAGNOSTICS), [](const auto& info) {
-    return *info.param ? "On" : "Off";
-});
-
-TEST_P(StressKill, SurvivorsContinue) {
-    expect_fresh_success(std::string{kill_config} + GetParam(), [] {
+    bool kill_processes(uint64 heap) {
         start_watchdog();
         constexpr uint64 size_limit = 1 << 18;
         constexpr uint num_processes = 3;
         // tsan takes synchronization through another process for a race, a process with one thread has nothing to be confused with
         constexpr uint num_survivors = conf_tsan_enabled ? 1 : 3;
         constexpr uint num_process_threads = conf_tsan_enabled ? 1 : 2;
-        const uint64 min_rounds = 30 * test_scale();
+        constexpr uint64 min_rounds = 30;
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{60};
 
         LiveTable* table = LiveTable::create();
@@ -88,7 +86,7 @@ TEST_P(StressKill, SurvivorsContinue) {
             });
         }
 
-        Random random{42};
+        Random random{heap + 42};
         uint64 num_killed_threads = 0;
         uint64 num_forgotten = 0;
         // whether something is killed in the middle of an operation depends on the scheduler, it has to happen at least once
@@ -145,7 +143,7 @@ TEST_P(StressKill, SurvivorsContinue) {
             survivor.join();
         }
         table->drain();
-        cleanup_all(1024);
+        visit_all_slots();
         cuw4_reclaim();
 
         cuw4_allocator_stats_t stats = allocator_stats();
@@ -165,13 +163,26 @@ TEST_P(StressKill, SurvivorsContinue) {
             JOB_REQUIRE(thread_stats().allocated.count != 0);
         });
         table->drain();
-        cleanup_all(1024);
+        visit_all_slots();
         cuw4_reclaim();
         cuw4_allocator_stats_t last_stats = allocator_stats();
         JOB_CHECK(last_stats.tlas_corrupted == stats.tlas_corrupted && last_stats.tlas_dead <= stats.tlas_dead);
         JOB_CHECK(used_chunks(last_stats) <= used_chunks(stats));
         return true;
-    });
+    }
+
+    struct StressKill : testing::TestWithParam<const char*> {};
+}
+
+INSTANTIATE_TEST_SUITE_P(Diagnostics, StressKill, testing::Values("", CUW4_TEST_DIAGNOSTICS), [](const auto& info) {
+    return *info.param ? "On" : "Off";
+});
+
+TEST_P(StressKill, SurvivorsContinue) {
+    // Every round leaves corrupted tlas, so the number of rounds with one heap is limited.
+    for (uint64 heap = 0; heap < test_scale(); heap++) {
+        expect_fresh_success(std::string{kill_config} + GetParam(), [&] { return kill_processes(heap); });
+    }
 }
 
 namespace {
@@ -221,6 +232,15 @@ INSTANTIATE_TEST_SUITE_P(Scenario, KillEveryPoint, testing::Values(
         // there may be none after several losses
         return true;
     }},
+    // the last allocation cleans up after all dead threads and fails, chunks of the previous processes are not freed
+    Scenario{"exhaust_and_cleanup", leave_orphan, [](Allocation& allocation) {
+        cuw4_free(allocation.ptr, allocation.size, allocation.alignment);
+        bool failed = false;
+        for (uint32 i = 0; i < 3; i++) {
+            failed = !cuw4_alloc_huge(1 << 22, 16);
+        }
+        return failed;
+    }},
     Scenario{"free_memory_of_parent", leave_allocation, [](Allocation& allocation) {
         cuw4_free(allocation.ptr, allocation.size, allocation.alignment);
         return true;
@@ -253,7 +273,7 @@ TEST_P(KillEveryPoint, LossIsLimited) {
 
         const uint64 num_points = std::clamp<uint64>(2 * max_total_steps * test_scale() / total_steps, 10, total_steps);
         for (uint64 i = 0; i < num_points; i++) {
-            cleanup_all(16);
+            visit_all_slots();
             cuw4_reclaim();
             cuw4_allocator_stats_t before = allocator_stats();
             scenario.prepare(allocation);
@@ -266,7 +286,7 @@ TEST_P(KillEveryPoint, LossIsLimited) {
             Allocation own = Allocation::create(CUW4_CATEGORY_GENERAL, 1000, 16, 7);
             JOB_CHECK(own);
             own.destroy();
-            cleanup_all((uint32)(allocator_stats().tlas_corrupted + allocator_stats().tlas_dead + 16));
+            visit_all_slots();
             cuw4_reclaim();
             cuw4_allocator_stats_t after = allocator_stats();
             JOB_CHECK(after.tlas_alive == 1 && after.tlas_dying == 0);
