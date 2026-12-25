@@ -46,3 +46,22 @@ If the pool of hugetlb pages is empty, it returns null. The alternative is to ta
 ## 6. Static library in C-only CMake projects
 
 The static library needs the C++ runtime, so it does not link if a project enables only C. README describes what to do.
+
+# Ideas to check
+
+## Speed with known lifetimes
+
+`cuw4_alloc_short_term` and `cuw4_alloc_long_term` were measured only for memory (`lifetimes`: peak of 74 MiB instead of 4224), not for
+speed.
+
+Guess: if short-lived objects are kept apart from long-lived ones, their arenas become completely empty sooner and are used again while
+their memory is still in the cache of the processor. So categories should make allocation faster too, mostly with many threads, where
+the bandwidth of the memory is the limit (see question 1).
+
+What to do: add a speed scenario with known lifetimes to `benchmarks/speed.cpp`, most objects die soon and a few live long. Run it with 1, 4
+and 12 threads: cuw4 with categories and without them, glibc, tcmalloc, tbbmalloc.
+
+- `run.py` uses the column `cuw4+cat` only for memory, speed needs it too.
+- Long-lived objects must be replaced from time to time, so that the amount of live memory stays constant. Without categories the
+  memory still grows many times over it, so a memory limit for the run is needed.
+- If the guess is right, it is an answer to question 1 for programs that know the lifetimes: no other scheme is needed for them.
