@@ -176,6 +176,8 @@ Profile as in 10-perf: which of the problems found there are gone, are there new
 A report with a recommendation in `docs/` of the branches. **The owner chooses the variant**, then it is merged, docs are updated and
 final numbers are measured.
 - `moderate-random` with 4 threads and `tiny-random` differed up to 2 times between short runs on a loaded machine. Find out why before the final numbers.
+- `small-fan-out` is not comparable with `small-pipe`: it sums the time of both sides. With a model allocator one word per 2 MiB was only 15 - 25 % slower
+  than one per 256 KiB, so the machine has to be idle. cuw3 takes 2 - 3 GiB there.
 - `lifetimes` in `full` mode needs more than 4 GiB: use 9 GiB as in `docs/benchmarks.md`, or `--live 48`.
 
 ## Status
@@ -193,7 +195,7 @@ final numbers are measured.
 | 9-alignment-experiment | done, not merged; result: keep the current design |
 | 10-config | in progress |
 | 10-benchmarks | done |
-| 11-benchmarks | in progress |
+| 11-benchmarks | done |
 | 10-perf | not started |
 | 11-shadow | not started |
 | 12-batch, 12-chunk-order | not started |
