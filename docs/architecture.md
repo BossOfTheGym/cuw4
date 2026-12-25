@@ -71,7 +71,8 @@ the contract, `file.impl.hpp` contains definitions.
 
 Every category has two arena allocators. `small` serves requests whose size and alignment are both at most 16 KiB
 (`size_cutoff_log2`), `large` serves the rest. They differ in their stores: `small` has a plain list and tries a few
-arenas, `large` sorts arenas by the space that is left.
+arenas, `large` sorts arenas by the space that is left. With `chunk_order` a store has a separate list or a separate set of bins
+for every chunk size.
 
 There are two rcas. The main one serves all categories except `huge`. The second one, `rca_huge`, is off by default and
 has its own chunk sizes and page size.
@@ -81,7 +82,7 @@ has its own chunk sizes and page size.
 1. If the thread has no tla it gets one: a tla of a dead thread if there is any, otherwise a new one.
 2. The category, the size and the alignment select an arena allocator of the tla.
 3. The current arena of its store is tried first. Usually it has space, then nothing else happens.
-4. Otherwise the store looks for another arena.
+4. Otherwise the store looks for another arena. With `chunk_order` arenas in small or in big chunks are tried first.
 5. Otherwise the tla reclaims what other threads have retired and tries again.
 6. Otherwise a new arena is created in a chunk, taken from the cache of the tla or from the rca. The preferred size of
    the chunk is 1/64 of the memory that the category already has in this tla, but at least the smallest one. A small

@@ -22,7 +22,7 @@ the one that is tried first, and keeps the other ones as it likes. It provides f
 
 The function `offer_current` decides in `release` which arena is the current one. Use it: it never replaces an empty
 arena, this is a part of the contract. The list entry for the store is in the arena itself, `FastArena::list_entry`, so
-a store allocates nothing.
+a store allocates nothing. `FastArena::group` is for stores that prefer some arenas to others, this one ignores it.
 
 `cuw4/include/cuw4/arena/first_fit_arenas.hpp`:
 
@@ -137,6 +137,7 @@ header there and describe the store next to `ListTraits`:
         using Store = FirstFitArenas;
         using View = FirstFitArenasView;
 
+        static constexpr uint64 num_groups = 1;
         static constexpr uint64 max_arena_size = 1 << 21;
         static constexpr uint64 max_size = 1 << 14;
         static constexpr bool finds_listed = true;
@@ -164,7 +165,7 @@ header there and describe the store next to `ListTraits`:
 Add it to the list of tested stores:
 
 ```cpp
-    using Stores = testing::Types<ListTraits, FirstFitTraits, BinsTraits<21>, BinsTraits<30>>;
+    using Stores = testing::Types<ListTraits<1>, ListTraits<8>, FirstFitTraits, BinsTraits<21, 1>, BinsTraits<30, 1>, BinsTraits<21, 8>>;
 ```
 
 ```sh
@@ -207,9 +208,9 @@ and kind. In `arena_category.hpp` add a kind and increment the number of kinds:
 created even if it looks like it has nothing to initialize:
 
 ```cpp
-            if (!ArenaListView::create(Memory::from(&set.small))
+            if (!ArenaListView::create(Memory::from(&set.small), {.num_groups = num_groups})
                 || !FirstFitArenasView::create(Memory::from(&set.tiny))
-                || !StepSplitBinsView::create(Memory::from(&set.large), {.max_arena_size_log2 = config.max_chunk_size_log2[i]})) {
+                || !StepSplitBinsView::create(Memory::from(&set.large), bins_config)) {
                 return {};
             }
 ```

@@ -1,6 +1,6 @@
 # cuw4: design of the second iteration
 
-Batches, order of chunks, pools. Agreed with the owner on 2026-12-26. What is built has moved to `DESIGN.md`, the allocation shadow is there too.
+Batches and pools. Agreed with the owner on 2026-12-26. What is built has moved to `DESIGN.md`: the allocation shadow, the order of chunks.
 Requirements are in `TASK.md`, stages in `PLAN.md`.
 
 **(c)** marks a decision of the coordinator that the owner has not confirmed explicitly. It may be changed if there is a reason, with a note
@@ -21,19 +21,9 @@ nullptr if the whole batch does not fit into the greatest chunk (mind the overfl
 - Checked on `master` 08dc312: arenas already allow to free an allocation in parts, also by different threads. The allocation shadow has
   a record for every part.
 
-## Order of chunks
-
-Arena stores group arenas by the size of their chunks: an index of the size in the handle of the arena, lists per index, a bitmask of the
-indexes that have arenas. Key in `[allocator]`, (c) `chunk_order = none | small_first | big_first`.
-
-- `ArenaList`: a spare list per index.
-- `StepSplitBins`: (c) the size of the chunk is more important than the best fit, otherwise nothing starves. Costs up to 8 x 121 lists, about 15 KiB per
-  category and thread.
-- The current arena is still tried first.
-- (c) Default `none`. It goes to `master` if `none` is not slower than before, otherwise it stays in a branch.
-- Pools may use the same order for their segment pools later.
-
 ## Pools
+
+Pools may use the order of chunks for their segment pools later.
 
 ### Terms
 

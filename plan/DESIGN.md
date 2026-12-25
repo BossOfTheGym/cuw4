@@ -156,11 +156,11 @@ Rewrite the explanation from cuw3: short, structured, complete.
 ### fast arena, `core/fast_arena.hpp`
 
 `FastArena` is 128 bytes and lives in the chunk handle. Read-mostly cacheline: header, retire word, next retired, range.
-Volatile cacheline: list entry, `top`, `freed`, range. The range (memory, size, records of the shadow, nullptr when diagnostics are off) is
+Volatile cacheline: list entry, `top`, `freed`, range, `group` (for the store that keeps the arena, immutable). The range (memory, size, records of the shadow, nullptr when diagnostics are off) is
 immutable and stored twice, so the owner and the threads that retire memory do not share a cacheline.
 
 ```cpp
-struct FastArenaConfig { void* owner; uint32 type; void* memory; uint64 memory_size; Memory shadow; };
+struct FastArenaConfig { void* owner; uint32 type; uint32 group; void* memory; uint64 memory_size; Memory shadow; };
 
 void* allocate(uint64 size, uint64 alignment); // nullptr if it does not fit
 bool can_allocate(uint64 size, uint64 alignment) const;
@@ -302,14 +302,18 @@ FastArena* current() const;
 uint64 num_arenas() const;
 ```
 
-- `arena/arena_list.hpp`, `ArenaList`: current arena + spare list + exhausted list. No cutoff, no alignment. The head of the spare
-  list is probed a bounded number of times, arenas probed in vain go to the tail so that they do not hide the others.
+- `arena/arena_list.hpp`, `ArenaList`: current arena + spare list per group + exhausted list. No cutoff, no alignment. The head of every
+  spare list is probed a bounded number of times, arenas probed in vain go to the tail so that they do not hide the others.
   An arena goes to the exhausted list if the request is more than twice its remaining size.
 - `arena/step_split.hpp`: pure math, size <-> bin index, short explanation from cuw3 with a diagram.
   8 splits, 14 steps + zero step + 1 = 121 bins for any max chunk size of at least 2 MiB (every second bin of the first two steps is never used then). The size is given to
   `StepSplitBinsView::create`.
-- `arena/step_split_bins.hpp`, `StepSplitBins`: current arena + bins + bitmap. Search uses the worst case
+- `arena/step_split_bins.hpp`, `StepSplitBins`: current arena + bins and their bitmap per group. Search uses the worst case
   `size + alignment - conf_min_alignment` if `alignment > conf_min_alignment`, so a found bin always satisfies the request.
+- Groups: `FastArena::group < num_groups`, the number is given to `create` of the store, at most `conf_max_arena_groups` (8). If the
+  current arena cannot serve a request the groups are tried in ascending order. The group is more important than the best fit, otherwise
+  nothing starves. Stores do not know what a group means, the tla decides, see `alloc/chunk_order.hpp`.
+  There is no bitmask of groups that have arenas: the bitmaps of all groups take two cachelines, the heads of the spare lists too.
 - `arena/arena_allocator.hpp`, `ArenaAllocatorView<StoreView>`:
 
 ```cpp
@@ -337,7 +341,7 @@ the smallest chunk size of the enabled rcas.
 
 | section | keys (default) |
 | --- | --- |
-| `[allocator]` | `heap_sharing` (private), `max_threads` (1024), `size_cutoff_log2` (14), `max_alignment_log2` (12), `cache_size_log2` (26), `max_cached_chunk_size_log2` (30, no limit) |
+| `[allocator]` | `heap_sharing` (private), `max_threads` (1024), `size_cutoff_log2` (14), `max_alignment_log2` (12), `cache_size_log2` (26), `max_cached_chunk_size_log2` (30, no limit), `chunk_order` (none) |
 | `[reclaim]` | `retired_period` (64), `dead_period` (1024), `max_arenas_per_reclaim` (64) |
 | `[rca]` | `region_size_log2` (36), `min_chunk_size_log2` (21), `max_chunk_size_log2` (26), `splits_log2` (4), `retain` (off) |
 | `[rca_huge]` | `enabled` (off), `page_size_log2` (30), `region_size_log2` (36), `min_chunk_size_log2` (30), `max_chunk_size_log2` (30), `splits_log2` (0), `retain` (on) |
@@ -357,6 +361,9 @@ An empty tla is valid for the next owner of the slot, so everything is created o
 - `alloc/arena_category.hpp`: `ArenaCategory { General, ShortTerm, LongTerm, Huge }`. Each has `ArenaList small` and `StepSplitBins large`.
   `ArenaType {category, kind}`, raw value = category * num_arena_kinds + kind. `RcaKind {Main, Huge}`: `Huge` takes chunks from the second rca, others
   from the first one.
+- `alloc/chunk_order.hpp`: `ChunkOrder { None, SmallFirst, BigFirst }` turns the region of a chunk into the group of the arena: `none` is a
+  single group, otherwise there is a group per chunk size of the rca. The tla has room for 8 groups in every store, so its slot takes
+  64 KiB instead of 12 KiB without groups. Groups that are not used are never touched, with `none` 24 KiB of the slot are resident.
 - `TlaState { Free, Alive, Dying, Dead, Cleaning, Corrupted }`. A zeroed slot is `Free`.
 - `TlaOperationScope {tla}`: raises `busy`, resets it and calls `tsan_release(lock)` at the end. Not nested, nullptr is allowed.
 - `alloc/stats.hpp`, `ThreadStats`: `operations` (count and bytes allocated, freed, freed remotely (done by this thread for others),
