@@ -126,6 +126,24 @@ namespace {
     constexpr Memory medium{.min_size = 16 << 10, .max_size = 256 << 10, .touch_stride = 4096};
     constexpr Memory mixed{.min_size = 16, .max_size = 256 << 10, .touch_stride = 4096};
 
+    constexpr Memory aligned(Memory memory, uint32_t max_alignment_log2, bool natural_alignment = false) {
+        memory.max_alignment_log2 = max_alignment_log2;
+        memory.natural_alignment = natural_alignment;
+        return memory;
+    }
+
+    // Nothing is freed: what is not live is padding and space that is not used yet.
+    void run_growth(const Memory& memory) {
+        Random random{1};
+        uint64_t period = objects.size / num_samples + 1;
+        for (uint64_t i = 0; i < objects.size; i++) {
+            create(objects[i], memory, random);
+            if (i % period == 0) {
+                sample();
+            }
+        }
+    }
+
     // The live size is constant, objects are replaced at random: this is what fragmentation comes from.
     void run_replacement(const Memory& memory) {
         constexpr uint32_t num_replacements = 20;
@@ -140,6 +158,19 @@ namespace {
                 replace(objects[random.below(objects.size)], memory, random);
             }
         }
+    }
+
+    // Every thread has only a few objects, whatever the target is.
+    void run_few_objects() {
+        team.run([](uint32_t thread) {
+            constexpr uint32_t num_objects = 64;
+            constexpr uint32_t num_operations = 100'000;
+            Object* own = &objects[(uint64_t)thread * num_objects];
+            Random random{thread};
+            for (uint32_t i = 0; i < num_operations; i++) {
+                replace(own[random.below(num_objects)], aligned(small, 12), random);
+            }
+        });
     }
 
     // The program grows, frees most of its memory in random order and grows again with other sizes.
@@ -264,6 +295,17 @@ namespace {
         {"remote-free", "4 threads replace objects of 16 B - 1 KiB allocated by each other", run_remote_free, small.mean_size(), 4},
         {"dead-threads", "50 generations of 8 threads, objects of 16 B - 1 KiB are freed by threads of later generations", run_generations,
             small.mean_size(), 0},
+        {"align-growth", "grows with objects of 16 B - 1 KiB aligned to 16 B - 4 KiB, nothing is freed",
+            [] { run_growth(aligned(small, 12)); }, small.mean_size(), 0},
+        {"align-growth-natural", "the same, but the alignment is not greater than the size",
+            [] { run_growth(aligned(small, 12, true)); }, small.mean_size(), 0},
+        {"align-simd-replacement", "constant number of objects of 16 B - 1 KiB aligned to 16, 32 or 64 B, random ones are replaced, "
+            "20 times each on average", [] { run_replacement(aligned(small, 6)); }, small.mean_size(), 0},
+        {"align-any-replacement", "the same, aligned to 16 B - 4 KiB", [] { run_replacement(aligned(small, 12)); }, small.mean_size(), 0},
+        {"align-natural-replacement", "the same with objects of 16 B - 256 KiB aligned to 16 B - 4 KiB, up to the size",
+            [] { run_replacement(aligned(mixed, 12, true)); }, mixed.mean_size(), 0},
+        {"align-few-objects", "8 threads replace 64 objects each, 16 B - 1 KiB aligned to 16 B - 4 KiB", run_few_objects,
+            small.mean_size(), 8},
     };
 
     void trim() {

@@ -3,6 +3,7 @@
 // Requests of the benchmarks and what the program does with its memory. Nothing here knows about allocators.
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -34,6 +35,8 @@ namespace bench {
         // every power of two of the range is equally probable
         uint32_t min_alignment_log2{4};
         uint32_t max_alignment_log2{4};
+        // the alignment is not greater than the size, as for arrays of vectors, cachelines and pages
+        bool natural_alignment{};
         // distance between written bytes: 64 is every cacheline, 4096 is every page
         uint32_t touch_stride{64};
 
@@ -53,12 +56,14 @@ namespace bench {
     };
 
     inline Request random_request(const Memory& memory, Random& random) {
-        double size = memory.min_size * std::pow((double)memory.max_size / memory.min_size, random.unit());
-        uint32_t num_alignments = memory.max_alignment_log2 - memory.min_alignment_log2 + 1;
-        return {
-            .size = std::clamp((uint32_t)size, memory.min_size, memory.max_size),
-            .alignment = 1u << (memory.min_alignment_log2 + random.below(num_alignments)),
-        };
+        double real_size = memory.min_size * std::pow((double)memory.max_size / memory.min_size, random.unit());
+        uint32_t size = std::clamp((uint32_t)real_size, memory.min_size, memory.max_size);
+        uint32_t max_alignment_log2 = memory.max_alignment_log2;
+        if (memory.natural_alignment) {
+            max_alignment_log2 = std::clamp((uint32_t)std::bit_width(size) - 1, memory.min_alignment_log2, max_alignment_log2);
+        }
+        uint32_t num_alignments = max_alignment_log2 - memory.min_alignment_log2 + 1;
+        return {.size = size, .alignment = 1u << (memory.min_alignment_log2 + random.below(num_alignments))};
     }
 
     // Allocates and writes to every cacheline or page of the object. The first word is checked when the object is freed.

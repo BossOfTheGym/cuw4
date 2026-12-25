@@ -52,6 +52,12 @@ namespace {
         return memory;
     }
 
+    constexpr Memory naturally_aligned(Memory memory) {
+        memory = aligned(memory, 4, 12);
+        memory.natural_alignment = true;
+        return memory;
+    }
+
     constexpr Memory fully_written(Memory memory) {
         memory.touch_stride = 64;
         return memory;
@@ -66,7 +72,15 @@ namespace {
         {"small-align64", "16 B - 1 KiB aligned to 64 B, 10000 objects, a random one is replaced", Pattern::Random, aligned(small, 6, 6),
             10'000, 4096, false},
         {"small-align-any", "16 B - 1 KiB aligned to 16 B - 4 KiB, 10000 objects, a random one is replaced", Pattern::Random,
-            aligned(small, 4, 12), 10'000, 4096, false},
+            aligned(small, 4, 12), 10'000, 4096, true},
+        {"small-align-simd", "16 B - 1 KiB aligned to 16, 32 or 64 B, 10000 objects, a random one is replaced", Pattern::Random,
+            aligned(small, 4, 6), 10'000, 4096, true},
+        {"small-align-natural", "16 B - 1 KiB aligned to 16 B or more, up to the size, 10000 objects, a random one is replaced",
+            Pattern::Random, naturally_aligned(small), 10'000, 4096, false},
+        {"small-align-pair", "16 B - 1 KiB aligned to 16 B - 4 KiB, free right after allocation", Pattern::Lifo, aligned(small, 4, 12), 1,
+            4096, false},
+        {"small-align-lifo", "16 B - 1 KiB aligned to 16 B - 4 KiB, 1024 objects, last allocated is freed first", Pattern::Lifo,
+            aligned(small, 4, 12), 1024, 4096, false},
         {"medium-lifo", "16 - 256 KiB, 64 objects, last allocated is freed first", Pattern::Lifo, medium, 64, 1024, false},
         {"medium-fifo", "16 - 256 KiB, 64 objects, first allocated is freed first", Pattern::Fifo, medium, 64, 1024, false},
         {"medium-random", "16 - 256 KiB, 256 objects, a random one is replaced", Pattern::Random, medium, 256, 1024, true},
@@ -74,6 +88,8 @@ namespace {
         {"mixed-lifo", "16 B - 256 KiB, 1024 objects, last allocated is freed first", Pattern::Lifo, mixed, 1024, 4096, false},
         {"mixed-fifo", "16 B - 256 KiB, 1024 objects, first allocated is freed first", Pattern::Fifo, mixed, 1024, 4096, false},
         {"mixed-random", "16 B - 256 KiB, 2000 objects, a random one is replaced", Pattern::Random, mixed, 2000, 4096, true},
+        {"mixed-align-natural", "16 B - 256 KiB aligned to 16 B - 4 KiB, up to the size, 2000 objects, a random one is replaced",
+            Pattern::Random, naturally_aligned(mixed), 2000, 4096, true},
         {"large-random", "1 - 16 MiB, 8 objects, a random one is replaced", Pattern::Random, large, 8, 8, false},
         {"small-pipe", "16 B - 1 KiB, one thread of a pair allocates, another one frees", Pattern::Pipe, small, 1024, 4096, true},
         {"mixed-pipe", "16 B - 256 KiB, one thread of a pair allocates, another one frees", Pattern::Pipe, mixed, 1024, 4096, true},
