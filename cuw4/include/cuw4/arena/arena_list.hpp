@@ -3,8 +3,8 @@
 // Arena store for allocations that are small compared to an arena. See arena_store.hpp for the contract.
 //
 // Almost any arena can serve almost any small request, so there is no need to sort arenas:
-// * spare      arenas that may be useful, only a few of them are tried per request. An arena that is tried in vain goes to
-//              the tail, so every arena gets its turn;
+// * spare      arenas that may be useful, at most conf_arena_list_probes of them are tried per request. An arena that is tried
+//              in vain goes to the tail, so every arena gets its turn;
 // * exhausted  arenas that are never tried again. An arena gets here if a request is more than twice its remaining size,
 //              so at most a half of such a request is wasted per arena.
 //
@@ -25,9 +25,6 @@ namespace cuw4 {
     };
 
     struct ArenaListView {
-        // spare arenas tried per request
-        static constexpr uint64 max_probes = 4;
-
         static ArenaListView create(Memory memory);
 
         [[nodiscard]] FastArena* acquire(uint64 size, uint64 alignment);

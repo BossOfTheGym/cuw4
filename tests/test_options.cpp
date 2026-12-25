@@ -1,14 +1,17 @@
 #include "cuw4/alloc/options.hpp"
 
-#include <filesystem>
+#include <algorithm>
 #include <functional>
+#include <iterator>
 #include <limits>
+#include <sstream>
 #include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
 #include <stdlib.h>
 
+#include "common/build_config.hpp"
 #include "common/temp_file.hpp"
 
 using namespace cuw4;
@@ -74,14 +77,21 @@ namespace {
         ) << keys;
     }
 
-    std::string repository_config() {
-        return std::filesystem::path{__FILE__}.parent_path().parent_path() / "cuw4.conf";
+    // all keys of the file, "section/key = value"
+    Lines read_config(const std::string& path) {
+        FileContent content = read_file(path.c_str());
+        EXPECT_TRUE(content);
+        Lines lines;
+        parse_config(content.text(), [&](const ConfigEntry& entry) {
+            EXPECT_EQ(entry.error, nullptr) << "line " << entry.line;
+            lines.push_back(to_line(entry.section, entry.key, entry.value));
+        });
+        content.release();
+        return lines;
     }
-}
 
-// the table in plan/DESIGN.md
-TEST(Options, Defaults) {
-    EXPECT_EQ(dump({}), (Lines{
+    // the table in plan/DESIGN.md
+    const Lines standard_defaults{
         "allocator/heap_sharing = private",
         "allocator/max_threads = 1024",
         "allocator/size_cutoff_log2 = 14",
@@ -105,8 +115,38 @@ TEST(Options, Defaults) {
         "diagnostics/arena_shadow = off",
         "diagnostics/shadow_alloc_size_log2 = 6",
         "diagnostics/chunk_shadow = off",
-    }));
+    };
+
+    // "rca/retain = off" becomes "rca/retain = on" if the library is built with -DCUW4_RCA_RETAIN=on
+    std::string with_build_config(const std::string& line) {
+        size_t equals = line.find(" = ");
+        std::string name = "CUW4_" + line.substr(0, equals);
+        std::ranges::transform(name, name.begin(), [](char c) { return c == '/' ? '_' : (char)std::toupper(c); });
+        std::string value = build_config_value(name, line.substr(equals + 3));
+        std::ranges::transform(value, value.begin(), [](char c) { return (char)std::tolower(c); }); // ON is allowed in cmake
+        return line.substr(0, equals) + " = " + value;
+    }
+}
+
+TEST(Options, Defaults) {
+    Lines expected;
+    std::ranges::transform(standard_defaults, std::back_inserter(expected), with_build_config);
+    EXPECT_EQ(dump({}), expected);
     EXPECT_EQ(AllocatorOptions{}.rca.page_size_log2, 12u);
+}
+
+TEST(Options, TunableConstants) {
+    auto expect = [](std::string_view name, auto value, std::string_view standard) {
+        std::ostringstream text;
+        text << value;
+        EXPECT_EQ(text.str(), build_config_value(name, std::string{standard})) << name;
+    };
+    expect("CUW4_CONFIG_VARIABLE", conf_config_variable, "CUW4_CONFIG");
+    expect("CUW4_MIN_CHUNK_SIZE_LOG2", conf_min_chunk_size_log2, "14");
+    expect("CUW4_MAX_REGION_SIZE_LOG2", conf_max_region_size_log2, "42");
+    expect("CUW4_ARENA_LIST_PROBES", conf_arena_list_probes, "4");
+    expect("CUW4_CHUNK_SHARE_LOG2", conf_chunk_share_log2, "6");
+    expect("CUW4_GRAVEYARD_SLOTS", conf_graveyard_slots, "16");
 }
 
 TEST(Options, DefaultsAreValid) {
@@ -117,16 +157,9 @@ TEST(Options, DefaultsAreValid) {
     EXPECT_TRUE(loaded.options.rca_huge.enabled);
 }
 
-TEST(Options, RepositoryConfigListsAllDefaults) {
-    FileContent content = read_file(repository_config().c_str());
-    ASSERT_TRUE(content);
-    Lines lines;
-    parse_config(content.text(), [&](const ConfigEntry& entry) {
-        EXPECT_EQ(entry.error, nullptr) << "line " << entry.line;
-        lines.push_back(to_line(entry.section, entry.key, entry.value));
-    });
-    content.release();
-    EXPECT_EQ(lines, dump({}));
+TEST(Options, ConfigFilesListAllDefaults) {
+    EXPECT_EQ(read_config(repository_config()), standard_defaults);
+    EXPECT_EQ(read_config(CUW4_TEST_INSTALLED_CONF), dump({}));
 }
 
 TEST(Options, EveryKeyIsParsed) {
@@ -223,9 +256,9 @@ TEST(Options, InvalidReclaimSection) {
 }
 
 TEST(Options, InvalidDiagnosticsSection) {
-    std::string reason = "shadow_alloc_size_log2 is not in [5, 14]";
+    std::string reason = "shadow_alloc_size_log2 is not in [5, " + to_text(conf_min_chunk_size_log2) + "]";
     expect_invalid("diagnostics", "arena_shadow = on\nshadow_alloc_size_log2 = 4", reason);
-    expect_invalid("diagnostics", "shadow_alloc_size_log2 = 15", reason);
+    expect_invalid("diagnostics", "shadow_alloc_size_log2 = " + to_text(conf_min_chunk_size_log2 + 1), reason);
 }
 
 TEST(Options, InvalidRcaSection) {
@@ -234,9 +267,12 @@ TEST(Options, InvalidRcaSection) {
         std::string max_chunk = "max_chunk_size_log2 is greater than 30";
         expect_invalid(section, "retain = on\nmax_chunk_size_log2 = 31", max_chunk);
         expect_invalid(section, "max_chunk_size_log2 = " + huge_value, max_chunk);
-        expect_invalid(section, "min_chunk_size_log2 = 13", "min_chunk_size_log2 is less than 14");
         expect_invalid(
-            section, "min_chunk_size_log2 = 15\nmax_chunk_size_log2 = 20",
+            section, "min_chunk_size_log2 = " + to_text(conf_min_chunk_size_log2 - 1),
+            "min_chunk_size_log2 is less than " + to_text(conf_min_chunk_size_log2)
+        );
+        expect_invalid(
+            section, "min_chunk_size_log2 = 20\nmax_chunk_size_log2 = 20",
             "max_chunk_size_log2 is less than 21, step-split bins need it"
         );
         std::string order = "min_chunk_size_log2 is greater than max_chunk_size_log2";
@@ -247,34 +283,42 @@ TEST(Options, InvalidRcaSection) {
         );
         expect_invalid(section, "splits_log2 = 5", "splits_log2 is greater than 4");
         expect_invalid(section, "splits_log2 = " + huge_value, "splits_log2 is greater than 4");
-        expect_invalid(section, "region_size_log2 = 43", "region_size_log2 is greater than 42");
         expect_invalid(
-            section, "region_size_log2 = 29",
+            section, "region_size_log2 = " + to_text(conf_max_region_size_log2 + 1),
+            "region_size_log2 is greater than " + to_text(conf_max_region_size_log2)
+        );
+        expect_invalid(
+            section, "region_size_log2 = 30\nmin_chunk_size_log2 = 30\nmax_chunk_size_log2 = 30\nsplits_log2 = 1",
             "region_size_log2 is less than max_chunk_size_log2 + splits_log2, some splits have no chunks"
         );
     }
     expect_invalid("rca_huge", "page_size_log2 = 11", "page_size_log2 is less than 12");
     expect_invalid(
-        "rca_huge", "enabled = on\nmin_chunk_size_log2 = 29", "page_size_log2 is greater than min_chunk_size_log2"
+        "rca_huge", "enabled = on\npage_size_log2 = 30\nmin_chunk_size_log2 = 29\nmax_chunk_size_log2 = 30",
+        "page_size_log2 is greater than min_chunk_size_log2"
     );
 }
 
 TEST(Options, LimitsAreInclusive) {
     expect_valid(
-        "[allocator]\nmax_threads = 1048576\nsize_cutoff_log2 = 21\nmax_alignment_log2 = 21\ncache_size_log2 = 30\n"
-        "[rca]\nregion_size_log2 = 30\n[diagnostics]\nshadow_alloc_size_log2 = 14",
+        "[allocator]\nheap_sharing = private\nmax_threads = 1048576\nsize_cutoff_log2 = 21\nmax_alignment_log2 = 21\n"
+        "cache_size_log2 = 30\n"
+        "[rca]\nregion_size_log2 = 30\nmin_chunk_size_log2 = 21\nmax_chunk_size_log2 = 26\nsplits_log2 = 4\nretain = on\n"
+        "[diagnostics]\nshadow_alloc_size_log2 = " + to_text(conf_min_chunk_size_log2),
         [](AllocatorOptions& options) {
             options.allocator = {HeapSharing::Private, 1 << 20, 21, 21, 30};
-            options.rca.region_size_log2 = 30;
-            options.diagnostics.shadow_alloc_size_log2 = 14;
+            options.rca = {30, 21, 26, 4, 12, true};
+            options.diagnostics.shadow_alloc_size_log2 = conf_min_chunk_size_log2;
         }
     );
     expect_valid(
-        "[allocator]\nmax_threads = 1\nsize_cutoff_log2 = 5\nmax_alignment_log2 = 5\ncache_size_log2 = 0\n"
-        "[rca]\nregion_size_log2 = 42\nmin_chunk_size_log2 = 14\nmax_chunk_size_log2 = 21\n",
+        "[allocator]\nheap_sharing = private\nmax_threads = 1\nsize_cutoff_log2 = 5\nmax_alignment_log2 = 5\n"
+        "cache_size_log2 = 0\n"
+        "[rca]\nregion_size_log2 = " + to_text(conf_max_region_size_log2) + "\nmin_chunk_size_log2 = "
+            + to_text(conf_min_chunk_size_log2) + "\nmax_chunk_size_log2 = 21\nsplits_log2 = 0\nretain = off\n",
         [](AllocatorOptions& options) {
             options.allocator = {HeapSharing::Private, 1, 5, 5, 0};
-            options.rca = {42, 14, 21, 4, 12, false};
+            options.rca = {conf_max_region_size_log2, conf_min_chunk_size_log2, 21, 0, 12, false};
         }
     );
 }
@@ -293,13 +337,13 @@ TEST(Options, AlignmentAndCutoffDependOnFinalChunkSizes) {
     std::string allocator = "[allocator]\nmax_alignment_log2 = 20\n";
     auto [options, warnings] = parse(allocator + "[rca]\nmin_chunk_size_log2 = 16\nmax_chunk_size_log2 = 31\n");
     EXPECT_EQ(options.allocator.max_alignment_log2, 20u);
-    EXPECT_EQ(options.rca.min_chunk_size_log2, 21u);
+    EXPECT_EQ(options.rca.min_chunk_size_log2, AllocatorOptions{}.rca.min_chunk_size_log2);
 
     // the second rca matters only if it is enabled
     std::string rca_huge = "[rca_huge]\npage_size_log2 = 12\nmin_chunk_size_log2 = 16\nmax_chunk_size_log2 = 21\n";
-    EXPECT_EQ(parse(allocator + rca_huge).options.allocator.max_alignment_log2, 20u);
+    EXPECT_EQ(parse(allocator + rca_huge + "enabled = off\n").options.allocator.max_alignment_log2, 20u);
     Loaded enabled = parse(allocator + rca_huge + "enabled = on\n");
-    EXPECT_EQ(enabled.options.allocator.max_alignment_log2, 12u);
+    EXPECT_EQ(enabled.options.allocator.max_alignment_log2, AllocatorOptions{}.allocator.max_alignment_log2);
     EXPECT_TRUE(enabled.options.rca_huge.enabled);
     EXPECT_NE(enabled.warnings.find("section [allocator]"), std::string::npos);
 }
@@ -313,7 +357,7 @@ TEST(Options, LoadsFile) {
 
 TEST(Options, LoadsRepositoryConfig) {
     auto [options, warnings] = capture([] { return load_options(repository_config().c_str()); });
-    EXPECT_EQ(dump(options), dump({}));
+    EXPECT_EQ(dump(options), standard_defaults);
     EXPECT_EQ(warnings, "");
 }
 

@@ -10,10 +10,13 @@ namespace cuw4 {
     // Main rca: 1024 chunks of 16 KiB ... 8 chunks of 2 MiB. Huge rca: 4 chunks of 2 MiB.
     inline AllocatorOptions small_options(HeapSharing sharing = HeapSharing::Private) {
         AllocatorOptions options;
-        options.allocator.heap_sharing = sharing;
-        options.allocator.max_threads = 64;
-        options.allocator.size_cutoff_log2 = 12;
-        options.allocator.cache_size_log2 = 21;
+        options.allocator = {
+            .heap_sharing = sharing,
+            .max_threads = 64,
+            .size_cutoff_log2 = 12,
+            .max_alignment_log2 = 12,
+            .cache_size_log2 = 21,
+        };
         options.reclaim = {.retired_period = 8, .dead_period = 16, .max_arenas_per_reclaim = 4};
         options.rca = {
             .region_size_log2 = 24,
@@ -34,6 +37,7 @@ namespace cuw4 {
                 .retain = true,
             },
         };
+        options.diagnostics = {.arena_shadow = false, .shadow_alloc_size_log2 = 6, .chunk_shadow = false};
         return options;
     }
 

@@ -38,8 +38,6 @@
 #include "cuw4/base/typedefs.hpp"
 
 namespace cuw4 {
-    inline constexpr uint32 conf_graveyard_slots = 16;
-
     struct GraveyardEntry {
         GraveyardEntry* next{};
         GraveyardEntry* skip{};

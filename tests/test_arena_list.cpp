@@ -123,7 +123,7 @@ TEST_F(ArenaListTest, EverySpareArenaGetsItsTurn) {
     for (uint i = 0; i < 10; i++) {
         view.release(arena(64));
     }
-    for (uint64 i = 0; i < 10 / ArenaListView::max_probes; i++) {
+    for (uint64 i = 0; i < 10 / conf_arena_list_probes; i++) {
         EXPECT_EQ(view.acquire(96, 32), nullptr);
     }
     EXPECT_EQ(view.acquire(96, 32), big);

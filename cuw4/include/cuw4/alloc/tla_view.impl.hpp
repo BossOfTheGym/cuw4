@@ -8,6 +8,7 @@
 #include "cuw4/base/assert.hpp"
 #include "cuw4/base/backoff.hpp"
 #include "cuw4/base/bits.hpp"
+#include "cuw4/base/conf.hpp"
 #include "cuw4/base/raw_io.hpp"
 
 namespace cuw4 {
@@ -224,7 +225,7 @@ namespace cuw4 {
         CUW4_ASSERT(ThreadLocalAllocatorView{tla}.busy(), "operation outside of its scope");
         RegionChunkAllocatorView rca = AllocatorView{allocator}.rca(rca_kind(category));
         uint64 owned = tla->stats.memory.chunks[(uint32)category].bytes;
-        uint64 demand = std::clamp(divpow2(owned, chunk_share_log2), size, rca.max_chunk_size());
+        uint64 demand = std::clamp(divpow2(owned, conf_chunk_share_log2), size, rca.max_chunk_size());
         const uint32 smallest = rca.find_region(size);
         const uint32 preferred = rca.find_region(demand);
 

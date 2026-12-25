@@ -1,38 +1,13 @@
 # cuw4: design of the second iteration
 
-Build-time config, minimum of 32 bytes, new shadow, batches, order of chunks, pools. Agreed with the owner on 2026-12-26, nothing of it is built
-yet. Requirements are in `TASK.md`, stages in `PLAN.md`.
+New shadow, batches, order of chunks, pools. Agreed with the owner on 2026-12-26, nothing of it is built yet. What is built has moved to
+`DESIGN.md`. Requirements are in `TASK.md`, stages in `PLAN.md`.
 
 **(c)** marks a decision of the coordinator that the owner has not confirmed explicitly. It may be changed if there is a reason, with a note
 in the report.
 
 Why: small objects that die in random order do not scale (`small-random`: 23 ns with one thread, 197 with 12, glibc 24 and 27) and hold up to 12 times
 more memory than is in use, because an arena is reused only when it is completely empty. Pools reuse the memory of a single allocation.
-
-## Build-time config
-
-    cmake -DCUW4_<NAME>=<value>  ->  config.hpp (generated)  ->  conf.hpp (types, static_assert)  ->  everything else
-
-- Today `config.hpp` has only the version, the build type and `CUW4_ENABLE_CHECKS`. Defaults are literals in `alloc/options.hpp`, constants are
-  scattered.
-- Every key of `cuw4.conf` gets a build-time default. `AllocatorOptions` takes its initial values from `conf.hpp`.
-- Tunable constants move to `conf.hpp` too: `conf_graveyard_slots`, `ArenaListView::max_probes`, `TlaMemoryView::chunk_share_log2`,
-  `conf_max_region_size_log2`, `conf_min_chunk_size_log2_`, `conf_config_variable`. Constants that follow from an algorithm or a format stay where
-  they are (null links, bits of a packed pointer, numbers of steps in step-split).
-- An invalid value is an error of compilation or of cmake, not a warning at runtime.
-- The config file read at runtime still overrides the defaults.
-- (c) `cuw4.conf` in the repository shows the standard defaults, the installed one shows the defaults of the build.
-- (c) `scripts/test_matrix.sh` gets one more config with non-standard defaults, otherwise nobody notices that the chain is broken.
-
-## Minimum of 32 bytes
-
-`conf_min_alloc_size = conf_min_alignment = 32`. Smaller requests are rounded up, as now. The consequence for pools: there is no size 48, its natural
-alignment is 16, half-steps begin with 96. Sizes from 33 to 64 bytes go to 64.
-
-## Cache of chunks
-
-A new key in `[allocator]`, (c) `max_cached_chunk_size_log2`: bigger chunks are returned to the rca at once. The limit of the total size,
-`cache_size_log2`, stays. (c) Default: no additional limit, so the behaviour does not change. Another default needs measurements.
 
 ## Allocation shadow
 
@@ -99,6 +74,8 @@ indexes that have arenas. Key in `[allocator]`, (c) `chunk_order = none | small_
     size      = (half ? 3 : 1) << a,    a = 5 ... 20
     alignment = 1 << a
     powers of two: 32, 64, 128, ...     half-steps: 96, 192, 384, ...
+
+There is no size 48: its natural alignment is 16, less than the minimum. Sizes from 33 to 64 bytes go to 64.
 
 The bin of a request: the smallest suitable size in either set, then the smaller one of the two. Both the size and the alignment must fit. No search:
 `k = ceil(log2(max(size, alignment)))` gives `1 << k`; the only half-step that can be better is `3 << (k - 2)`.

@@ -33,6 +33,7 @@ cmake --install build --prefix /path/to/prefix
 | `CUW4_BUILD_BENCHMARKS` | `OFF` | build `benchmarks/` |
 | `CUW4_ENABLE_CHECKS` | `ON` | additional checks, see [diagnostics](docs/diagnostics.md) |
 | `CUW4_ENABLE_ASAN`, `CUW4_ENABLE_TSAN` | `OFF` | build everything with a sanitizer |
+| `CUW4_<SECTION>_<KEY>` | [cuw4.conf](cuw4.conf) | defaults of the config, see [configuration](docs/configuration.md#build-time-config) |
 
 The build type is `Release` unless `CMAKE_BUILD_TYPE` says otherwise.
 
@@ -44,7 +45,7 @@ cmake --build build
 ctest --test-dir build
 ```
 
-`scripts/test_matrix.sh` builds and tests several configurations, sanitizers included. `scripts/test_matrix.sh -h`
+`scripts/test_matrix.sh` builds and tests several configurations, sanitizers and other defaults included. `scripts/test_matrix.sh -h`
 prints its options.
 
 ## Example
@@ -133,7 +134,7 @@ Besides `cuw4_alloc` there are:
 - [Contract of the core](docs/core-contract.md): the rules that an allocator built from the core must obey.
 - [Memory layout](docs/memory-layout.md): where everything is and how it is found by a pointer.
 - [Threads and fork](docs/threads-and-fork.md): death of threads, private and shared heaps, killed processes.
-- [Configuration](docs/configuration.md): the config file.
+- [Configuration](docs/configuration.md): the config file, defaults and constants of the build.
 - [Diagnostics](docs/diagnostics.md): detection of errors, statistics, sanitizers.
 - [Benchmarks](docs/benchmarks.md): comparison with glibc, tcmalloc, tbbmalloc and cuw3, where cuw4 loses, choice of a config.
 - [How to add an arena allocator](docs/adding-an-arena-allocator.md): a guide with complete code.

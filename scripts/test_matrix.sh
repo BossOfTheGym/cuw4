@@ -3,7 +3,8 @@
 #
 # usage: scripts/test_matrix.sh [-R <regex>] [config ...]
 #   -R <regex>   run only the tests that match (ctest -R), e.g. -R test_bitmap
-#   config       debug release asan tsan static nochecks clang, all by default
+#   config       debug release asan tsan static nochecks clang custom, all by default
+#                custom is a build with a non-standard build-time config
 #
 # environment:
 #   BUILD_ROOT   build directories          (default: build-matrix in the repository)
@@ -21,6 +22,38 @@ usage() {
     sed -n '2,/^$/s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"
 }
 
+# Every value differs from the standard one. CUW4_MIN_CHUNK_SIZE_LOG2 is missing: the tests need chunks of the least size.
+custom_args=(
+    -DCUW4_ALLOCATOR_HEAP_SHARING=shared
+    -DCUW4_ALLOCATOR_MAX_THREADS=500
+    -DCUW4_ALLOCATOR_SIZE_CUTOFF_LOG2=12
+    -DCUW4_ALLOCATOR_MAX_ALIGNMENT_LOG2=13
+    -DCUW4_ALLOCATOR_CACHE_SIZE_LOG2=25
+    -DCUW4_RECLAIM_RETIRED_PERIOD=50
+    -DCUW4_RECLAIM_DEAD_PERIOD=900
+    -DCUW4_RECLAIM_MAX_ARENAS_PER_RECLAIM=40
+    -DCUW4_RCA_REGION_SIZE_LOG2=35
+    -DCUW4_RCA_MIN_CHUNK_SIZE_LOG2=20
+    -DCUW4_RCA_MAX_CHUNK_SIZE_LOG2=27
+    -DCUW4_RCA_SPLITS_LOG2=3
+    -DCUW4_RCA_RETAIN=on
+    -DCUW4_RCA_HUGE_ENABLED=ON
+    -DCUW4_RCA_HUGE_PAGE_SIZE_LOG2=21
+    -DCUW4_RCA_HUGE_REGION_SIZE_LOG2=34
+    -DCUW4_RCA_HUGE_MIN_CHUNK_SIZE_LOG2=22
+    -DCUW4_RCA_HUGE_MAX_CHUNK_SIZE_LOG2=28
+    -DCUW4_RCA_HUGE_SPLITS_LOG2=2
+    -DCUW4_RCA_HUGE_RETAIN=off
+    -DCUW4_DIAGNOSTICS_ARENA_SHADOW=on
+    -DCUW4_DIAGNOSTICS_SHADOW_ALLOC_SIZE_LOG2=7
+    -DCUW4_DIAGNOSTICS_CHUNK_SHADOW=on
+    -DCUW4_CONFIG_VARIABLE=CUW4_CUSTOM_CONFIG
+    -DCUW4_MAX_REGION_SIZE_LOG2=41
+    -DCUW4_ARENA_LIST_PROBES=2
+    -DCUW4_CHUNK_SHARE_LOG2=5
+    -DCUW4_GRAVEYARD_SLOTS=12
+)
+
 config_args() {
     case "$1" in
         debug)    args=(-DCMAKE_BUILD_TYPE=Debug) ;;
@@ -30,6 +63,7 @@ config_args() {
         static)   args=(-DCMAKE_BUILD_TYPE=Debug -DCUW4_BUILD_SHARED=OFF) ;;
         nochecks) args=(-DCMAKE_BUILD_TYPE=Release -DCUW4_ENABLE_CHECKS=OFF) ;;
         clang)    args=(-DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++) ;;
+        custom)   args=(-DCMAKE_BUILD_TYPE=Debug "${custom_args[@]}") ;;
         *)        echo "unknown config: $1" >&2; usage >&2; exit 2 ;;
     esac
 }
@@ -45,7 +79,7 @@ done
 shift $((OPTIND - 1))
 
 configs=("$@")
-[[ $# -eq 0 ]] && configs=(debug release asan tsan static nochecks clang)
+[[ $# -eq 0 ]] && configs=(debug release asan tsan static nochecks clang custom)
 for config in "${configs[@]}"; do
     config_args "$config"
 done

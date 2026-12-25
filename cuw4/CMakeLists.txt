@@ -4,7 +4,7 @@ include(CMakePackageConfigHelpers)
 set(generated_include_dir ${CMAKE_CURRENT_BINARY_DIR}/include)
 set(package_dir ${CMAKE_INSTALL_LIBDIR}/cmake/cuw4)
 
-configure_file(config.hpp.in ${generated_include_dir}/cuw4/base/config.hpp @ONLY)
+include(build_config.cmake)
 
 file(GLOB_RECURSE headers CONFIGURE_DEPENDS include/*.hpp)
 file(GLOB sources CONFIGURE_DEPENDS src/*.cpp)
@@ -39,7 +39,7 @@ endif()
 
 install(TARGETS cuw4 EXPORT cuw4Targets)
 install(DIRECTORY include/ ${generated_include_dir}/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
-install(FILES ${PROJECT_SOURCE_DIR}/cuw4.conf DESTINATION ${CMAKE_INSTALL_DOCDIR})
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/cuw4.conf DESTINATION ${CMAKE_INSTALL_DOCDIR})
 install(EXPORT cuw4Targets NAMESPACE cuw4:: DESTINATION ${package_dir})
 
 configure_package_config_file(Config.cmake.in cuw4Config.cmake INSTALL_DESTINATION ${package_dir})

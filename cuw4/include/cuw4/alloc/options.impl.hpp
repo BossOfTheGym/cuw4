@@ -82,18 +82,11 @@ namespace cuw4 {
         return error;
     }
 
-    // An empty chunk of the smallest allowed size serves any request with the default cutoff and alignment,
-    // so the defaults of [allocator] fit any valid rca.
-    inline constexpr uint64 conf_min_chunk_size_log2_ = 14;
-    static_assert(CommonOptions{}.size_cutoff_log2 <= conf_min_chunk_size_log2_);
-    static_assert(CommonOptions{}.max_alignment_log2 <= conf_min_chunk_size_log2_);
+    // Functions below return the reason why a section is invalid, nullptr if it is valid.
 
-    // the least size in the limits below
-    static_assert(conf_min_alloc_size == 1 << 5 && conf_min_alignment == 1 << 5);
-
-    inline const char* rca_options_error_(const RcaConfig& config) {
-        if (config.min_chunk_size_log2 < conf_min_chunk_size_log2_) {
-            return "min_chunk_size_log2 is less than 14";
+    constexpr const char* rca_options_error_(const RcaConfig& config) {
+        if (config.min_chunk_size_log2 < conf_min_chunk_size_log2) {
+            return "min_chunk_size_log2 is less than " CUW4_TEXT(CUW4_MIN_CHUNK_SIZE_LOG2);
         }
         if (config.max_chunk_size_log2 < 21) {
             return "max_chunk_size_log2 is less than 21, step-split bins need it";
@@ -101,7 +94,7 @@ namespace cuw4 {
         return rca_config_error(config);
     }
 
-    inline const char* common_options_error_(const CommonOptions& common, uint64 min_chunk_size_log2) {
+    constexpr const char* common_options_error_(const CommonOptions& common, uint64 min_chunk_size_log2) {
         if (common.max_threads < 1 || common.max_threads > 1 << 20) {
             return "max_threads is not in [1, 1048576]";
         }
@@ -117,20 +110,35 @@ namespace cuw4 {
         return nullptr;
     }
 
-    inline const char* reclaim_options_error_(const ReclaimOptions& reclaim) {
+    constexpr const char* reclaim_options_error_(const ReclaimOptions& reclaim) {
         if (!reclaim.retired_period || !reclaim.dead_period || !reclaim.max_arenas_per_reclaim) {
             return "values must be positive";
         }
         return nullptr;
     }
 
-    inline const char* diagnostics_error_(const RcaDiagnostics& diagnostics) {
+    constexpr const char* diagnostics_error_(const RcaDiagnostics& diagnostics) {
         // at least one record per chunk, records of smaller allocations make no sense
-        if (diagnostics.shadow_alloc_size_log2 < 5 || diagnostics.shadow_alloc_size_log2 > conf_min_chunk_size_log2_) {
-            return "shadow_alloc_size_log2 is not in [5, 14]";
+        if (diagnostics.shadow_alloc_size_log2 < 5 || diagnostics.shadow_alloc_size_log2 > conf_min_chunk_size_log2) {
+            return "shadow_alloc_size_log2 is not in [5, " CUW4_TEXT(CUW4_MIN_CHUNK_SIZE_LOG2) "]";
         }
         return nullptr;
     }
+
+    // the least size in the limits above
+    static_assert(conf_min_alloc_size == 1 << 5 && conf_min_alignment == 1 << 5);
+
+    // A section that falls back to its defaults must become valid.
+    static_assert(!reclaim_options_error_(ReclaimOptions{}), "invalid build-time defaults of [reclaim], CUW4_RECLAIM_*");
+    static_assert(!rca_options_error_(AllocatorOptions{}.rca), "invalid build-time defaults of [rca], CUW4_RCA_*");
+    static_assert(!rca_options_error_(HugeRcaOptions{}.config), "invalid build-time defaults of [rca_huge], CUW4_RCA_HUGE_*");
+    static_assert(!diagnostics_error_(AllocatorOptions{}.diagnostics), "invalid build-time defaults of [diagnostics], CUW4_DIAGNOSTICS_*");
+    // The defaults of [allocator] must fit any valid rca.
+    static_assert(
+        !common_options_error_(CommonOptions{}, conf_min_chunk_size_log2),
+        "invalid build-time defaults of [allocator], CUW4_ALLOCATOR_*, size_cutoff_log2 and max_alignment_log2 must not exceed "
+        "CUW4_MIN_CHUNK_SIZE_LOG2"
+    );
 
     template<class Section>
     void validate_section_(const char* name, const char* error, Section& section, const Section& defaults) {

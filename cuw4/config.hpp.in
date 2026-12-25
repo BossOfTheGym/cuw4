@@ -10,3 +10,6 @@
 #define CUW4_BUILD_TYPE "@CMAKE_BUILD_TYPE@"
 
 #cmakedefine01 CUW4_ENABLE_CHECKS
+
+// see build_config.cmake
+@cuw4_config_defines@

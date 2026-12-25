@@ -49,7 +49,7 @@ namespace {
         static void check_rejected(Store& store, uint64 size, uint64 alignment) {
             std::vector<FastArena*> spare;
             append_list(spare, &store.spare);
-            if (spare.size() <= View::max_probes) {
+            if (spare.size() <= conf_arena_list_probes) {
                 for (FastArena* arena : spare) {
                     EXPECT_FALSE(FastArenaView{arena}.can_allocate(size, alignment));
                 }

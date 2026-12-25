@@ -256,9 +256,9 @@ Then run the configurations with sanitizers too: `scripts/test_matrix.sh`.
   every allocation.
 - An empty chunk must be able to serve any request that is sent to the arena allocator. The size of a chunk is selected
   by the size of the request, and the beginning of a chunk satisfies any supported alignment, so this holds by itself.
-- If a limit such as `tiny_cutoff` should be configurable, add a field to `alloc/options.hpp`, a line to `visit_options`
-  and a check of the value in `alloc/options.impl.hpp`, and the key to `cuw4.conf`. A test verifies that `cuw4.conf`
-  lists every key with its default value.
+- If a limit such as `tiny_cutoff` should be configurable, add the key with its default to `cuw4.conf`, a constant with
+  the default of the build to `base/conf.hpp`, a field to `alloc/options.hpp`, a line to `visit_options` and a check of
+  the value in `alloc/options.impl.hpp`. A test verifies that `cuw4.conf` lists every key with its default value.
 - `TlaMemoryView` works only with `FastArena`. Another kind of chunk handle needs more changes, see [contract of the
   core](core-contract.md#what-the-allocator-adds).
 

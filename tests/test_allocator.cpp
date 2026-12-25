@@ -86,16 +86,18 @@ TEST_P(AllocatorTest, CreateWithDefaults) {
     AllocatorOptions options;
     options.allocator.heap_sharing = GetParam();
     TestAllocator test{options};
-    EXPECT_FALSE(test.view.rca(RcaKind::Huge));
-    EXPECT_EQ(test.view.limits().max_alloc_size[(uint32)ArenaCategory::General], 1u << 26);
-    EXPECT_EQ(test.view.limits().max_alloc_size[(uint32)ArenaCategory::Huge], 0u);
-    EXPECT_EQ(test.view.stats().rca_huge.num_regions, 0u);
+    const bool huge = options.rca_huge.enabled;
+    const uint64 max_huge_size = huge ? intpow2(options.rca_huge.config.max_chunk_size_log2) : 0;
+    EXPECT_EQ(!!test.view.rca(RcaKind::Huge), huge);
+    EXPECT_EQ(test.view.limits().max_alloc_size[(uint32)ArenaCategory::General], intpow2(options.rca.max_chunk_size_log2));
+    EXPECT_EQ(test.view.limits().max_alloc_size[(uint32)ArenaCategory::Huge], max_huge_size);
+    EXPECT_EQ(test.view.stats().rca_huge.num_regions != 0, huge);
     TlaUser user = test.user();
     void* ptr = user.allocate(1000);
     ASSERT_NE(ptr, nullptr);
     std::memset(ptr, 1, 1000);
     user.deallocate(ptr, 1000);
-    EXPECT_EQ(user.allocate(1000, 16, ArenaCategory::Huge), nullptr);
+    EXPECT_EQ(user.allocate(max_huge_size + 1, 16, ArenaCategory::Huge), nullptr);
 }
 
 TEST(Allocator, AllowedRequests) {
@@ -121,19 +123,20 @@ TEST(Allocator, InvalidOptionsAreReplaced) {
     std::string output = testing::internal::GetCapturedStderr();
     EXPECT_NE(output.find("[rca]"), std::string::npos);
     EXPECT_NE(output.find("[reclaim]"), std::string::npos);
-    EXPECT_EQ(test.view.allocator->options.rca.max_chunk_size_log2, 26u);
-    EXPECT_EQ(test.view.allocator->options.reclaim.dead_period, 1024u);
+    EXPECT_EQ(test.view.allocator->options.rca.max_chunk_size_log2, AllocatorOptions{}.rca.max_chunk_size_log2);
+    EXPECT_EQ(test.view.allocator->options.reclaim.dead_period, AllocatorOptions{}.reclaim.dead_period);
 }
 
 TEST(Allocator, NotEnoughAddressSpace) {
     AllocatorOptions options;
-    options.rca.region_size_log2 = 42;
+    options.rca.region_size_log2 = conf_max_region_size_log2;
     options.rca.min_chunk_size_log2 = 23;
     options.rca.max_chunk_size_log2 = 30;
     options.rca_huge = {.enabled = true, .config = options.rca};
-    // the greatest valid area takes a half of the address space, the second one may fit or not, the third one may not
+    // an area of two rcas with 8 regions each, all of them together take twice as much as there is
+    const uint64 num_areas = intpow2(48 - (conf_max_region_size_log2 + 4));
     std::vector<AllocatorView> views;
-    for (uint32 i = 0; i < 4; i++) {
+    for (uint64 i = 0; i < num_areas; i++) {
         views.push_back(AllocatorView::create(options));
     }
     EXPECT_FALSE(views.back());

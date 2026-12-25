@@ -199,12 +199,12 @@ TEST_P(TlaView, ChunksGrowWithDemand) {
         ASSERT_GE(size, previous);
         // a small part of what the category owns, rounded up to a size of a chunk
         uint64 owned = chunks(user.view.stats(), General).bytes;
-        ASSERT_LE(size, std::max(min_chunk, 2 * owned / 64));
+        ASSERT_LE(size, std::max(min_chunk, 2 * divpow2(owned, conf_chunk_share_log2)));
         previous = size;
     }
-    EXPECT_GE(previous, total / 64);
-    // 64 of the smallest size, then at most 64 while the memory doubles
-    EXPECT_LE(used_chunks(test.stats()), 64u * 4);
+    EXPECT_GE(previous, divpow2(total, conf_chunk_share_log2));
+    // as many of the smallest size as there are shares, then at most the same number while the memory doubles
+    EXPECT_LE(used_chunks(test.stats()), 4 * intpow2(conf_chunk_share_log2));
     // the request may demand more
     EXPECT_EQ(chunk_size(test.view, user.allocate(max_chunk)), max_chunk);
     // other categories do not depend on it

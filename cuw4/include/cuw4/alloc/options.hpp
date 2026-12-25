@@ -2,46 +2,48 @@
 
 // Runtime options of the allocator. Fields are named after sections and keys of the config file.
 //
-// Defaults are the initial values of AllocatorOptions, cuw4.conf in the root of the repository repeats them.
+// Defaults are the initial values of AllocatorOptions. They are set when the library is built, cuw4.conf in the root of the repository
+// has the standard ones.
 // Nothing in the config is fatal, every problem is reported with a warning:
 // * a malformed line, an unknown key or a value that cannot be parsed is ignored
 // * a section with values that are out of limits or contradict each other falls back to its defaults
 
 #include <string_view>
 
+#include "cuw4/base/conf.hpp"
 #include "cuw4/base/typedefs.hpp"
 #include "cuw4/core/rca_config.hpp"
 #include "cuw4/sys/heap_sharing.hpp"
 
 namespace cuw4 {
-    inline constexpr const char* conf_config_variable = "CUW4_CONFIG";
-
     // [allocator]
     struct CommonOptions {
-        HeapSharing heap_sharing{HeapSharing::Private};
-        uint64 max_threads{1024};
-        uint64 size_cutoff_log2{14};
-        uint64 max_alignment_log2{12};
-        uint64 cache_size_log2{26};
+        HeapSharing heap_sharing{
+            conf_default_allocator_heap_sharing == "shared" ? HeapSharing::Shared : HeapSharing::Private
+        };
+        uint64 max_threads{conf_default_allocator_max_threads};
+        uint64 size_cutoff_log2{conf_default_allocator_size_cutoff_log2};
+        uint64 max_alignment_log2{conf_default_allocator_max_alignment_log2};
+        uint64 cache_size_log2{conf_default_allocator_cache_size_log2};
     };
 
     // [reclaim]
     struct ReclaimOptions {
-        uint64 retired_period{64};
-        uint64 dead_period{1024};
-        uint64 max_arenas_per_reclaim{64};
+        uint64 retired_period{conf_default_reclaim_retired_period};
+        uint64 dead_period{conf_default_reclaim_dead_period};
+        uint64 max_arenas_per_reclaim{conf_default_reclaim_max_arenas_per_reclaim};
     };
 
     // [rca_huge]
     struct HugeRcaOptions {
-        bool enabled{false};
+        bool enabled{conf_default_rca_huge_enabled};
         RcaConfig config{
-            .region_size_log2 = 36,
-            .min_chunk_size_log2 = 30,
-            .max_chunk_size_log2 = 30,
-            .splits_log2 = 0,
-            .page_size_log2 = 30,
-            .retain = true,
+            .region_size_log2 = conf_default_rca_huge_region_size_log2,
+            .min_chunk_size_log2 = conf_default_rca_huge_min_chunk_size_log2,
+            .max_chunk_size_log2 = conf_default_rca_huge_max_chunk_size_log2,
+            .splits_log2 = conf_default_rca_huge_splits_log2,
+            .page_size_log2 = conf_default_rca_huge_page_size_log2,
+            .retain = conf_default_rca_huge_retain,
         };
     };
 
@@ -50,16 +52,20 @@ namespace cuw4 {
         ReclaimOptions reclaim;
         // [rca], the page size is not configurable
         RcaConfig rca{
-            .region_size_log2 = 36,
-            .min_chunk_size_log2 = 21,
-            .max_chunk_size_log2 = 26,
-            .splits_log2 = 4,
+            .region_size_log2 = conf_default_rca_region_size_log2,
+            .min_chunk_size_log2 = conf_default_rca_min_chunk_size_log2,
+            .max_chunk_size_log2 = conf_default_rca_max_chunk_size_log2,
+            .splits_log2 = conf_default_rca_splits_log2,
             .page_size_log2 = 12,
-            .retain = false,
+            .retain = conf_default_rca_retain,
         };
         HugeRcaOptions rca_huge;
         // [diagnostics]
-        RcaDiagnostics diagnostics{.arena_shadow = false, .shadow_alloc_size_log2 = 6, .chunk_shadow = false};
+        RcaDiagnostics diagnostics{
+            .arena_shadow = conf_default_diagnostics_arena_shadow,
+            .shadow_alloc_size_log2 = conf_default_diagnostics_shadow_alloc_size_log2,
+            .chunk_shadow = conf_default_diagnostics_chunk_shadow,
+        };
     };
 
     // Calls visit(section, key, field) for every key of the config. This is the only list of keys.

@@ -30,8 +30,6 @@
 namespace cuw4 {
     struct TlaMemoryView {
         static constexpr uint64 no_limit = ~uint64{};
-        // a new chunk is not greater than this part of the memory of its category, unless the request demands it
-        static constexpr uint64 chunk_share_log2 = 6;
 
         // nullptr if the request is out of limits or if there is no memory
         [[nodiscard]] void* allocate(ArenaCategory category, uint64 size, uint64 alignment);

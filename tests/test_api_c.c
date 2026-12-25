@@ -25,7 +25,7 @@ int main(void) {
     void* long_term = cuw4_alloc_long_term(100, 4096);
     CHECK(general && short_term && long_term);
     CHECK((uintptr_t)short_term % 64 == 0 && (uintptr_t)long_term % 4096 == 0);
-    CHECK(cuw4_max_alloc_size_huge() == 0 && !cuw4_alloc_huge(100, 16));
+    CHECK(!cuw4_alloc_huge(cuw4_max_alloc_size_huge() + 1, 16));
     memset(general, 1, 100);
     cuw4_free(general, 100, 16);
     cuw4_free(short_term, 100, 64);

@@ -4,6 +4,7 @@
 
 #include "cuw4/arena/arena_list.hpp"
 #include "cuw4/base/assert.hpp"
+#include "cuw4/base/conf.hpp"
 
 namespace cuw4 {
     inline ArenaListView ArenaListView::create(Memory memory) {
@@ -35,7 +36,7 @@ namespace cuw4 {
         }
 
         ListEntry* last = list->spare.prev; // do not try an arena twice
-        for (uint64 i = 0; i < max_probes && !list_empty(&list->spare); i++) {
+        for (uint64 i = 0; i < conf_arena_list_probes && !list_empty(&list->spare); i++) {
             FastArena* arena = entry_to_arena(list_pop_head(&list->spare));
             FastArenaView view{arena};
             if (view.can_allocate(size, alignment)) {

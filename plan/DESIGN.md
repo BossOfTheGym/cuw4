@@ -37,10 +37,13 @@ Only the api layer has global state and `.cpp` files. Everything else is header-
 ## base
 
 - `typedefs.hpp`: `uint8..uint64`, `int8..int64`, `uint`, `uintptr`, `ptrdiff`, concepts `Integer`, `UnsignedInteger`.
-- `config.hpp`: generated from `config.hpp.in`. `CUW4_VERSION*`, `CUW4_ENABLE_CHECKS` (0/1), `CUW4_BUILD_TYPE`.
-- `conf.hpp`: compile-time constants. `conf_cacheline = 64`, `conf_min_alloc_size = 32`, `conf_min_alignment = 32`,
-  `conf_handle_size = 128`, `conf_max_regions = 8`, `conf_max_splits_log2 = 4`, `conf_owner_alignment = 64`,
-  `conf_max_chunk_size_log2 = 30`, `conf_checks_enabled`.
+- `config.hpp`: generated from `config.hpp.in`. `CUW4_VERSION*`, `CUW4_ENABLE_CHECKS` (0/1), `CUW4_BUILD_TYPE` and the build-time config.
+- `conf.hpp`: compile-time constants, all in one place.
+  - Fixed: `conf_cacheline = 64`, `conf_min_alloc_size = 32`, `conf_min_alignment = 32`, `conf_handle_size = 128`, `conf_max_regions = 8`,
+    `conf_max_splits_log2 = 4`, `conf_owner_alignment = 64`, `conf_max_chunk_size_log2 = 30`, `conf_checks_enabled`.
+  - Tunable: `conf_config_variable`, `conf_min_chunk_size_log2`, `conf_max_region_size_log2`, `conf_arena_list_probes`,
+    `conf_chunk_share_log2`, `conf_graveyard_slots`. Constants that follow from an algorithm or a format stay in their components.
+  - `conf_default_<section>_<key>`: initial values of `AllocatorOptions`.
 - `cancellation.hpp`: `CancellationGuard` forbids cancellation of the thread in a scope. Everything that calls open, read, write or
   close holds it: a thread cancelled there would leave locks and tlas in the middle of an operation.
 - `raw_io.hpp`: `RawMessage` builds a message in a fixed stack buffer (`append(std::string_view)`, `append(const char*)`,
@@ -63,6 +66,20 @@ Only the api layer has global state and `.cpp` files. Everything else is header-
   Entries that are not in a list are zeroed. Getters return nullptr when there is no entry.
 - `bitmap.hpp`: `Bitmap<bit_capacity>` from cuw3, same rule: `set`, `unset`, `get`, `get_first_set(start)`.
 - `backoff.hpp`: `SimpleBackoff` from cuw3.
+
+### Build-time config
+
+    cmake -DCUW4_<NAME>=<value>  ->  config.hpp (generated)  ->  conf.hpp (types, static_assert)  ->  everything else
+
+- `cuw4/build_config.cmake`. A key of `cuw4.conf` gives the variable `CUW4_<SECTION>_<KEY>`. `cuw4.conf` is read by cmake, it is the only
+  place with the standard defaults. Tunable constants with their standard values are listed in the cmake file.
+- A new key is added to `cuw4.conf`, `conf.hpp`, `AllocatorOptions` and `visit_options`.
+- An empty variable stands for the standard value, so an old build directory does not keep an old default.
+- An invalid value is an error: the format is checked by cmake, limits of constants by `conf.hpp`, limits of defaults by the functions that also
+  validate the config file (`static_assert` in `options.impl.hpp`).
+- The defaults of `[allocator]` must fit any valid rca, so `size_cutoff_log2` and `max_alignment_log2` do not exceed `conf_min_chunk_size_log2`.
+- The installed `cuw4.conf` shows the defaults of the build.
+- Tests: the config `custom` of `scripts/test_matrix.sh` runs everything with other values, `tests/check_build_config.sh` tries invalid ones.
 
 ## sys
 
@@ -295,7 +312,7 @@ An arena that became resettable is reset. If it is the current one it stays in p
 
 `parse_config(std::string_view text, Handler&& handler)`: generic parser, calls `handler(ConfigEntry {section, key, value, line, error})`,
 `error` is not null for a malformed line. Never aborts.
-`AllocatorOptions { allocator, reclaim, rca, rca_huge { enabled, config }, diagnostics }` has defaults equal to `cuw4.conf`.
+`AllocatorOptions { allocator, reclaim, rca, rca_huge { enabled, config }, diagnostics }` takes its defaults from `conf.hpp`.
 `load_options(const char* path)`, `load_options_from_environment()`. An unknown key or a bad value produces a warning with
 the line number and keeps the default. `validate_options` is per section: an invalid section falls back to its defaults with a warning.
 `visit_options` is the only list of keys. Limits are described in `cuw4.conf`. `size_cutoff_log2` and `max_alignment_log2` never exceed
@@ -309,7 +326,7 @@ the smallest chunk size of the enabled rcas.
 | `[rca_huge]` | `enabled` (off), `page_size_log2` (30), `region_size_log2` (36), `min_chunk_size_log2` (30), `max_chunk_size_log2` (30), `splits_log2` (0), `retain` (on) |
 | `[diagnostics]` | `arena_shadow` (off), `shadow_alloc_size_log2` (6), `chunk_shadow` (off) |
 
-Environment variable: `CUW4_CONFIG` (read with `secure_getenv`).
+Environment variable: `conf_config_variable`, `CUW4_CONFIG` (read with `secure_getenv`).
 `page_size_log2`: 12 regular, 21 transparent huge pages, other values hugetlb.
 
 ### tla, `alloc/thread_local_allocator.hpp`
@@ -345,7 +362,7 @@ sum over the slots, there are no shared counters for it: they would become wrong
   - Validation: size <= max allocation, alignment is a power of two and <= max alignment. Size 0 is treated as 1. An alignment less
     than the minimum is allowed.
   - `small` is used if both size and alignment are <= cutoff.
-  - No arena: reclaim retired memory and retry, then cached chunk, then rca. The preferred chunk size is 1/64 of the memory
+  - No arena: reclaim retired memory and retry, then cached chunk, then rca. The preferred chunk size is 1/64 (`conf_chunk_share_log2`) of the memory
     owned by the category: small chunks become empty sooner, growth keeps their number logarithmic.
     If there are no chunks of the preferred size bigger ones are tried, then smaller ones that fit. If there are none at all the tla
     gives up everything idle, the other categories included, and tries once more.

@@ -141,7 +141,7 @@ TEST_P(ApiMalloc, AllOperations) {
 
 TEST(ApiMallocConfig, Missing) {
     expect_fresh_success("", [] {
-        setenv("CUW4_CONFIG", "/no/such/file", 1);
+        setenv(conf_config_variable, "/no/such/file", 1);
         uint64 num_calls = num_malloc_calls;
         use_everything();
         JOB_CHECK(num_malloc_calls == num_calls);

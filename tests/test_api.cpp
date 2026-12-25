@@ -11,6 +11,7 @@
 
 #include "common/api.hpp"
 #include "common/fresh_process.hpp"
+#include "cuw4/alloc/options.hpp"
 #include "cuw4/base/bits.hpp"
 #include "cuw4/sys/huge_pages.hpp"
 
@@ -67,9 +68,10 @@ TEST(Api, AnySizeAndAlignment) {
 TEST(Api, Limits) {
     EXPECT_EQ(cuw4_min_alloc_size(), 32u);
     EXPECT_EQ(cuw4_min_alignment(), 32u);
-    EXPECT_EQ(cuw4_max_alignment(), 4096u);
-    EXPECT_EQ(cuw4_max_alloc_size(), 1u << 26);
-    EXPECT_EQ(cuw4_max_alloc_size_huge(), 0u);
+    const AllocatorOptions options;
+    EXPECT_EQ(cuw4_max_alignment(), intpow2(options.allocator.max_alignment_log2));
+    EXPECT_EQ(cuw4_max_alloc_size(), intpow2(options.rca.max_chunk_size_log2));
+    EXPECT_EQ(cuw4_max_alloc_size_huge(), options.rca_huge.enabled ? intpow2(options.rca_huge.config.max_chunk_size_log2) : 0);
 
     void* ptr = cuw4_alloc(cuw4_max_alloc_size(), cuw4_max_alignment());
     ASSERT_NE(ptr, nullptr);
@@ -83,7 +85,7 @@ TEST(Api, RequestsOutOfLimits) {
     EXPECT_EQ(cuw4_alloc(16, cuw4_max_alignment() * 2), nullptr);
     EXPECT_EQ(cuw4_alloc(16, 0), nullptr);
     EXPECT_EQ(cuw4_alloc(16, 48), nullptr);
-    EXPECT_EQ(cuw4_alloc_huge(16, 16), nullptr);
+    EXPECT_EQ(cuw4_alloc_huge(cuw4_max_alloc_size_huge() + 1, 16), nullptr);
 }
 
 TEST(Api, NullAndZero) {

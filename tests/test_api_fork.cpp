@@ -126,7 +126,7 @@ TEST(ApiForkPrivate, InvalidFreeInChild) {
 TEST(ApiForkPrivate, ChildInheritsOptions) {
     expect_fresh_success("[allocator]\nmax_alignment_log2 = 13\n", [] {
         return run_child([] {
-            unsetenv("CUW4_CONFIG");
+            unsetenv(conf_config_variable);
             JOB_CHECK(cuw4_max_alignment() == 1 << 13 && cuw4_alloc(16, 1 << 13));
             return run_child([] { return cuw4_alloc(16, 1 << 13) && work(); });
         });

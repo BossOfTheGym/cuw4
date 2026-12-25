@@ -6,12 +6,12 @@ The environment variable `CUW4_CONFIG` contains the path to a config file:
 CUW4_CONFIG=/path/to/cuw4.conf ./program
 ```
 
-[cuw4.conf](../cuw4.conf) in the root of the repository lists all keys with their defaults, limits and explanations. It
-is installed to `share/doc/cuw4`. Copy it, or write only the keys you want to change.
+[cuw4.conf](../cuw4.conf) in the root of the repository lists all keys with their defaults, limits and explanations. A
+copy with the defaults of the build is installed to `share/doc/cuw4`. Copy it, or write only the keys you want to change.
 
 - The file is read once, by the first call that needs it or by the first fork. A forked child does not read it again.
 - Without the variable all values are default. The variable is ignored in setuid programs.
-- There is no way to set options from the code.
+- There is no way to set options from the code. Defaults can be changed when the library is [built](#build-time-config).
 
 ## Format
 
@@ -83,3 +83,25 @@ page_size_log2 = 21
 min_chunk_size_log2 = 21
 max_chunk_size_log2 = 26
 ```
+
+## Build-time config
+
+Every default can be set when the library is built, `CUW4_<SECTION>_<KEY>` stands for `key` in `[section]`:
+
+```sh
+cmake -B build -DCUW4_ALLOCATOR_MAX_THREADS=4096 -DCUW4_RCA_RETAIN=on
+```
+
+The config file still overrides the defaults. The values have the same format and limits as in the file, but an invalid one
+stops cmake or the compiler. There are also constants that cannot be changed later:
+
+| variable | standard value | meaning |
+| --- | --- | --- |
+| `CUW4_CONFIG_VARIABLE` | `CUW4_CONFIG` | name of the environment variable with the path to the config file |
+| `CUW4_MIN_CHUNK_SIZE_LOG2` | 14 | the least allowed `min_chunk_size_log2`, defaults of `size_cutoff_log2` and `max_alignment_log2` must not exceed it |
+| `CUW4_MAX_REGION_SIZE_LOG2` | 42 | the greatest allowed `region_size_log2`, can only be reduced |
+| `CUW4_ARENA_LIST_PROBES` | 4 | arenas tried before a small allocation takes a new one |
+| `CUW4_CHUNK_SHARE_LOG2` | 6 | a new chunk takes at most this part of the memory of its category, 6 is 1/64 |
+| `CUW4_GRAVEYARD_SLOTS` | 16 | places for tlas of dead threads that are taken with one atomic operation, up to 4096 |
+
+An empty value stands for the standard one. Limits in the comments of `cuw4.conf` are written for the standard constants.

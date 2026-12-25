@@ -1,6 +1,5 @@
-// The config file named by CUW4_CONFIG, as the program sees it.
+// The config file named by the environment variable, as the program sees it.
 
-#include <filesystem>
 #include <string>
 
 #include <gtest/gtest.h>
@@ -8,6 +7,8 @@
 #include "common/api.hpp"
 #include "common/fresh_process.hpp"
 #include "common/threads.hpp"
+#include "cuw4/alloc/options.hpp"
+#include "cuw4/base/bits.hpp"
 
 using namespace cuw4;
 
@@ -16,29 +17,46 @@ namespace {
     template<class Job>
     void expect_success_with(const std::string& path, Job&& job, const char* stderr_pattern) {
         expect_fresh_success("", [&] {
-            setenv("CUW4_CONFIG", path.c_str(), 1);
+            setenv(conf_config_variable, path.c_str(), 1);
             return job();
         }, stderr_pattern);
     }
 
-    bool uses_defaults() {
-        JOB_CHECK(cuw4_max_alloc_size() == 1 << 26 && cuw4_max_alignment() == 1 << 12 && cuw4_max_alloc_size_huge() == 0);
+    uint64 max_huge_size(const AllocatorOptions& options) {
+        return options.rca_huge.enabled ? intpow2(options.rca_huge.config.max_chunk_size_log2) : 0;
+    }
+
+    bool uses(const AllocatorOptions& options) {
+        const RcaConfig& rca = options.rca;
+        JOB_CHECK(cuw4_max_alloc_size() == intpow2(rca.max_chunk_size_log2));
+        JOB_CHECK(cuw4_max_alignment() == intpow2(options.allocator.max_alignment_log2));
+        JOB_CHECK(cuw4_max_alloc_size_huge() == max_huge_size(options));
         Block block = Block::create(100000, 1);
         JOB_CHECK(block.destroy());
         cuw4_allocator_stats_t stats = allocator_stats();
-        JOB_CHECK(stats.rca.num_regions == 6 && stats.rca.regions[0].total == 1 << 15 && stats.rca_huge.num_regions == 0);
+        JOB_CHECK(stats.rca.num_regions == rca.max_chunk_size_log2 - rca.min_chunk_size_log2 + 1);
+        JOB_CHECK(stats.rca.regions[0].total == intpow2(rca.region_size_log2 - rca.min_chunk_size_log2));
+        JOB_CHECK((stats.rca_huge.num_regions != 0) == options.rca_huge.enabled);
         return true;
+    }
+
+    // of the build
+    bool uses_defaults() {
+        return uses({});
+    }
+
+    bool uses_repository_config() {
+        return uses(load_options(repository_config().c_str()));
     }
 }
 
 TEST(ApiConfig, ConfigOfTheRepository) {
-    std::string path = std::filesystem::path{__FILE__}.parent_path().parent_path() / "cuw4.conf";
-    expect_success_with(path, uses_defaults, "^$");
+    expect_success_with(repository_config(), uses_repository_config, "^$");
 }
 
 TEST(ApiConfig, NoVariable) {
     expect_fresh_success("[rca]\nmax_chunk_size_log2 = 21\n", [] {
-        unsetenv("CUW4_CONFIG");
+        unsetenv(conf_config_variable);
         return uses_defaults();
     });
 }
@@ -73,7 +91,7 @@ TEST(ApiConfig, Broken) {
                 _exit(1);
             }
         });
-        JOB_CHECK(cuw4_max_alloc_size() == 1 << 22 && cuw4_max_alloc_size_huge() == 0);
+        JOB_CHECK(cuw4_max_alloc_size() == 1 << 22 && cuw4_max_alloc_size_huge() == max_huge_size({}));
         return true;
     }, pattern);
 }
@@ -85,5 +103,5 @@ TEST(ApiConfig, Garbage) {
         value = value * 1103515245 + 12345;
         text += (char)(value >> 16);
     }
-    expect_fresh_success(text, uses_defaults, "cuw4: warning: ");
+    expect_fresh_success(text, uses_repository_config, "cuw4: warning: ");
 }
