@@ -17,18 +17,23 @@ namespace {
     constexpr uint64 size_limit = 1 << 21;
     constexpr uint32 num_generations = 3;
 
-    // tsan does not support new threads in a child of a process with several threads
-    constexpr uint num_child_threads = conf_tsan_enabled ? 0 : 2;
+    uint num_other_threads(uint32 generation, bool shared) {
+        // tsan does not support new threads in a child of a process with several threads. It also sees only the synchronization inside of
+        // its process: if threads of one process are synchronized through another one it reports a race that does not exist.
+        if (conf_tsan_enabled && (generation || shared)) {
+            return 0;
+        }
+        return generation ? 2 : 3;
+    }
 
     struct Settings {
         bool shared;
         bool retain;
     };
 
-    // In a shared heap all processes free memory of each other. tsan sees only the synchronization inside of its process and would report
-    // races that do not exist, so processes do not exchange memory then.
+    // In a shared heap all processes free memory of each other.
     LiveTable* choose_table(LiveTable* parent_table, const Settings& settings) {
-        return parent_table && settings.shared && !conf_tsan_enabled ? parent_table : LiveTable::create();
+        return parent_table && settings.shared ? parent_table : LiveTable::create();
     }
 
     void live(LiveTable* parent_table, uint32 generation, uint64 seed, const Settings& settings);
@@ -86,7 +91,7 @@ namespace {
             }
             stop = true;
         };
-        const uint num_threads = generation == 0 ? 3 : num_child_threads;
+        const uint num_threads = num_other_threads(generation, settings.shared);
         std::vector<std::thread> threads;
         for (uint i = 0; i < num_threads; i++) {
             threads.emplace_back([&, i] {

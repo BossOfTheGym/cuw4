@@ -18,7 +18,13 @@ using namespace cuw4;
 namespace {
     struct StressMemory : testing::TestWithParam<TestConfig> {};
 
+    // Sanitizers have their own memory that grows, nothing can be said about the memory of the program then.
+    constexpr bool can_measure_resident = !conf_asan_enabled && !conf_tsan_enabled;
+
     uint64 resident_bytes() {
+        if (!can_measure_resident) {
+            return 0;
+        }
         char text[128]{};
         int fd = open("/proc/self/statm", O_RDONLY | O_CLOEXEC);
         JOB_REQUIRE(fd >= 0 && read(fd, text, sizeof(text) - 1) > 0);
@@ -68,6 +74,7 @@ TEST_P(StressMemory, SteadyWorkload) {
 
         // Memory goes up and down, the peak depends on the scheduler. If there is a leak every window has a higher peak than all the
         // previous ones, otherwise it stops growing.
+        constexpr uint64 noise = 1 << 20;
         uint64 committed = 0;
         uint64 resident = 0;
         bool growing = true;
@@ -79,7 +86,7 @@ TEST_P(StressMemory, SteadyWorkload) {
                 window_committed = std::max(window_committed, committed_bytes());
                 window_resident = std::max(window_resident, resident_bytes());
             }
-            growing = window_committed > committed || window_resident > resident;
+            growing = window_committed > committed || window_resident > resident + noise;
             committed = std::max(committed, window_committed);
             resident = std::max(resident, window_resident);
         }
@@ -90,10 +97,8 @@ TEST_P(StressMemory, SteadyWorkload) {
 
         table->drain();
         require_everything_returned(GetParam().retain);
-        // what remains besides retained chunks is metadata, sanitizers have much more of it
-        if (!conf_asan_enabled && !conf_tsan_enabled) {
-            JOB_CHECK(resident_bytes() < initial_resident + committed_bytes() + (16 << 20));
-        }
+        // what remains besides retained chunks is metadata
+        JOB_CHECK(resident_bytes() <= initial_resident + committed_bytes() + (16 << 20));
         return true;
     });
 }

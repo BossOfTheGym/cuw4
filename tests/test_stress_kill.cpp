@@ -13,6 +13,7 @@
 #include <vector>
 
 #include <gtest/gtest.h>
+#include <sys/prctl.h>
 
 #include "common/configs.hpp"
 #include "common/fresh_process.hpp"
@@ -64,15 +65,14 @@ TEST_P(StressKill, SurvivorsContinue) {
     expect_fresh_success(std::string{kill_config} + GetParam(), [] {
         start_watchdog();
         constexpr uint64 size_limit = 1 << 18;
-        constexpr uint num_survivors = 3;
         constexpr uint num_processes = 3;
-        // tsan takes synchronization through another process for a race, processes with one thread have nothing to be confused with
+        // tsan takes synchronization through another process for a race, a process with one thread has nothing to be confused with
+        constexpr uint num_survivors = conf_tsan_enabled ? 1 : 3;
         constexpr uint num_process_threads = conf_tsan_enabled ? 1 : 2;
         const uint64 min_rounds = 30 * test_scale();
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{60};
 
         LiveTable* table = LiveTable::create();
-        LiveTable* survivors_table = conf_tsan_enabled ? LiveTable::create() : table;
         std::atomic<bool> stop = false;
         std::vector<std::thread> survivors;
         for (uint i = 0; i < num_survivors; i++) {
@@ -81,7 +81,7 @@ TEST_P(StressKill, SurvivorsContinue) {
                     std::thread{[&] {
                         RequestSource source{generation * num_survivors + i, size_limit};
                         for (uint32 op = 0; op < 5000 && !stop; op++) {
-                            survivors_table->random_operation(source);
+                            table->random_operation(source);
                         }
                     }}.join();
                 }
@@ -95,11 +95,13 @@ TEST_P(StressKill, SurvivorsContinue) {
         for (uint64 round = 0; round < min_rounds || !allocator_stats().tlas_corrupted; round++) {
             if (std::chrono::steady_clock::now() > deadline && round >= min_rounds) {
                 fprintf(stderr, "nothing was killed in the middle of an operation in %lu rounds\n", round);
-                return false;
+                _exit(1);
             }
             pid_t children[num_processes];
             for (uint i = 0; i < num_processes; i++) {
                 children[i] = start_child([&] {
+                    // the work is endless
+                    prctl(PR_SET_PDEATHSIG, SIGKILL);
                     start_watchdog();
                     auto work = [&](uint thread) {
                         for (uint64 generation = 0;; generation++) {
@@ -124,7 +126,7 @@ TEST_P(StressKill, SurvivorsContinue) {
                     }
                     return false;
                 });
-                JOB_CHECK(children[i] > 0);
+                JOB_REQUIRE(children[i] > 0);
             }
             usleep(1000 + random() % 20000);
             for (pid_t child : children) {
@@ -132,8 +134,8 @@ TEST_P(StressKill, SurvivorsContinue) {
             }
             for (pid_t child : children) {
                 int status = 0;
-                JOB_CHECK(waitpid(child, &status, 0) == child);
-                JOB_CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
+                JOB_REQUIRE(waitpid(child, &status, 0) == child);
+                JOB_REQUIRE(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
                 num_forgotten += table->forget(child);
             }
             num_killed_threads += num_processes * num_process_threads;
@@ -143,7 +145,6 @@ TEST_P(StressKill, SurvivorsContinue) {
             survivor.join();
         }
         table->drain();
-        survivors_table->drain();
         cleanup_all(1024);
         cuw4_reclaim();
 
