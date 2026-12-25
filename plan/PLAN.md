@@ -112,6 +112,8 @@ where cuw4 loses.
 ### 9-alignment-experiment
 Branch `experiment/alignment-split`: arenas are divided by alignment as in cuw3. Same benchmarks, comparison in `docs/` of that branch. Not merged.
 
+Decisions that are still up to the owner: `OPEN_QUESTIONS.md`.
+
 ## Status
 
 | stage | state |
