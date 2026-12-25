@@ -176,7 +176,10 @@ risks from `DESIGN_POOLS.md`. Direct retire against `simple`: `small-pipe`,
 Profile as in 10-perf: which of the problems found there are gone, are there new ones.
 A report with a recommendation in `docs/` of the branches. **The owner chooses the variant**, then it is merged, docs are updated and
 final numbers are measured.
-- `moderate-random` with 4 threads and `tiny-random` differed up to 2 times between short runs on a loaded machine. Find out why before the final numbers.
+- `max_size_log2` 12 against 14: with 12 objects above 4 KiB stay on arenas, they have 80 % of the bytes of `moderate-random`.
+- The number that shows if pools work: lines from memory per object of `small-random` with 12 threads, 4.6 now, 0.1 in glibc.
+- `moderate-random` is at the edge of L3, so anything else that runs on the machine changes it up to 5 times. 4 threads on one L3 and on two are different experiments:
+  name the cpus in the description.
 - `small-fan-out` is not comparable with `small-pipe`: it sums the time of both sides. With a model allocator one word per 2 MiB was only 15 - 25 % slower
   than one per 256 KiB, so the machine has to be idle. cuw3 takes 2 - 3 GiB there.
 - `lifetimes` in `full` mode needs more than 4 GiB: use 9 GiB as in `docs/benchmarks.md`, or `--live 48`.
@@ -197,8 +200,8 @@ final numbers are measured.
 | 10-config | done |
 | 10-benchmarks | done |
 | 11-benchmarks | done |
-| 10-perf | in progress |
-| 11-shadow | not started |
+| 10-perf | done, see `docs/profile.md` |
+| 11-shadow | in progress |
 | 12-batch, 12-chunk-order | not started |
 | 13-pools | not started |
 | 14-pools-simple, 14-pools-grouped | not started |
