@@ -4,8 +4,9 @@
 #include "cuw4/base/assert.hpp"
 
 namespace cuw4 {
+    // always_inline: gcc makes a call here, the view and everything around it is then passed through memory
     template<ArenaStoreView StoreView>
-    void* ArenaAllocatorView<StoreView>::allocate(uint64 size) {
+    [[gnu::always_inline]] inline void* ArenaAllocatorView<StoreView>::allocate(uint64 size) {
         if (FastArena* arena = store.current()) [[likely]] {
             if (void* ptr = FastArenaView{arena}.allocate(size)) [[likely]] {
                 return ptr;

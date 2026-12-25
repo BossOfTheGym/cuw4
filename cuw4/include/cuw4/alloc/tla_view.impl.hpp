@@ -25,10 +25,10 @@ namespace cuw4 {
     template<class Function>
     [[gnu::always_inline]] inline auto TlaMemoryView::with_arenas_(ArenaType type, uint64 alignment, Function&& function) {
         ArenaSet& set = tla->arenas[(uint32)type.category];
-        uint64 index = alignment_index(alignment);
+        // the index is not shared by the cases: gcc then moves it to where it is used, a usual free does not need it
         switch (type.kind) {
-            case ArenaKind::Small: return function(ArenaAllocatorView<ArenaListView>{{&set.small[index]}});
-            case ArenaKind::Large: return function(ArenaAllocatorView<StepSplitBinsView>{{&set.large[index]}});
+            case ArenaKind::Small: return function(ArenaAllocatorView<ArenaListView>{{&set.small[alignment_index(alignment)]}});
+            case ArenaKind::Large: return function(ArenaAllocatorView<StepSplitBinsView>{{&set.large[alignment_index(alignment)]}});
         }
         CUW4_ABORT("invalid kind of an arena");
     }

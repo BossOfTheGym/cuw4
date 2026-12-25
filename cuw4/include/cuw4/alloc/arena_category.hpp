@@ -50,6 +50,7 @@ namespace cuw4 {
     // which arena allocator of the kind, the alignment must not be less than conf_min_alignment
     constexpr uint64 alignment_index(uint64 alignment) {
         CUW4_ASSERT(is_alignment(alignment) && alignment >= conf_min_alignment, "invalid alignment");
-        return intlog2(alignment) - intlog2(conf_min_alignment);
+        // Not intlog2: bsr is several times slower than tzcnt on some processors. Not std::countr_zero: it checks for zero.
+        return (uint64)__builtin_ctzll(alignment) - intlog2(conf_min_alignment);
     }
 }
