@@ -476,6 +476,7 @@ static void test_concurrent_retire(uint64 num_records) {
                 }
             }
         };
+        TimeLimit limit;
         for (uint64 i = 0; i < num_allocations;) {
             uint64 size = 16 + random() % 16 * 8;
             uint64 alignment = uint64{16} << random() % 4;
@@ -484,7 +485,9 @@ static void test_concurrent_retire(uint64 num_records) {
             });
             if (arena == std::end(arenas)) {
                 reclaim();
-                std::this_thread::yield();
+                if (!limit.wait()) {
+                    break;
+                }
                 continue;
             }
             auto* content = (Content*)arena->view.allocate(size, alignment);
@@ -505,14 +508,14 @@ static void test_concurrent_retire(uint64 num_records) {
             }
         }
         done.store(true, std::memory_order_release);
-        while (!std::ranges::all_of(arenas, [](TestArena& arena) { return arena.view.resettable(); })) {
+        limit = {};
+        do {
             reclaim();
-            std::this_thread::yield();
-        }
+        } while (!std::ranges::all_of(arenas, [](TestArena& arena) { return arena.view.resettable(); }) && limit.wait());
     });
     EXPECT_GT(num_resets, 100u);
     for (TestArena& arena : arenas) {
-        EXPECT_EQ(arena.handle.freed, arena.handle.top);
+        EXPECT_EQ(arena.handle.freed, arena.handle.top) << "memory is lost";
         EXPECT_EQ(arena.handle.retired.raw, 0u);
     }
 }

@@ -64,7 +64,7 @@ run_config() {
     cmake -S "$root" -B "$dir" "${args[@]}" -DCUW4_BUILD_TESTS=ON -DCMAKE_COMPILE_WARNING_AS_ERROR=ON \
         "-DFETCHCONTENT_SOURCE_DIR_GOOGLETEST=$gtest_dir" &&
     cmake --build "$dir" -j "$jobs" &&
-    ctest --test-dir "$dir" --output-on-failure --no-tests=error -j "$test_jobs" "${filter[@]}"
+    ctest --test-dir "$dir" --timeout 300 --output-on-failure --no-tests=error -j "$test_jobs" "${filter[@]}"
 }
 
 mkdir -p "$build_root"

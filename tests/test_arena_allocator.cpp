@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <chrono>
 #include <cstring>
 #include <memory>
 #include <random>
@@ -365,8 +364,6 @@ TYPED_TEST(ArenaAllocatorTest, ConcurrentRetire) {
     constexpr uint num_retiring = 3;
     constexpr uint64 num_allocations = 200000;
     constexpr uint64 min_returned = 100;
-    // nothing takes that long unless arenas are lost
-    constexpr std::chrono::seconds time_limit{60};
 
     // stored at the beginning of an allocation
     struct Content {
@@ -414,14 +411,10 @@ TYPED_TEST(ArenaAllocatorTest, ConcurrentRetire) {
         };
 
         // How much the other threads retire depends on the scheduler, so the owner works until enough arenas are returned.
-        auto deadline = std::chrono::steady_clock::now() + time_limit;
-        auto wait_in_time = [&] {
-            std::this_thread::yield();
-            return std::chrono::steady_clock::now() < deadline;
-        };
+        TimeLimit limit;
         std::minstd_rand random{1};
         for (uint64 i = 0; i < num_allocations || num_returned <= min_returned;) {
-            if (i >= num_allocations && !wait_in_time()) {
+            if (i >= num_allocations && !limit.wait()) {
                 break;
             }
             uint64 size = 16 + random() % 1000;
@@ -430,7 +423,7 @@ TYPED_TEST(ArenaAllocatorTest, ConcurrentRetire) {
             if (!ptr) {
                 reclaim();
                 if (free_arenas.empty()) {
-                    if (!wait_in_time()) {
+                    if (!limit.wait()) {
                         break;
                     }
                     continue;
@@ -451,8 +444,8 @@ TYPED_TEST(ArenaAllocatorTest, ConcurrentRetire) {
             }
         }
         done.store(true, std::memory_order_release);
-        deadline = std::chrono::steady_clock::now() + time_limit;
-        while (allocator.store.num_arenas() && wait_in_time()) {
+        limit = {};
+        while (allocator.store.num_arenas() && limit.wait()) {
             reclaim();
             take_back(allocator.take_idle());
         }

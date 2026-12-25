@@ -137,13 +137,14 @@ TEST(RetireReclaim, OwnerGetsEveryNodeOnce) {
 
     Word root{.value = RetireReclaimPtr::from_ptr(nullptr, true)};
     std::vector<SharedNode> nodes(num_retiring * nodes_per_thread);
+    TimeLimit limit;
     run_threads(num_retiring + 1, [&](uint thread) {
         if (thread == num_retiring) {
             uint64 left = nodes.size() * rounds;
             while (left) {
                 auto* node = root.view.reclaim().ptr<Node>();
-                if (!node) {
-                    std::this_thread::yield();
+                if (!node && !limit.wait()) {
+                    return;
                 }
                 while (node) {
                     Node* next = node->next;
@@ -161,7 +162,7 @@ TEST(RetireReclaim, OwnerGetsEveryNodeOnce) {
             for (uint i = 0; i < nodes_per_thread; i++) {
                 SharedNode& shared = nodes[thread * nodes_per_thread + i];
                 while (shared.retired.load(std::memory_order_acquire)) {
-                    std::this_thread::yield();
+                    ASSERT_TRUE(limit.wait()) << "node is lost";
                 }
                 EXPECT_EQ(shared.node.value, 2 * round);
                 shared.node.value++;
