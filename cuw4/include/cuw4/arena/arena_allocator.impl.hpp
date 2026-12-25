@@ -4,8 +4,9 @@
 #include "cuw4/base/assert.hpp"
 
 namespace cuw4 {
+    // always_inline: this is the hot path, the decision of the compiler depends on unrelated details of an arena
     template<ArenaStoreView StoreView>
-    void* ArenaAllocatorView<StoreView>::allocate(uint64 size, uint64 alignment) {
+    [[gnu::always_inline]] inline void* ArenaAllocatorView<StoreView>::allocate(uint64 size, uint64 alignment) {
         if (FastArena* arena = store.current()) [[likely]] {
             if (void* ptr = FastArenaView{arena}.allocate(size, alignment)) [[likely]] {
                 return ptr;
