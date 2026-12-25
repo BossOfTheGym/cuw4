@@ -9,7 +9,7 @@ Numbers are from `docs/benchmarks.md`.
 | 2 | stopped process in a shared heap | others wait without a limit | keep |
 | 3 | size of the chunk cache | 64 MiB or as much as is in use | none |
 | 4 | `retain` by default | off | none |
-| 5 | **`cuw4_alloc_huge` and `rca_huge`** | not quite what the owner had in mind | **to be sorted out with the owner** |
+| 5 | **`cuw4_alloc_huge` and `rca_huge`** | about huge pages, the owner meant a persistent part | **agree on the details with the owner** |
 | 6 | static library in C-only CMake projects | does not link | keep |
 
 ## 1. Reuse of arenas
@@ -42,8 +42,21 @@ of 78.
 
 ## 5. `cuw4_alloc_huge` and `rca_huge`
 
-**The owner said on 2026-12-26 that this is not quite what was intended. What exactly is wrong is not known yet: ask before changing anything or
-building on top of it.** The requirements are in `TASK.md`, "Additional rca", they may have to change too.
+**The owner said on 2026-12-26 that this is not quite what was intended. Agree on the details before changing anything or building on top of it.**
+The requirements are in `TASK.md`, "Additional rca", they may have to change too.
+
+What the owner had in mind: the second rca is the **persistent** part of the heap. In the usual rca a chunk that is not cached must be decommitted. In the
+second one memory is supposed to be committed all the time.
+
+What matches: `retain = on`, the default of `rca_huge`, never decommits a released chunk.
+
+What does not match, or is not clear:
+
+- Persistence is only an option here, `retain` can be turned off in `[rca_huge]` and on in `[rca]`. It should probably be what the second rca is.
+- The name, the function and the defaults are about huge pages, not about persistence. Huge pages would be just a property of the persistent part.
+- A chunk is committed when it is used for the first time. Is this enough, or is the memory committed in advance, when the heap is created? In the latter case the
+  size of the region has to be small, it is 64 GiB now.
+- Who gets persistent memory: only those who call a separate function, or also usual allocations?
 
 How it works now:
 
