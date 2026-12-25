@@ -15,9 +15,9 @@ The coordinator is the session the owner talks to. It keeps its context small an
 - Deviations from `DESIGN.md` are fixed in `DESIGN.md`. Changes of `TASK.md` need the approval of the owner.
 - The repository is local, there is no remote. Talk to the owner in Russian, everything in the repository is in English.
 - Commits have no attribution lines, whatever the tool adds by default: `git log --format=%B | grep -ci co-authored` must give 0.
-- Tests by yourself, 3 - 4 minutes for all configs: in the worktree set `BUILD_ROOT=$PWD/build-coordinator JOBS=5 TEST_JOBS=3`, clone googletest once
-  (`git clone --depth 1 --branch v1.17.0 https://github.com/google/googletest.git $BUILD_ROOT/googletest-v1.17.0`; configs that start together would
-  clone it at the same time and fail), then run three chains in parallel: `tsan, clang`, `asan, nochecks`, `debug, static, release`, each config in its own
+- Tests by yourself, 3 - 4 minutes for all configs: in the worktree set `BUILD_ROOT=$PWD/build-coordinator JOBS=5 TEST_JOBS=3`, put googletest there once
+  (copy it from the build directory of the agent or `git clone --depth 1 --branch v1.17.0 https://github.com/google/googletest.git $BUILD_ROOT/googletest-v1.17.0`; configs that start together would
+  clone it at the same time and fail), then run three chains in parallel: `tsan, clang`, `asan, nochecks`, `debug, static, release, custom`, each chain in its own
   cgroup.
 - Benchmarks run alone on the machine, in a cgroup with `-p OOMPolicy=continue`, otherwise one failed scenario ends the whole run. Tell the owner
   before a long run.
@@ -146,7 +146,8 @@ After 10-config and 11-benchmarks, runs alone on the machine: 11-shadow starts w
 
 ### 11-shadow
 Section "Allocation shadow". Removes the old one completely, with its key and its tests. New tests: every kind of error, frees by several threads, records
-left from the previous use of a chunk.
+left from the previous use of a chunk. A new or removed key also concerns `conf.hpp`, `custom_args` in `scripts/test_matrix.sh`,
+`tests/check_build_config.sh` and the table in `tests/test_options.cpp`.
 
 ### 11-benchmarks
 Only `benchmarks/`, runs in parallel with 11-shadow. A speed scenario `small-fan-out`: one thread allocates objects of 16 B - 1 KiB, all the others free them, 4 and 12
@@ -193,10 +194,10 @@ final numbers are measured.
 | 7-review | done |
 | 8-performance | done |
 | 9-alignment-experiment | done, not merged; result: keep the current design |
-| 10-config | in progress |
+| 10-config | done |
 | 10-benchmarks | done |
 | 11-benchmarks | done |
-| 10-perf | not started |
+| 10-perf | in progress |
 | 11-shadow | not started |
 | 12-batch, 12-chunk-order | not started |
 | 13-pools | not started |
