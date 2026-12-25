@@ -84,7 +84,11 @@ namespace cuw4 {
         std::atomic_ref created{tla->created};
         // relaxed: the previous owner of the slot has published it through the pool
         if (!created.load(std::memory_order_relaxed)) {
-            ThreadLocalAllocatorConfig config{.id = pool.index(slot), .sharing = allocator->options.allocator.heap_sharing};
+            ThreadLocalAllocatorConfig config{
+                .id = pool.index(slot),
+                .sharing = allocator->options.allocator.heap_sharing,
+                .num_alignments = allocator->limits.num_alignments(),
+            };
             for (uint32 i = 0; i < num_arena_categories; i++) {
                 // arenas of a disabled category are never used, any valid size is suitable
                 bool enabled = allocator->limits.max_alloc_size[i];

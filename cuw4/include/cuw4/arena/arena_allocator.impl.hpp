@@ -5,24 +5,24 @@
 
 namespace cuw4 {
     template<ArenaStoreView StoreView>
-    void* ArenaAllocatorView<StoreView>::allocate(uint64 size, uint64 alignment) {
+    void* ArenaAllocatorView<StoreView>::allocate(uint64 size) {
         if (FastArena* arena = store.current()) [[likely]] {
-            if (void* ptr = FastArenaView{arena}.allocate(size, alignment)) [[likely]] {
+            if (void* ptr = FastArenaView{arena}.allocate(size)) [[likely]] {
                 return ptr;
             }
         }
-        return allocate_slow_(store, size, alignment);
+        return allocate_slow_(store, size);
     }
 
     template<ArenaStoreView StoreView>
-    [[gnu::noinline]] void* ArenaAllocatorView<StoreView>::allocate_slow_(StoreView store, uint64 size, uint64 alignment) {
-        FastArena* arena = store.acquire(size, alignment);
-        return arena ? ArenaAllocatorView{store}.allocate_from(arena, size, alignment) : nullptr;
+    [[gnu::noinline]] void* ArenaAllocatorView<StoreView>::allocate_slow_(StoreView store, uint64 size) {
+        FastArena* arena = store.acquire(size);
+        return arena ? ArenaAllocatorView{store}.allocate_from(arena, size) : nullptr;
     }
 
     template<ArenaStoreView StoreView>
-    void* ArenaAllocatorView<StoreView>::allocate_from(FastArena* arena, uint64 size, uint64 alignment) {
-        void* ptr = FastArenaView{arena}.allocate(size, alignment);
+    void* ArenaAllocatorView<StoreView>::allocate_from(FastArena* arena, uint64 size) {
+        void* ptr = FastArenaView{arena}.allocate(size);
         CUW4_CHECK(ptr, "arena cannot serve the request it was chosen for");
         store.release(arena);
         return ptr;

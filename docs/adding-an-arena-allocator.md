@@ -14,7 +14,7 @@ the one that is tried first, and keeps the other ones as it likes. It provides f
 
 | function | meaning |
 | --- | --- |
-| `acquire(size, alignment)` | take an arena that can serve the request out of the store, or return `nullptr` |
+| `acquire(size)` | take an arena that can serve the request out of the store, or return `nullptr` |
 | `release(arena)` | put an arena into the store |
 | `extract(arena)` | take this arena out of the store |
 | `current()` | the current arena or `nullptr` |
@@ -47,7 +47,7 @@ namespace cuw4 {
     struct FirstFitArenasView {
         static FirstFitArenasView create(Memory memory);
 
-        [[nodiscard]] FastArena* acquire(uint64 size, uint64 alignment);
+        [[nodiscard]] FastArena* acquire(uint64 size);
         void release(FastArena* arena);
         void extract(FastArena* arena);
 
@@ -92,11 +92,11 @@ namespace cuw4 {
         return {arenas};
     }
 
-    inline FastArena* FirstFitArenasView::acquire(uint64 size, uint64 alignment) {
+    inline FastArena* FirstFitArenasView::acquire(uint64 size) {
         FastArena* arena = arenas->current;
-        if (!arena || !FastArenaView{arena}.can_allocate(size, alignment)) {
+        if (!arena || !FastArenaView{arena}.can_allocate(size)) {
             arena = entry_to_arena(list_head(&arenas->others));
-            while (arena && !FastArenaView{arena}.can_allocate(size, alignment)) {
+            while (arena && !FastArenaView{arena}.can_allocate(size)) {
                 arena = entry_to_arena(list_next(&arenas->others, &arena->list_entry));
             }
         }
@@ -153,9 +153,9 @@ header there and describe the store next to `ListTraits`:
         }
 
         // verifies that a request was not rejected in vain
-        static void check_rejected(Store& store, uint64 size, uint64 alignment) {
+        static void check_rejected(Store& store, uint64 size) {
             for (FastArena* arena : listed(store)) {
-                EXPECT_FALSE(FastArenaView{arena}.can_allocate(size, alignment));
+                EXPECT_FALSE(FastArenaView{arena}.can_allocate(size));
             }
         }
     };
@@ -197,31 +197,33 @@ and kind. In `arena_category.hpp` add a kind and increment the number of kinds:
 
 ```cpp
     struct ArenaSet {
-        ArenaList small{};
-        StepSplitBins large{};
-        FirstFitArenas tiny{};
+        ArenaList small[conf_max_alignments]{};
+        StepSplitBins large[conf_max_alignments]{};
+        FirstFitArenas tiny[conf_max_alignments]{};
     };
 ```
+
+All arenas of a store have the same alignment, so there is a store for every one. The store itself does not deal with it.
 
 `thread_local_allocator.impl.hpp`, `ThreadLocalAllocatorView::create`. A tla starts as zeroed memory, so a store must be
 created even if it looks like it has nothing to initialize:
 
 ```cpp
-            if (!ArenaListView::create(Memory::from(&set.small))
-                || !FirstFitArenasView::create(Memory::from(&set.tiny))
-                || !StepSplitBinsView::create(Memory::from(&set.large), {.max_arena_size_log2 = config.max_chunk_size_log2[i]})) {
-                return {};
-            }
+                if (!ArenaListView::create(Memory::from(&set.small[k]))
+                    || !FirstFitArenasView::create(Memory::from(&set.tiny[k]))
+                    || !StepSplitBinsView::create(Memory::from(&set.large[k]), large_config)) {
+                    return {};
+                }
 ```
 
 ## 5. Use it
 
 Two places in `tla_view.impl.hpp`.
 
-`with_arenas_` finds the arena allocator by the type. Allocation, free and reclaim go through it. Add a case:
+`with_arenas_` finds the arena allocator by the type and the alignment. Allocation, free and reclaim go through it. Add a case:
 
 ```cpp
-            case ArenaKind::Tiny: return function(ArenaAllocatorView<FirstFitArenasView>{{&set.tiny}});
+            case ArenaKind::Tiny: return function(ArenaAllocatorView<FirstFitArenasView>{{&set.tiny[index]}});
 ```
 
 `allocate` selects the kind for a request:
@@ -252,10 +254,10 @@ Then run the configurations with sanitizers too: `scripts/test_matrix.sh`.
 
 ## Things to keep in mind
 
-- A new kind costs memory: a thread that uses it has at least one more chunk per category. It also adds a branch to
-  every allocation.
+- A new kind costs memory: a thread that uses it has at least one more chunk per category and alignment. It also adds a
+  branch to every allocation.
 - An empty chunk must be able to serve any request that is sent to the arena allocator. The size of a chunk is selected
-  by the size of the request, and the beginning of a chunk satisfies any supported alignment, so this holds by itself.
+  by the size of the request, and a chunk is aligned to its size, so this holds by itself.
 - If a limit such as `tiny_cutoff` should be configurable, add a field to `alloc/options.hpp`, a line to `visit_options`
   and a check of the value in `alloc/options.impl.hpp`, and the key to `cuw4.conf`. A test verifies that `cuw4.conf`
   lists every key with its default value.

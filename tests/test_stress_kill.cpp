@@ -75,7 +75,7 @@ namespace {
         // tsan takes synchronization through another process for a race, a process with one thread has nothing to be confused with
         constexpr uint num_survivors = conf_tsan_enabled ? 1 : 3;
         constexpr uint num_process_threads = conf_tsan_enabled ? 1 : 2;
-        constexpr uint64 min_rounds = 30;
+        constexpr uint64 min_rounds = 10;
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{60};
 
         LiveTable* table = LiveTable::create();
@@ -187,8 +187,9 @@ INSTANTIATE_TEST_SUITE_P(Diagnostics, StressKill, testing::Values("", CUW4_TEST_
 });
 
 TEST_P(StressKill, SurvivorsContinue) {
-    // Every round leaves corrupted tlas, so the number of rounds with one heap is limited.
-    for (uint64 heap = 0; heap < test_scale(); heap++) {
+    // Every round leaves corrupted tlas with the chunks of all their alignments, so the number of rounds with one heap is limited.
+    // After 30 rounds the heap is exhausted.
+    for (uint64 heap = 0; heap < 3 * test_scale(); heap++) {
         expect_fresh_success(std::string{kill_config} + GetParam(), [&] { return kill_processes(heap); });
     }
 }

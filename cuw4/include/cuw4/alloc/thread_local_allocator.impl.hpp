@@ -8,7 +8,9 @@
 
 namespace cuw4 {
     inline ThreadLocalAllocatorView ThreadLocalAllocatorView::create(Memory memory, const ThreadLocalAllocatorConfig& config) {
-        if (CUW4_FAILS(memory.fits<ThreadLocalAllocator>(), "invalid memory")) {
+        if (CUW4_FAILS(memory.fits<ThreadLocalAllocator>(), "invalid memory") ||
+            CUW4_FAILS(config.num_alignments && config.num_alignments <= conf_max_alignments, "invalid number of alignments")
+        ) {
             return {};
         }
         // zeroed memory is a valid tla except for the fields below
@@ -18,9 +20,12 @@ namespace cuw4 {
         }
         for (uint32 i = 0; i < num_arena_categories; i++) {
             ArenaSet& set = tla->arenas[i];
-            if (!ArenaListView::create(Memory::from(&set.small))
-                || !StepSplitBinsView::create(Memory::from(&set.large), {.max_arena_size_log2 = config.max_chunk_size_log2[i]})) {
-                return {};
+            const StepSplitBinsConfig large_config{.max_arena_size_log2 = config.max_chunk_size_log2[i]};
+            for (uint64 k = 0; k < config.num_alignments; k++) {
+                if (!ArenaListView::create(Memory::from(&set.small[k]))
+                    || !StepSplitBinsView::create(Memory::from(&set.large[k]), large_config)) {
+                    return {};
+                }
             }
         }
         for (auto& regions : tla->cached_arenas) {

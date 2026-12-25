@@ -4,6 +4,7 @@
 //
 // * Any size and alignment within the limits is supported, see AllocatorLimits. Everything else gives nullptr. Size zero is treated as 1.
 // * A request goes to small arenas if both its size and its alignment do not exceed the cutoff, otherwise to large ones.
+// * Every alignment has its own arenas, both small and large. A size is rounded up to the alignment.
 // * What was passed to allocate is passed to deallocate.
 //
 // Threads: the caller owns the tla and surrounds every operation with TlaOperationScope. A thread without a tla (nullptr) may
@@ -17,6 +18,8 @@
 // allocates as much as it frees does not bother the system, and memory is given back when less than a half of it is in use. The size of
 // a new chunk is a small part of the memory the category owns: small chunks become empty sooner, big ones keep the number of chunks
 // logarithmic. If there are no chunks of the preferred size, any size that fits the request is used.
+// The current arena of every arena allocator keeps its chunk even if it is empty, so there may be an idle chunk per category, kind and
+// alignment. They are given up if there are no chunks left, or by release_idle.
 //
 // Process that ends while one of its threads is in the middle of an operation in a shared heap: the tla of the thread is corrupted, that
 // is what `busy` is for. It does not matter if the process is killed or exits, see tla_registry.hpp. Other tlas stay valid. If the thread
@@ -64,9 +67,9 @@ namespace cuw4 {
         template<class ArenasView>
         void* allocate_from_new_(ArenasView arenas, ArenaType type, uint64 size, uint64 alignment);
 
-        // calls function(ArenaAllocatorView) for the arena allocator of the type
+        // calls function(ArenaAllocatorView) for the arena allocator of the type and the alignment
         template<class Function>
-        auto with_arenas_(ArenaType type, Function&& function);
+        auto with_arenas_(ArenaType type, uint64 alignment, Function&& function);
 
         void deallocate_own_(FastArena* arena, void* ptr, uint64 size);
         // the caller may have no tla
@@ -80,7 +83,7 @@ namespace cuw4 {
         // gives chunks to the rca until its cache fits the size, the biggest ones first
         void trim_cache_(RcaKind kind, uint64 max_size);
         uint64 max_cache_size_(RcaKind kind) const;
-        FastArena* create_arena_(const Chunk& chunk, ArenaType type);
+        FastArena* create_arena_(const Chunk& chunk, ArenaType type, uint64 alignment);
         // the chunk goes to the cache
         static void release_arena_(TlaMemoryView memory, FastArena* arena);
         void release_chunk_(RegionChunkAllocatorView rca, const Chunk& chunk);

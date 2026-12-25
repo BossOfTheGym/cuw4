@@ -36,10 +36,11 @@
 namespace cuw4 {
     enum class TlaState : uint32 { Free, Alive, Dying, Dead, Cleaning, Corrupted };
 
-    // Arenas of one category.
+    // Arenas of one category, divided by alignment: a store for every power of two from conf_min_alignment. Only the stores of the
+    // alignments allowed by the options are created. The memory of the others is never touched, so it takes only addresses.
     struct ArenaSet {
-        ArenaList small{};
-        StepSplitBins large{};
+        ArenaList small[conf_max_alignments]{};
+        StepSplitBins large[conf_max_alignments]{};
     };
 
     struct alignas(conf_owner_alignment) ThreadLocalAllocator {
@@ -70,6 +71,7 @@ namespace cuw4 {
         uint32 id{};
         HeapSharing sharing{};
         uint64 max_chunk_size_log2[num_arena_categories]{};
+        uint64 num_alignments{}; // from 1 to conf_max_alignments
     };
 
     struct ThreadLocalAllocatorView {

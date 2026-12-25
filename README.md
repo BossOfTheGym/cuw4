@@ -136,6 +136,7 @@ Besides `cuw4_alloc` there are:
 - [Configuration](docs/configuration.md): the config file.
 - [Diagnostics](docs/diagnostics.md): detection of errors, statistics, sanitizers.
 - [Benchmarks](docs/benchmarks.md): comparison with glibc, tcmalloc, tbbmalloc and cuw3, where cuw4 loses, choice of a config.
+- [Experiment with alignment](docs/alignment-experiment.md): what this branch changes and what came out of it.
 - [How to add an arena allocator](docs/adding-an-arena-allocator.md): a guide with complete code.
 
 Details are in the comments at the top of the headers, the documents link to them. The code of the

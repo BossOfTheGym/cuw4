@@ -24,4 +24,8 @@ namespace cuw4 {
     inline constexpr uint64 conf_max_regions = 8;
     inline constexpr uint64 conf_max_splits_log2 = 4;
     inline constexpr uint64 conf_max_chunk_size_log2 = 30;
+
+    // Powers of two from conf_min_alignment to the biggest chunk. The options decide how many of them are used.
+    inline constexpr uint64 conf_max_alignments = 27;
+    static_assert(conf_min_alignment << (conf_max_alignments - 1) == uint64{1} << conf_max_chunk_size_log2);
 }

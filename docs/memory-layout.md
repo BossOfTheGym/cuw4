@@ -16,7 +16,8 @@ written for the first time.
 - **allocator**: options, limits, state of both rcas, the graveyard.
 - **handles, links**: a handle of 128 bytes and a link of 4 bytes for every chunk that can ever exist, also links of
   tlas. If the chunk shadow is on, there is also an owner pointer per chunk.
-- **tlas**: a slot per possible thread, `max_threads` in total.
+- **tlas**: a slot per possible thread, `max_threads` in total. A slot takes 220 KiB of addresses. With the default maximum
+  alignment a third of it is used, the rest is for greater alignments and is never touched.
 - **arena shadows**: records of allocations, only if `arena_shadow` is on. See [diagnostics](diagnostics.md).
 - **regions**: the chunks. The regions of `rca_huge` exist only if it is enabled.
 
@@ -66,11 +67,12 @@ first.
 A chunk contains only allocations, there are no headers between them:
 
 ```
-    | allocation | padding | allocation | allocation | not used yet            |
-    0                                                top                       chunk size
+    | allocation | allocation | allocation | not used yet                      |
+    0                                      top                                 chunk size
 ```
 
-Sizes are rounded up to 16 bytes. Padding appears only where an alignment requires it.
+All allocations of a chunk have the same alignment. Sizes are rounded up to it, at least to 16 bytes, so there is no
+other padding.
 
 ## Commit and decommit
 

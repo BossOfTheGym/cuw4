@@ -26,8 +26,9 @@ namespace cuw4 {
         if (CUW4_FAILS(handle.fits<FastArena>(), "invalid handle memory") ||
             CUW4_FAILS(config.owner && is_aligned(config.owner, conf_owner_alignment), "invalid owner") ||
             CUW4_FAILS(config.type < ChunkHeader::num_types, "invalid type") ||
-            CUW4_FAILS(config.memory && is_aligned(config.memory, conf_min_alignment), "invalid arena memory") ||
-            CUW4_FAILS(config.memory_size && is_aligned(config.memory_size, conf_min_alignment), "invalid arena size") ||
+            CUW4_FAILS(is_alignment(config.alignment) && config.alignment >= conf_min_alignment, "invalid alignment") ||
+            CUW4_FAILS(config.memory && is_aligned(config.memory, config.alignment), "invalid arena memory") ||
+            CUW4_FAILS(config.memory_size && is_aligned(config.memory_size, config.alignment), "invalid arena size") ||
             CUW4_FAILS(config.memory_size <= intpow2(conf_max_chunk_size_log2), "arena is too big")
         ) {
             return {};
@@ -44,34 +45,25 @@ namespace cuw4 {
         poison_memory(config.memory, config.memory_size);
         auto* arena = new (handle.ptr) FastArena{};
         arena->header = ChunkHeader::create(config.owner, config.type);
-        arena->range = {config.memory, config.memory_size, shadow.shadow};
+        arena->range = {config.memory, config.memory_size, shadow.shadow, config.alignment};
         arena->shared_range = arena->range;
         return {arena};
     }
 
-    // bytes between top and the next aligned address
-    inline uint64 FastArenaView::padding_(uint64 alignment) const {
-        CUW4_ASSERT(is_alignment(alignment), "invalid alignment");
-        return -((uint64)arena->range.memory + arena->top) & (alignment - 1);
+    // The remaining size is a multiple of the alignment, so if the size fits then the rounded size fits too.
+    // The size is compared before it is rounded, so a huge size does not overflow.
+    inline bool FastArenaView::can_allocate(uint64 size) const {
+        return size <= remaining();
     }
 
-    // The remaining size is a multiple of conf_min_alignment, so if the size fits then the rounded size fits too.
-    // Nothing is added to the size before the comparison, so a huge size does not overflow.
-    inline bool FastArenaView::can_allocate(uint64 size, uint64 alignment) const {
-        uint64 padding = padding_(alignment);
-        return padding <= remaining() && size <= remaining() - padding;
-    }
-
-    inline void* FastArenaView::allocate(uint64 size, uint64 alignment) {
+    inline void* FastArenaView::allocate(uint64 size) {
         CUW4_ASSERT(size, "size is zero");
-        if (!can_allocate(size, alignment)) {
+        if (!can_allocate(size)) {
             return nullptr;
         }
 
-        uint64 padding = padding_(alignment);
-        uint64 rel_addr = arena->top + padding;
-        arena->top = rel_addr + align(size, conf_min_alignment);
-        arena->freed += padding;
+        uint64 rel_addr = arena->top;
+        arena->top = rel_addr + align(size, arena->range.alignment);
 
         if (arena->range.shadow) [[unlikely]] {
             ArenaShadowView shadow{arena->range.shadow};
@@ -100,13 +92,13 @@ namespace cuw4 {
         // an address below the memory gives a huge value
         uint64 rel_addr = (uint64)subptr(ptr, range.memory);
         CUW4_CHECK(rel_addr < used_size && size <= used_size - rel_addr, "invalid free: memory is not allocated from the arena");
-        CUW4_CHECK(is_aligned(rel_addr, conf_min_alignment), "invalid free: pointer is not aligned");
+        CUW4_CHECK(is_aligned(rel_addr, range.alignment), "invalid free: pointer is not aligned");
 
         if (range.shadow) [[unlikely]] {
             check_free_({range.shadow}, rel_addr, ptr, size);
         }
 
-        uint64 rounded_size = align(size, conf_min_alignment);
+        uint64 rounded_size = align(size, range.alignment);
         poison_memory(ptr, rounded_size);
         return rounded_size;
     }

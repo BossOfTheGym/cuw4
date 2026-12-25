@@ -14,6 +14,7 @@
 using namespace cuw4;
 
 namespace {
+    // Every alignment takes its own chunk of the second rca, so chunks of the default size, 1 GiB, would be too much for asan.
     constexpr const char* full_config =
         "[allocator]\n"
         "heap_sharing = shared\n"
@@ -23,6 +24,8 @@ namespace {
         "[rca_huge]\n"
         "enabled = on\n"
         "page_size_log2 = 21\n"
+        "min_chunk_size_log2 = 25\n"
+        "max_chunk_size_log2 = 25\n"
         "[diagnostics]\n"
         "arena_shadow = on\n"
         "chunk_shadow = on\n";

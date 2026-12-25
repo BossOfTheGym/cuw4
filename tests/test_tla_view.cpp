@@ -1,5 +1,6 @@
 #include "cuw4/alloc/tla_view.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <ostream>
 #include <random>
@@ -144,6 +145,46 @@ TEST_P(TlaView, CutoffSelectsArenas) {
     EXPECT_EQ(arena_type(test.view, user.allocate(1024, 1024)).kind, ArenaKind::Small);
     EXPECT_EQ(arena_type(test.view, user.allocate(1025, 16)).kind, ArenaKind::Large);
     EXPECT_EQ(arena_type(test.view, user.allocate(16, 2048)).kind, ArenaKind::Large);
+}
+
+// Allocations of different alignments never share a chunk, an alignment less than the minimum is the same as the minimum.
+TEST_P(TlaView, AlignmentSelectsArenas) {
+    TestAllocator test{options()};
+    TlaUser user = test.user();
+    auto chunk = [&](void* ptr) { return test.view.find_rca(ptr).locate(ptr).memory; };
+    for (uint64 size : {100ul, 5000ul}) {
+        std::vector<void*> chunks;
+        for (uint64 alignment = 16; alignment <= 4096; alignment *= 2) {
+            void* first = user.allocate(size, alignment);
+            void* second = user.allocate(size, alignment);
+            ASSERT_TRUE(first && second);
+            EXPECT_EQ(chunk(first), chunk(second));
+            // the size is rounded up to the alignment
+            EXPECT_EQ(subptr(second, first), (ptrdiff)align(size, alignment));
+            EXPECT_EQ(std::ranges::count(chunks, chunk(first)), 0);
+            chunks.push_back(chunk(first));
+        }
+        EXPECT_EQ(chunk(user.allocate(size, 1)), chunks[0]);
+    }
+    EXPECT_EQ(chunks(user.view.stats(), General).count, 2 * 9u);
+}
+
+TEST(TlaViewOptions, MaximumAlignment) {
+    for (uint64 max_alignment_log2 : {4, 14}) {
+        AllocatorOptions options = small_options();
+        options.allocator.max_alignment_log2 = max_alignment_log2;
+        TestAllocator test{options};
+        EXPECT_EQ(test.view.limits().num_alignments(), max_alignment_log2 - 3);
+        TlaUser user = test.user();
+        for (uint64 size : {1ul, 1ul << 14}) {
+            void* ptr = user.allocate(size, 1 << max_alignment_log2);
+            ASSERT_NE(ptr, nullptr);
+            EXPECT_TRUE(is_aligned(ptr, 1 << max_alignment_log2));
+            user.deallocate(ptr, size, 1 << max_alignment_log2);
+            EXPECT_EQ(user.allocate(size, 2 << max_alignment_log2), nullptr);
+        }
+        expect_everything_returned(test, {user});
+    }
 }
 
 TEST_P(TlaView, Stats) {
@@ -418,6 +459,22 @@ TEST_P(TlaView, IdleArenaOfAnotherCategoryIsGivenUp) {
     void* ptr = user.allocate(max_chunk);
     EXPECT_EQ(ptr, idle);
     EXPECT_EQ(chunks(user.view.stats(), LongTerm).count, 0u);
+}
+
+// The same for another alignment.
+TEST_P(TlaView, IdleArenaOfAnotherAlignmentIsGivenUp) {
+    TestAllocator test{options()};
+    TlaUser user = test.user();
+    void* idle = user.allocate(max_chunk, 4096);
+    std::vector<void*> allocated;
+    while (void* ptr = user.allocate(max_chunk)) {
+        allocated.push_back(ptr);
+    }
+    ASSERT_EQ(allocated.size(), 7u);
+    user.deallocate(idle, max_chunk, 4096);
+    // it is not in the cache, the arena keeps it
+    EXPECT_EQ(cached_chunks(user.view.stats()).count, 0u);
+    EXPECT_EQ(user.allocate(max_chunk), idle);
 }
 
 TEST_P(TlaView, EmptyArenaIsReplacedByBiggerOne) {

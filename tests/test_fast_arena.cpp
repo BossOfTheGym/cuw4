@@ -24,13 +24,14 @@ namespace {
 
     // Arena with its own memory. Offset shifts the memory from a boundary of the maximum alignment.
     struct TestArena {
-        explicit TestArena(uint64 size, uint64 num_records = 0, uint64 offset = 0, Owner* arena_owner = nullptr)
+        explicit TestArena(uint64 size, uint64 num_records = 0, uint64 alignment = 16, uint64 offset = 0, Owner* arena_owner = nullptr)
             : size{size}, shadow(num_records ? num_records + 2 : 0) {
             allocated = (char*)std::aligned_alloc(max_alignment, align(size + offset, max_alignment));
             memory = allocated + offset;
             view = FastArenaView::create(Memory::from(&handle), {
                 .owner = arena_owner ? arena_owner : &owner,
                 .type = 5,
+                .alignment = alignment,
                 .memory = memory,
                 .memory_size = size,
                 .shadow = shadow_memory(),
@@ -84,6 +85,7 @@ TEST(FastArena, Create) {
     EXPECT_EQ(((ChunkHeader*)&arena.handle)->owner(), &arena.owner);
     EXPECT_EQ(arena.view.memory(), arena.memory);
     EXPECT_EQ(arena.view.memory_size(), 1024u);
+    EXPECT_EQ(arena.view.alignment(), 16u);
     EXPECT_EQ(arena.view.remaining(), 1024u);
     EXPECT_TRUE(arena.view.empty());
     EXPECT_TRUE(arena.view.resettable());
@@ -93,11 +95,11 @@ TEST(FastArena, Create) {
 }
 
 TEST(FastArena, CreateFailure) {
-    alignas(64) char memory[256];
+    alignas(256) char memory[256];
     alignas(64) char handle[192];
     Owner owner;
     uint64 records[4];
-    const FastArenaConfig valid{.owner = &owner, .type = 63, .memory = memory, .memory_size = 256};
+    const FastArenaConfig valid{.owner = &owner, .type = 63, .alignment = 16, .memory = memory, .memory_size = 256};
     auto create = [&](auto&& change) {
         FastArenaConfig config = valid;
         change(config);
@@ -112,6 +114,20 @@ TEST(FastArena, CreateFailure) {
     EXPECT_FALSE(create([](FastArenaConfig& config) { config.owner = nullptr; }));
     EXPECT_FALSE(create([&](FastArenaConfig& config) { config.owner = (char*)&owner + 32; }));
     EXPECT_FALSE(create([](FastArenaConfig& config) { config.type = 64; }));
+    EXPECT_FALSE(create([](FastArenaConfig& config) { config.alignment = 0; }));
+    EXPECT_FALSE(create([](FastArenaConfig& config) { config.alignment = 8; }));
+    EXPECT_FALSE(create([](FastArenaConfig& config) { config.alignment = 48; }));
+    EXPECT_FALSE(create([](FastArenaConfig& config) { config.alignment = 512; }));
+    EXPECT_TRUE(create([](FastArenaConfig& config) { config.alignment = 256; }));
+    EXPECT_FALSE(create([&](FastArenaConfig& config) {
+        config.alignment = 64;
+        config.memory = memory + 32;
+        config.memory_size = 128;
+    }));
+    EXPECT_FALSE(create([](FastArenaConfig& config) {
+        config.alignment = 64;
+        config.memory_size = 160;
+    }));
     EXPECT_FALSE(create([](FastArenaConfig& config) { config.memory = nullptr; }));
     EXPECT_FALSE(create([&](FastArenaConfig& config) { config.memory = memory + 8; }));
     EXPECT_FALSE(create([](FastArenaConfig& config) { config.memory_size = 0; }));
@@ -123,71 +139,64 @@ TEST(FastArena, CreateFailure) {
 
 TEST(FastArena, AllocateUntilExhausted) {
     TestArena arena{256};
-    EXPECT_EQ(arena.view.allocate(1, 16), arena.memory);
-    EXPECT_EQ(arena.view.allocate(17, 16), arena.memory + 16);
+    EXPECT_EQ(arena.view.allocate(1), arena.memory);
+    EXPECT_EQ(arena.view.allocate(17), arena.memory + 16);
     EXPECT_EQ(arena.view.remaining(), 208u);
     EXPECT_FALSE(arena.view.empty());
     EXPECT_FALSE(arena.view.resettable());
 
-    EXPECT_FALSE(arena.view.can_allocate(209, 16));
-    EXPECT_EQ(arena.view.allocate(209, 16), nullptr);
-    EXPECT_TRUE(arena.view.can_allocate(208, 16));
-    EXPECT_EQ(arena.view.allocate(208, 16), arena.memory + 48);
+    EXPECT_FALSE(arena.view.can_allocate(209));
+    EXPECT_EQ(arena.view.allocate(209), nullptr);
+    EXPECT_TRUE(arena.view.can_allocate(208));
+    EXPECT_EQ(arena.view.allocate(208), arena.memory + 48);
     EXPECT_EQ(arena.view.remaining(), 0u);
-    EXPECT_FALSE(arena.view.can_allocate(1, 16));
-    EXPECT_EQ(arena.view.allocate(1, 16), nullptr);
+    EXPECT_FALSE(arena.view.can_allocate(1));
+    EXPECT_EQ(arena.view.allocate(1), nullptr);
 }
 
 TEST(FastArena, HugeRequestsDoNotOverflow) {
     TestArena arena{256};
-    (void)arena.view.allocate(16, 16);
+    (void)arena.view.allocate(16);
     for (uint64 size : {~uint64{}, ~uint64{} - 15, ~uint64{} - 16, uint64{1} << 63}) {
-        EXPECT_FALSE(arena.view.can_allocate(size, 16));
-        EXPECT_EQ(arena.view.allocate(size, 16), nullptr);
-        EXPECT_EQ(arena.view.allocate(size, 64), nullptr);
+        EXPECT_FALSE(arena.view.can_allocate(size));
+        EXPECT_EQ(arena.view.allocate(size), nullptr);
     }
-    EXPECT_EQ(arena.view.allocate(16, uint64{1} << 63), nullptr);
     EXPECT_EQ(arena.view.remaining(), 240u);
 }
 
-TEST(FastArena, AlignmentPaddingIsFreed) {
-    TestArena arena{8192};
-    void* first = arena.view.allocate(16, 4096);
+TEST(FastArena, SizesAreRoundedUpToAlignment) {
+    TestArena arena{8192, 0, 1024};
+    void* first = arena.view.allocate(16);
     EXPECT_EQ(first, arena.memory);
-    void* second = arena.view.allocate(100, 1024);
+    void* second = arena.view.allocate(1025);
     EXPECT_EQ(second, arena.memory + 1024);
-    EXPECT_EQ(arena.handle.freed, 1024u - 16);
-    EXPECT_EQ(arena.handle.top, 1024u + 112);
+    EXPECT_EQ(arena.handle.top, 3072u);
+    EXPECT_EQ(arena.handle.freed, 0u);
 
-    // fits without the padding only
-    EXPECT_FALSE(arena.view.can_allocate(4097, 4096));
-    EXPECT_EQ(arena.view.allocate(4097, 4096), nullptr);
-    EXPECT_EQ(arena.handle.top, 1024u + 112);
-    EXPECT_EQ(arena.view.allocate(4096, 4096), arena.memory + 4096);
+    EXPECT_FALSE(arena.view.can_allocate(5121));
+    EXPECT_EQ(arena.view.allocate(5121), nullptr);
+    EXPECT_EQ(arena.handle.top, 3072u);
+    // fits both before and after rounding
+    void* third = arena.view.allocate(5000);
+    EXPECT_EQ(third, arena.memory + 3072);
     EXPECT_EQ(arena.view.remaining(), 0u);
 
     arena.view.deallocate(first, 16);
-    arena.view.deallocate(second, 100);
+    EXPECT_EQ(arena.handle.freed, 1024u);
+    EXPECT_FALSE(arena.view.retire(second, 1025).retired());
+    arena.view.reclaim();
+    EXPECT_EQ(arena.handle.freed, 3072u);
     EXPECT_FALSE(arena.view.resettable());
-    arena.view.deallocate(arena.memory + 4096, 4096);
+    arena.view.deallocate(third, 5000);
     EXPECT_TRUE(arena.view.resettable());
-}
-
-// the address is aligned, not the offset
-TEST(FastArena, MemoryIsLessAlignedThanAllocation) {
-    TestArena arena{4096, 0, 48};
-    EXPECT_EQ(arena.view.allocate(16, 16), arena.memory);
-    EXPECT_EQ(arena.view.allocate(16, 64), arena.memory + 16);
-    EXPECT_EQ(arena.view.allocate(16, 2048), arena.memory + 2000);
-    EXPECT_EQ(arena.view.allocate(16, 4096), arena.memory + 4048);
 }
 
 TEST(FastArena, Reset) {
     TestArena arena{256, 4};
     for (uint round = 0; round < 3; round++) {
         EXPECT_TRUE(arena.view.empty());
-        void* a = arena.view.allocate(100, 16);
-        void* b = arena.view.allocate(20, 128);
+        void* a = arena.view.allocate(100);
+        void* b = arena.view.allocate(20);
         EXPECT_EQ(a, arena.memory);
         arena.view.deallocate(b, 20);
         EXPECT_FALSE(arena.view.resettable());
@@ -200,17 +209,17 @@ TEST(FastArena, Reset) {
 }
 
 TEST(FastArena, SealedWhenRecordsRunOut) {
-    TestArena arena{1024, 3};
+    TestArena arena{1024, 3, 64};
     void* ptrs[3];
     for (uint round = 0; round < 3; round++) {
-        ptrs[0] = arena.view.allocate(16, 16);
-        ptrs[1] = arena.view.allocate(16, 64);
-        EXPECT_EQ(arena.view.remaining(), 1024u - 80);
-        ptrs[2] = arena.view.allocate(16, 16);
+        ptrs[0] = arena.view.allocate(16);
+        ptrs[1] = arena.view.allocate(16);
+        EXPECT_EQ(arena.view.remaining(), 1024u - 128);
+        ptrs[2] = arena.view.allocate(16);
         ASSERT_TRUE(ptrs[2]);
         EXPECT_EQ(arena.view.remaining(), 0u);
-        EXPECT_FALSE(arena.view.can_allocate(1, 16));
-        EXPECT_EQ(arena.view.allocate(1, 16), nullptr);
+        EXPECT_FALSE(arena.view.can_allocate(1));
+        EXPECT_EQ(arena.view.allocate(1), nullptr);
 
         for (void* ptr : ptrs) {
             EXPECT_FALSE(arena.view.resettable());
@@ -223,9 +232,9 @@ TEST(FastArena, SealedWhenRecordsRunOut) {
 
 TEST(FastArena, RetireAndReclaim) {
     TestArena arena{1024, 8};
-    void* a = arena.view.allocate(100, 16);
-    void* b = arena.view.allocate(16, 256);
-    void* c = arena.view.allocate(1, 16);
+    void* a = arena.view.allocate(100);
+    void* b = arena.view.allocate(16);
+    void* c = arena.view.allocate(1);
 
     EXPECT_FALSE(arena.view.retire(a, 100).retired());
     auto previous = arena.view.retire(c, 1);
@@ -240,7 +249,7 @@ TEST(FastArena, RetireAndReclaim) {
     arena.view.reclaim();
     EXPECT_TRUE(arena.view.resettable());
     arena.view.reset();
-    EXPECT_EQ(arena.view.allocate(1024, 16), arena.memory);
+    EXPECT_EQ(arena.view.allocate(1024), arena.memory);
 }
 
 TEST(FastArena, RetiredArenas) {
@@ -260,22 +269,21 @@ TEST(FastArena, RetiredArenas) {
 TEST(FastArena, RandomOperations) {
     std::minstd_rand random{42};
     for (uint64 num_records : {0, 100, 4000}) {
-        for (uint64 offset : {0, 16, 1040}) {
-            TestArena arena{1 << 16, num_records, offset};
+        for (uint64 alignment : {16, 64, 1024, 4096}) {
+            // not more aligned than it has to be
+            TestArena arena{1 << 16, num_records, alignment, alignment % max_alignment};
             std::vector<Allocation> allocations;
             uint64 top = 0, freed = 0, records = 0;
             for (uint i = 0; i < 20000; i++) {
                 if (random() % 100 < 52) {
                     uint64 size = 1 + random() % (random() % 8 ? 256 : 8192);
-                    uint64 alignment = uint64{16} << random() % 9;
-                    uint64 start = align((uint64)arena.memory + top, alignment) - (uint64)arena.memory;
-                    bool fits = start + size <= arena.size;
-                    ASSERT_EQ(arena.view.can_allocate(size, alignment), fits);
-                    auto* ptr = (char*)arena.view.allocate(size, alignment);
-                    ASSERT_EQ(ptr, fits ? arena.memory + start : nullptr);
+                    bool fits = top + size <= arena.size;
+                    ASSERT_EQ(arena.view.can_allocate(size), fits);
+                    auto* ptr = (char*)arena.view.allocate(size);
+                    ASSERT_EQ(ptr, fits ? arena.memory + top : nullptr);
                     if (fits) {
-                        freed += start - top;
-                        top = start + align(size, 16);
+                        ASSERT_TRUE(is_aligned(ptr, alignment));
+                        top += align(size, alignment);
                         if (++records == num_records) {
                             freed += arena.size - top;
                             top = arena.size;
@@ -288,7 +296,7 @@ TEST(FastArena, RandomOperations) {
                     Allocation allocation = allocations.back();
                     allocations.pop_back();
                     ASSERT_TRUE(allocation.intact());
-                    freed += align(allocation.size, 16);
+                    freed += align(allocation.size, alignment);
                     if (random() % 2) {
                         arena.view.deallocate(allocation.ptr, allocation.size);
                     } else {
@@ -303,7 +311,7 @@ TEST(FastArena, RandomOperations) {
                     arena.view.reset();
                     top = freed = records = 0;
                 }
-                if (arena.view.remaining() < 1024) { // start over sooner than random frees do it
+                if (arena.view.remaining() < 4096) { // start over sooner than random frees do it
                     for (Allocation& allocation : allocations) {
                         ASSERT_TRUE(allocation.intact());
                         arena.view.deallocate(allocation.ptr, allocation.size);
@@ -319,8 +327,8 @@ TEST(FastArena, RandomOperations) {
 
 TEST(FastArenaDeathTest, InvalidFreeWithoutShadow) {
     TestArena arena{1024};
-    auto* ptr = (char*)arena.view.allocate(64, 16);
-    (void)arena.view.allocate(64, 16);
+    auto* ptr = (char*)arena.view.allocate(64);
+    (void)arena.view.allocate(64);
     // the address and the range are verified by both ways to free
     for (bool retire : {false, true}) {
         auto free = [&](void* ptr, uint64 size) {
@@ -340,8 +348,8 @@ TEST(FastArenaDeathTest, InvalidFreeWithoutShadow) {
 
 TEST(FastArenaDeathTest, FreedMoreThanAllocated) {
     TestArena arena{1024};
-    void* ptr = arena.view.allocate(64, 16);
-    (void)arena.view.allocate(16, 16);
+    void* ptr = arena.view.allocate(64);
+    (void)arena.view.allocate(16);
     arena.view.deallocate(ptr, 64);
     EXPECT_DEATH(arena.view.deallocate(ptr, 64), "more memory is freed than allocated");
     EXPECT_DEATH({
@@ -351,17 +359,17 @@ TEST(FastArenaDeathTest, FreedMoreThanAllocated) {
 }
 
 TEST(FastArenaDeathTest, InvalidFreeWithShadow) {
-    TestArena arena{1024, 16};
-    auto* ptr = (char*)arena.view.allocate(100, 16);
-    auto* aligned = (char*)arena.view.allocate(16, 256);
-    auto* freed = (char*)arena.view.allocate(16, 16);
+    TestArena arena{1024, 16, 64};
+    auto* ptr = (char*)arena.view.allocate(100);
+    auto* freed = (char*)arena.view.allocate(16);
+    (void)arena.view.allocate(16);
     arena.view.deallocate(freed, 16);
     for (bool retire : {false, true}) {
         auto free = [&](void* ptr, uint64 size) {
             retire ? (void)arena.view.retire(ptr, size) : arena.view.deallocate(ptr, size);
         };
-        EXPECT_DEATH(free(ptr + 16, 16), "invalid free: there is no allocation");
-        EXPECT_DEATH(free(aligned - 16, 16), "invalid free: there is no allocation"); // padding
+        EXPECT_DEATH(free(ptr + 64, 16), "invalid free: there is no allocation");
+        EXPECT_DEATH(free(ptr + 16, 16), "pointer is not aligned");
         // the rounded size is the same
         EXPECT_DEATH(free(ptr, 101), "size mismatch");
         EXPECT_DEATH(free(freed, 16), "double free");
@@ -370,11 +378,9 @@ TEST(FastArenaDeathTest, InvalidFreeWithShadow) {
 
 TEST(FastArenaDeathTest, Misuse) {
     TestArena arena{1024};
-    EXPECT_ASSERT((void)arena.view.allocate(0, 16), "size is zero");
-    EXPECT_ASSERT((void)arena.view.allocate(16, 48), "invalid alignment");
-    EXPECT_ASSERT((void)arena.view.allocate(16, 0), "invalid alignment");
+    EXPECT_ASSERT((void)arena.view.allocate(0), "size is zero");
     EXPECT_DEATH(arena.view.reclaim(), "resource that is not retired");
-    (void)arena.view.allocate(16, 16);
+    (void)arena.view.allocate(16);
     EXPECT_DEATH(arena.view.reset(), "reset of an arena that is in use");
 }
 
@@ -383,14 +389,14 @@ TEST(FastArenaDeathTest, UnusedMemoryIsPoisoned) {
         TestArena arena{1024};
         volatile char* memory = arena.memory;
         EXPECT_DEATH(memory[0] = 1, "use-after-poison");
-        void* ptr = arena.view.allocate(20, 16);
+        void* ptr = arena.view.allocate(20);
         memory[0] = 1;
         memory[19] = 1;
         EXPECT_DEATH(memory[20] = 1, "use-after-poison");
         arena.view.deallocate(ptr, 20);
         EXPECT_DEATH(memory[0] = 1, "use-after-poison");
 
-        ptr = arena.view.allocate(16, 16);
+        ptr = arena.view.allocate(16);
         memory[32] = 1;
         (void)arena.view.retire(ptr, 16);
         EXPECT_DEATH(memory[32] = 1, "use-after-poison");
@@ -425,9 +431,9 @@ static void test_concurrent_retire(uint64 num_records) {
     Owner owner;
     RetireReclaimView root{&owner.root};
     TestArena arenas[] = {
-        TestArena{1 << 13, num_records, 0, &owner},
-        TestArena{1 << 13, num_records, 0, &owner},
-        TestArena{1 << 13, num_records, 0, &owner},
+        TestArena{1 << 13, num_records, 16, 0, &owner},
+        TestArena{1 << 13, num_records, 64, 0, &owner},
+        TestArena{1 << 13, num_records, 256, 0, &owner},
     };
     std::atomic<Content*> slots[num_slots]{};
     std::atomic<bool> done{false};
@@ -479,9 +485,8 @@ static void test_concurrent_retire(uint64 num_records) {
         TimeLimit limit;
         for (uint64 i = 0; i < num_allocations;) {
             uint64 size = 16 + random() % 16 * 8;
-            uint64 alignment = uint64{16} << random() % 4;
             auto* arena = std::ranges::find_if(arenas, [&](TestArena& arena) {
-                return arena.view.can_allocate(size, alignment);
+                return arena.view.can_allocate(size);
             });
             if (arena == std::end(arenas)) {
                 reclaim();
@@ -490,7 +495,7 @@ static void test_concurrent_retire(uint64 num_records) {
                 }
                 continue;
             }
-            auto* content = (Content*)arena->view.allocate(size, alignment);
+            auto* content = (Content*)arena->view.allocate(size);
             content->size = size;
             for (uint64 j = 0; j < content->num_values(); j++) {
                 content->values()[j] = i;

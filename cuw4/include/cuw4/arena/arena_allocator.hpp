@@ -3,7 +3,7 @@
 // Arena allocator: allocates from arenas kept in a store, see arena_store.hpp. It is only a view, all data is in the store.
 // Whoever uses it creates arenas, knows which arena a pointer belongs to and releases arenas that are returned to it.
 //
-// * Limits of size and alignment are up to the user. The size must not be zero, the alignment is any power of two.
+// * It serves one alignment, the one of its arenas. The limit of the size is up to the user. The size must not be zero.
 // * The size passed to deallocate is the one that was passed to allocate.
 // * An arena is reset as soon as nothing in it is in use. The current one stays in place, so an allocator that is used by turns
 //   for allocations and frees does not lose its arena. Any other arena is extracted and returned.
@@ -18,11 +18,11 @@ namespace cuw4 {
     template<ArenaStoreView StoreView>
     struct ArenaAllocatorView {
         // nullptr if a new arena is needed
-        [[nodiscard]] void* allocate(uint64 size, uint64 alignment);
+        [[nodiscard]] void* allocate(uint64 size);
 
         // The arena is new or has just been returned by this allocator, it becomes a part of the store.
         // It must be able to serve the request (critical check).
-        [[nodiscard]] void* allocate_from(FastArena* arena, uint64 size, uint64 alignment);
+        [[nodiscard]] void* allocate_from(FastArena* arena, uint64 size);
 
         // The arena must be in the store. Returns it if it is not needed anymore, otherwise nullptr.
         [[nodiscard]] FastArena* deallocate(FastArena* arena, void* ptr, uint64 size);
@@ -34,7 +34,7 @@ namespace cuw4 {
         [[nodiscard]] FastArena* take_idle();
 
         // Static: a view whose address is taken would have to live in memory, that is a cost for the hot path.
-        static void* allocate_slow_(StoreView store, uint64 size, uint64 alignment);
+        static void* allocate_slow_(StoreView store, uint64 size);
         FastArena* reset_(FastArena* arena);
 
         StoreView store{};

@@ -71,7 +71,8 @@ the contract, `file.impl.hpp` contains definitions.
 
 Every category has two arena allocators. `small` serves requests whose size and alignment are both at most 16 KiB
 (`size_cutoff_log2`), `large` serves the rest. They differ in their stores: `small` has a plain list and tries a few
-arenas, `large` sorts arenas by the space that is left.
+arenas, `large` sorts arenas by the space that is left. Each of the two exists once for every alignment, 16 bytes to 4 KiB
+by default (`max_alignment_log2`), so an arena contains allocations of one alignment only.
 
 There are two rcas. The main one serves all categories except `huge`. The second one, `rca_huge`, is off by default and
 has its own chunk sizes and page size.
@@ -90,7 +91,7 @@ has its own chunk sizes and page size.
 7. Before giving up, the tla releases all its unused chunks, then cleans up after dead threads, and tries once more
    after each step.
 
-Alignment is reached by moving `top` to the next aligned address. The skipped bytes are counted as freed at once.
+The size is rounded up to the alignment of the arena, so `top` is always aligned.
 
 ## Free
 
@@ -120,5 +121,6 @@ A thread reclaims every 64 of its operations (`retired_period`) and when it need
 
 - Memory inside of an arena is not reused piece by piece. One live allocation keeps the whole chunk, so allocations with
   different lifetimes should go to different categories.
-- A thread that uses several categories, or both small and large sizes, has at least one chunk for each combination.
+- A thread that uses several categories, alignments, or both small and large sizes, has at least one chunk for each
+  combination. A small object with a big alignment takes as much as the alignment.
   Pages that were never touched take no memory.

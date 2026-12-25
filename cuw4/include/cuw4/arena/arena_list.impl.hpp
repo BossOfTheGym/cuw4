@@ -21,10 +21,10 @@ namespace cuw4 {
         return size > 2 * arena.remaining();
     }
 
-    inline FastArena* ArenaListView::acquire(uint64 size, uint64 alignment) {
+    inline FastArena* ArenaListView::acquire(uint64 size) {
         if (FastArena* arena = list->current) {
             FastArenaView view{arena};
-            if (view.can_allocate(size, alignment)) {
+            if (view.can_allocate(size)) {
                 extract(arena);
                 return arena;
             }
@@ -38,7 +38,7 @@ namespace cuw4 {
         for (uint64 i = 0; i < max_probes && !list_empty(&list->spare); i++) {
             FastArena* arena = entry_to_arena(list_pop_head(&list->spare));
             FastArenaView view{arena};
-            if (view.can_allocate(size, alignment)) {
+            if (view.can_allocate(size)) {
                 list->num_arenas--;
                 return arena;
             }

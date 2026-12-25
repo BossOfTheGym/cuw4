@@ -54,6 +54,11 @@ namespace cuw4 {
         // A request that is not allowed never succeeds, an allowed one fails only if there is no memory.
         bool allow(ArenaCategory category, uint64 size, uint64 alignment) const;
 
+        // powers of two from conf_min_alignment to the maximum
+        uint64 num_alignments() const {
+            return alignment_index(max_alignment) + 1;
+        }
+
         uint64 size_cutoff{};
         uint64 max_alignment{};
         uint64 max_alloc_size[num_arena_categories]{}; // zero if the rca is disabled

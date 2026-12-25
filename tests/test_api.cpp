@@ -111,7 +111,7 @@ TEST(Api, Handle) {
 
     uint64 freed = thread_stats().freed.bytes;
     cuw4_free_handle(handle);
-    EXPECT_EQ(thread_stats().freed.bytes - freed, 100000u);
+    EXPECT_EQ(thread_stats().freed.bytes - freed, align(100000u, 1024u));
 
     handle = cuw4_alloc_handle(cuw4_max_alloc_size() + 1, 16);
     std::memcpy(words, &handle, sizeof(handle));

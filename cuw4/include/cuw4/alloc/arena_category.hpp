@@ -3,7 +3,13 @@
 // A category is a separate set of arenas, so allocations of different categories never share a chunk.
 // Huge takes chunks from the second rca, others take them from the main one. The name tells nothing about the size of allocations, and
 // whether the pages are huge depends on the config of the rca.
+//
+// Arenas of a category are also divided by alignment, an arena serves only one. The alignment is stored in the arena, not in its type:
+// there is no place for it in the header.
 
+#include "cuw4/base/assert.hpp"
+#include "cuw4/base/bits.hpp"
+#include "cuw4/base/conf.hpp"
 #include "cuw4/base/typedefs.hpp"
 #include "cuw4/core/chunk_header.hpp"
 
@@ -40,4 +46,10 @@ namespace cuw4 {
     };
 
     static_assert(num_arena_categories * num_arena_kinds <= ChunkHeader::num_types);
+
+    // which arena allocator of the kind, the alignment must not be less than conf_min_alignment
+    constexpr uint64 alignment_index(uint64 alignment) {
+        CUW4_ASSERT(is_alignment(alignment) && alignment >= conf_min_alignment, "invalid alignment");
+        return intlog2(alignment) - intlog2(conf_min_alignment);
+    }
 }

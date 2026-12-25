@@ -3,10 +3,10 @@
 // Fast arena: a bump allocator over a chunk that counts freed bytes. The chunk is reused when everything in it is freed.
 //
 //     memory                       top           size
-//     | allocated, freed, padding  | not used yet |      freed <= top <= size
+//     | allocated, freed           | not used yet |      freed <= top <= size
 //
-// * top and freed are multiples of conf_min_alignment, sizes are rounded up to it.
-// * Alignment is reached by moving top. Skipped bytes are freed immediately, so they need no special treatment.
+// * An arena serves only one alignment. top and freed are multiples of it, sizes are rounded up to it, so there is no padding between
+//   allocations: every one begins where the previous one ends.
 // * With a shadow every free is verified. When its records run out the arena is sealed: the rest of the memory is counted as
 //   allocated and freed. So a sealed arena looks like an exhausted one, nobody else has to know about the shadow.
 // * The memory that is not allocated is poisoned for asan, also after the arena is gone: there is nothing to destroy.
@@ -15,7 +15,7 @@
 //
 // Threads:
 // * The owner thread is the one that currently works on behalf of the owner stored in the header (holds the lock of the tla).
-//   Everything is called by the owner thread, except for retire, header, memory and memory_size.
+//   Everything is called by the owner thread, except for retire, header, memory, memory_size and alignment.
 // * retire is called by any thread that is not the owner thread. It touches only the first cacheline and the shadow.
 //   The pointer must come from the owner thread with proper synchronization, as any other data.
 // * See retire_reclaim.hpp for the rest. If the arena was not retired before, the caller of retire links it into
@@ -39,6 +39,7 @@ namespace cuw4 {
         void* memory{};
         uint64 size{};
         ArenaShadow* shadow{}; // nullptr if diagnostics are off
+        uint64 alignment{};
     };
 
     struct alignas(conf_cacheline) FastArena {
@@ -62,8 +63,9 @@ namespace cuw4 {
     struct FastArenaConfig {
         void* owner{};        // aligned to conf_owner_alignment
         uint32 type{};        // less than ChunkHeader::num_types
-        void* memory{};       // aligned to conf_min_alignment
-        uint64 memory_size{}; // multiple of conf_min_alignment, not greater than the maximum chunk size
+        uint64 alignment{};   // of all allocations, a power of two, not less than conf_min_alignment
+        void* memory{};       // aligned to the alignment
+        uint64 memory_size{}; // multiple of the alignment, not greater than the maximum chunk size
         Memory shadow{};      // empty if diagnostics are off
     };
 
@@ -71,9 +73,9 @@ namespace cuw4 {
         // Falsy view if the config is invalid.
         static FastArenaView create(Memory handle, const FastArenaConfig& config);
 
-        // Size must not be zero, alignment is any power of two. nullptr if the allocation does not fit.
-        [[nodiscard]] void* allocate(uint64 size, uint64 alignment);
-        bool can_allocate(uint64 size, uint64 alignment) const;
+        // The result has the alignment of the arena. Size must not be zero. nullptr if the allocation does not fit.
+        [[nodiscard]] void* allocate(uint64 size);
+        bool can_allocate(uint64 size) const;
 
         // Size is the one that was passed to allocate. An invalid free aborts, without the shadow only some of them are detected.
         void deallocate(void* ptr, uint64 size);
@@ -111,11 +113,14 @@ namespace cuw4 {
             return arena->shared_range.size;
         }
 
+        uint64 alignment() const {
+            return arena->shared_range.alignment;
+        }
+
         explicit operator bool() const {
             return arena;
         }
 
-        uint64 padding_(uint64 alignment) const;
         void add_freed_(uint64 size);
         // verifies a free, returns the rounded size
         static uint64 release_(const FastArenaRange& range, uint64 used_size, void* ptr, uint64 size);

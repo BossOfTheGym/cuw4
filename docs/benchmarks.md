@@ -17,6 +17,7 @@ All numbers are from one run of `benchmarks/run.py`, nothing was selected. What 
 - governor `powersave` (amd-pstate-epp, balance_performance): it was not changed, so frequencies were not fixed
 - gcc 16.2.1, `-O3 -DNDEBUG`
 - cuw4 `187d224`, cuw3 `b5f1cfa`, glibc 2.44, libtcmalloc_minimal 4.6.10, libtbbmalloc 2.20
+- **the numbers are not from this branch**, where arenas are divided by alignment. See [the experiment](alignment-experiment.md)
 - the tables are from `187d224`. A later change gives `[rca_huge]` its own cache of chunks, it concerns only programs that turn
   this section on. A short comparison of `small-random`, `medium-random`, `mixed-random` and `large-random` before and after it
   showed no difference beyond 1 %

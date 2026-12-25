@@ -5,9 +5,9 @@
 // Arenas are kept in bins by their remaining size, see step_split.hpp. A bitmap of non-empty bins gives the smallest arena that
 // is certainly big enough, the bin is found without looking at arenas.
 //
-// * The search assumes the worst padding, so any arena of the found bin satisfies the request.
+// * Any arena of the found bin satisfies the request.
 // * Arenas of the bin that the request itself belongs to are skipped, even if some of them are big enough. So nullptr
-//   means that there is no arena with 9/8 of the worst case size plus one split of the zero step.
+//   means that there is no arena with 9/8 of the size plus one split of the zero step.
 // * Bin zero is never searched, it collects exhausted arenas.
 
 #include "cuw4/arena/arena_store.hpp"
@@ -34,7 +34,7 @@ namespace cuw4 {
         // Falsy view if the config is invalid.
         static StepSplitBinsView create(Memory memory, const StepSplitBinsConfig& config);
 
-        [[nodiscard]] FastArena* acquire(uint64 size, uint64 alignment);
+        [[nodiscard]] FastArena* acquire(uint64 size);
         void release(FastArena* arena);
         void extract(FastArena* arena);
 

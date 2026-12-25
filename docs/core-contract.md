@@ -28,7 +28,8 @@ the previous state. If the arena was not retired yet, the caller must put it int
 owner may already have released it. Read the address of the owner before `retire`.
 
 **What was passed to allocate is passed to free.** An arena does not store sizes of allocations. Without diagnostics it
-only checks that the memory is inside of the used part, is aligned to 16, and that no more was freed than allocated.
+only checks that the memory is inside of the used part, has the alignment of the arena, and that no more was freed than
+allocated.
 
 **Memory comes from the caller.** `create` functions get memory for the object and for everything it manages, and do not
 release it. What must be committed or zeroed in advance is written in the header. There are no `destroy` functions where
@@ -56,18 +57,19 @@ using namespace cuw4;
 int main() {
     alignas(conf_owner_alignment) static char owner[64];
     alignas(FastArena) static char handle[conf_handle_size];
-    alignas(conf_min_alignment) static char memory[4096];
+    alignas(64) static char memory[4096];
 
     FastArenaView arena = FastArenaView::create(Memory::from(handle, sizeof(handle)), {
         .owner = owner,
         .type = 0,
+        .alignment = 64, // of all allocations
         .memory = memory,
         .memory_size = sizeof(memory),
     });
     if (!arena) {
         return 1;
     }
-    void* ptr = arena.allocate(100, 64);
+    void* ptr = arena.allocate(100);
     if (!ptr) {
         return 1; // does not fit
     }

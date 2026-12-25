@@ -3,7 +3,7 @@
 // Statistics. Plain structs of uint64 fields, taken with copy_counters: every field is exact, relations between the fields are not
 // guaranteed while the allocator is in use.
 //
-// Bytes of allocations are rounded up to conf_min_alignment.
+// Bytes of allocations are rounded up to their alignment, at least to conf_min_alignment.
 
 #include "cuw4/alloc/arena_category.hpp"
 #include "cuw4/base/typedefs.hpp"

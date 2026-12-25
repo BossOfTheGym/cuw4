@@ -8,6 +8,8 @@
 // * An arena that is reset must be the current one or extracted. So only the current arena may be empty, and an empty arena
 //   that nobody frees to anymore is never lost in a list.
 // * A sealed arena looks like an exhausted one, there is no special case for it.
+// * All arenas of a store have the same alignment, so a store does not deal with it. Whoever has allocations of several alignments
+//   needs a store for each of them.
 //
 // Threads: everything is called by the owner thread. Stores use only the volatile cacheline of an arena, so other threads
 // may retire memory of the stored arenas meanwhile.
@@ -24,10 +26,10 @@
 
 namespace cuw4 {
     template<class View>
-    concept ArenaStoreView = requires(View view, const View& const_view, FastArena* arena, uint64 size, uint64 alignment) {
+    concept ArenaStoreView = requires(View view, const View& const_view, FastArena* arena, uint64 size) {
         // Extracts an arena that can serve the request. nullptr if none is found, a store does not have to try all arenas.
-        // The size must not be zero, size + alignment must not overflow.
-        { view.acquire(size, alignment) } -> std::same_as<FastArena*>;
+        // The size must not be zero.
+        { view.acquire(size) } -> std::same_as<FastArena*>;
         // Puts an extracted or a new arena into the store. Something in the arena must be in use.
         { view.release(arena) } -> std::same_as<void>;
         // removes an arena that is in the store

@@ -137,14 +137,14 @@ Rewrite the explanation from cuw3: short, structured, complete.
 ### fast arena, `core/fast_arena.hpp`
 
 `FastArena` is 128 bytes and lives in the chunk handle. Read-mostly cacheline: header, retire word, next retired, range.
-Volatile cacheline: list entry, `top`, `freed`, range. The range (memory, size, shadow pointer, nullptr when diagnostics are off) is
-immutable and stored twice, so the owner and the threads that retire memory do not share a cacheline.
+Volatile cacheline: list entry, `top`, `freed`, range. The range (memory, size, shadow pointer, nullptr when diagnostics
+are off, alignment) is immutable and stored twice, so the owner and the threads that retire memory do not share a cacheline.
 
 ```cpp
-struct FastArenaConfig { void* owner; uint32 type; void* memory; uint64 memory_size; Memory shadow; };
+struct FastArenaConfig { void* owner; uint32 type; uint64 alignment; void* memory; uint64 memory_size; Memory shadow; };
 
-void* allocate(uint64 size, uint64 alignment); // nullptr if it does not fit
-bool can_allocate(uint64 size, uint64 alignment) const;
+void* allocate(uint64 size);                   // nullptr if it does not fit
+bool can_allocate(uint64 size) const;
 void deallocate(void* ptr, uint64 size);       // owner
 RetireReclaimPtr retire(void* ptr, uint64 size); // not owner
 void reclaim();                                // owner: moves the retired amount to freed
@@ -156,8 +156,8 @@ uint64 remaining() const;
 
 `FastArenaRetireOps` links arenas in `retire_ptr`, `RetiredArenas { FastArena* head; pop(); }` is the list taken from the root.
 
-- Sizes are rounded up to `conf_min_alignment` inside. `top` is always a multiple of it.
-- Alignment padding goes to `freed`. `freed <= top` is a critical check.
+- An arena serves one alignment, which is stored in its range. Sizes are rounded up to it inside, `top` is always a multiple of it.
+- `freed <= top` is a critical check.
 - When the shadow runs out of records the arena is sealed: the rest of the memory goes to `top` and `freed`,
   so `remaining() == 0` and no other code has to know about the shadow.
 - asan: the memory is poisoned on creation and on free, unpoisoned on allocation.
@@ -251,7 +251,8 @@ Known bug in the cuw3 test to avoid: the branches of the chaos test are swapped,
 
 ## arena
 
-A store keeps arenas of one arena allocator. Every arena is in exactly one place: current, or some list.
+A store keeps arenas of one arena allocator, all of them have the same alignment. Every arena is in exactly one place:
+current, or some list.
 The contract is in `arena/arena_store.hpp` together with the concept `ArenaStoreView`.
 
 - Only the current arena may be empty, it is never replaced while it is empty. Otherwise an empty arena could get into a list and
@@ -259,8 +260,8 @@ The contract is in `arena/arena_store.hpp` together with the concept `ArenaStore
 - `release` makes the arena current if there is none or if it has more than twice as much space left as the current one.
 
 ```cpp
-FastArena* acquire(uint64 size, uint64 alignment); // extracted arena that can serve the request, nullptr if none
-void release(FastArena* arena);                    // puts it back
+FastArena* acquire(uint64 size); // extracted arena that can serve the request, nullptr if none
+void release(FastArena* arena);  // puts it back
 void extract(FastArena* arena);
 FastArena* current() const;
 uint64 num_arenas() const;
@@ -272,16 +273,15 @@ uint64 num_arenas() const;
 - `arena/step_split.hpp`: pure math, size <-> bin index, short explanation from cuw3 with a diagram.
   8 splits, 14 steps + zero step + 1 = 121 bins for any max chunk size of at least 2 MiB. The size is given to
   `StepSplitBinsView::create`.
-- `arena/step_split_bins.hpp`, `StepSplitBins`: current arena + bins + bitmap. Search uses the worst case
-  `size + alignment - conf_min_alignment` if `alignment > conf_min_alignment`, so a found bin always satisfies the request.
+- `arena/step_split_bins.hpp`, `StepSplitBins`: current arena + bins + bitmap. A found bin always satisfies the request.
 - `arena/arena_allocator.hpp`, `ArenaAllocatorView<StoreView>`:
 
 ```cpp
-void* allocate(uint64 size, uint64 alignment);                      // nullptr: a new arena is needed
-void* allocate_from(FastArena* arena, uint64 size, uint64 alignment); // new arena, becomes a part of the store
-FastArena* deallocate(FastArena* arena, void* ptr, uint64 size);    // returns the arena if it is not needed anymore
-FastArena* reclaim(FastArena* arena);                               // same, for retired memory
-FastArena* take_idle();                                             // extracts the empty current arena, if any
+void* allocate(uint64 size);                                     // nullptr: a new arena is needed
+void* allocate_from(FastArena* arena, uint64 size);              // new arena, becomes a part of the store
+FastArena* deallocate(FastArena* arena, void* ptr, uint64 size); // returns the arena if it is not needed anymore
+FastArena* reclaim(FastArena* arena);                            // same, for retired memory
+FastArena* take_idle();                                          // extracts the empty current arena, if any
 ```
 
 An arena that became resettable is reset. If it is the current one it stays in place, otherwise it is extracted and returned.
@@ -318,7 +318,8 @@ Persistent part (survives reuse of the slot): robust lock, id, `owner` (id of th
 Rest: retire root (always has the retired flag set) + postponed list, arena allocators, cached chunks, counters, stats.
 An empty tla is valid for the next owner of the slot, so everything is created once per slot.
 
-- `alloc/arena_category.hpp`: `ArenaCategory { General, ShortTerm, LongTerm, Huge }`. Each has `ArenaList small` and `StepSplitBins large`.
+- `alloc/arena_category.hpp`: `ArenaCategory { General, ShortTerm, LongTerm, Huge }`. Each has `ArenaList small` and `StepSplitBins large`,
+  one for every alignment (branch `experiment/alignment-split`, contradicts `TASK.md` on purpose).
   `ArenaType {category, kind}`, raw value = category * num_arena_kinds + kind. `RcaKind {Main, Huge}`: `Huge` takes chunks from the second rca, others
   from the first one.
 - `TlaState { Free, Alive, Dying, Dead, Cleaning, Corrupted }`. A zeroed slot is `Free`.

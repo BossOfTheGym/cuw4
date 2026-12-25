@@ -22,16 +22,14 @@ namespace cuw4 {
         return {bins};
     }
 
-    inline FastArena* StepSplitBinsView::acquire(uint64 size, uint64 alignment) {
+    inline FastArena* StepSplitBinsView::acquire(uint64 size) {
         FastArena* current = bins->current;
-        if (current && FastArenaView{current}.can_allocate(size, alignment)) {
+        if (current && FastArenaView{current}.can_allocate(size)) {
             extract(current);
             return current;
         }
 
-        uint64 worst_size = alignment > conf_min_alignment ? size + alignment - conf_min_alignment : size;
-        CUW4_ASSERT(worst_size >= size, "size is too big");
-        uint64 bin = bins->step_split.search_bin(worst_size);
+        uint64 bin = bins->step_split.search_bin(size);
         if (bin < StepSplit::num_bins) {
             bin = bins->present.get_first_set(bin);
         }

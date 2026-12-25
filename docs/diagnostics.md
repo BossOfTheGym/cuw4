@@ -9,7 +9,7 @@ any settings:
 
 - the pointer does not belong to cuw4;
 - the pointer belongs to a chunk that is not in use;
-- the pointer is not aligned to 16 bytes;
+- the pointer does not have the alignment of its arena, 16 bytes or more;
 - the freed range crosses the end of the chunk or, if the chunk belongs to the calling thread, of the memory that was
   allocated from it;
 - more memory is freed in an arena than was allocated.

@@ -23,11 +23,12 @@ namespace cuw4 {
 
     // always_inline: otherwise everything the function captures is passed through memory
     template<class Function>
-    [[gnu::always_inline]] inline auto TlaMemoryView::with_arenas_(ArenaType type, Function&& function) {
+    [[gnu::always_inline]] inline auto TlaMemoryView::with_arenas_(ArenaType type, uint64 alignment, Function&& function) {
         ArenaSet& set = tla->arenas[(uint32)type.category];
+        uint64 index = alignment_index(alignment);
         switch (type.kind) {
-            case ArenaKind::Small: return function(ArenaAllocatorView<ArenaListView>{{&set.small}});
-            case ArenaKind::Large: return function(ArenaAllocatorView<StepSplitBinsView>{{&set.large}});
+            case ArenaKind::Small: return function(ArenaAllocatorView<ArenaListView>{{&set.small[index]}});
+            case ArenaKind::Large: return function(ArenaAllocatorView<StepSplitBinsView>{{&set.large[index]}});
         }
         CUW4_ABORT("invalid kind of an arena");
     }
@@ -41,12 +42,13 @@ namespace cuw4 {
 
         bool small = size <= limits.size_cutoff && alignment <= limits.size_cutoff;
         ArenaType type{category, small ? ArenaKind::Small : ArenaKind::Large};
-        void* ptr = with_arenas_(type, [&](auto arenas) {
-            void* ptr = arenas.allocate(size, alignment);
+        alignment = std::max(alignment, conf_min_alignment);
+        void* ptr = with_arenas_(type, alignment, [&](auto arenas) {
+            void* ptr = arenas.allocate(size);
             return ptr ? ptr : allocate_slow_(*this, arenas, type, size, alignment);
         });
         if (ptr) [[likely]] {
-            add_amount_(tla->stats.operations.allocated, align(size, conf_min_alignment));
+            add_amount_(tla->stats.operations.allocated, align(size, alignment));
         }
         return ptr;
     }
@@ -57,7 +59,7 @@ namespace cuw4 {
         TlaMemoryView view, ArenasView arenas, ArenaType type, uint64 size, uint64 alignment
     ) {
         if (view.reclaim(view.allocator->options.reclaim.max_arenas_per_reclaim)) {
-            if (void* ptr = arenas.allocate(size, alignment)) {
+            if (void* ptr = arenas.allocate(size)) {
                 return ptr;
             }
         }
@@ -67,7 +69,7 @@ namespace cuw4 {
         // There are no chunks left. Collect everything the tla can give up, the other categories included.
         view.reclaim(no_limit);
         view.release_idle();
-        if (void* ptr = arenas.allocate(size, alignment)) {
+        if (void* ptr = arenas.allocate(size)) {
             return ptr;
         }
         return view.allocate_from_new_(arenas, type, size, alignment);
@@ -79,9 +81,10 @@ namespace cuw4 {
         if (FastArena* idle = arenas.take_idle()) {
             release_arena_(*this, idle);
         }
-        // A chunk is aligned to its size, which is not less than the maximum alignment: there is no padding.
+        // A chunk is aligned to its size, which is a power of two and not less than the maximum alignment. So a chunk satisfies any
+        // alignment, and if the size fits then the rounded size fits too.
         Chunk chunk = acquire_chunk_(type.category, size);
-        return chunk ? arenas.allocate_from(create_arena_(chunk, type), size, alignment) : nullptr;
+        return chunk ? arenas.allocate_from(create_arena_(chunk, type, alignment), size) : nullptr;
     }
 
     // always_inline: otherwise the view is passed through memory
@@ -104,11 +107,12 @@ namespace cuw4 {
 
     inline void TlaMemoryView::deallocate_own_(FastArena* arena, void* ptr, uint64 size) {
         ArenaType type = ArenaType::from_raw(FastArenaView{arena}.header().type());
-        FastArena* released = with_arenas_(type, [&](auto arenas) { return arenas.deallocate(arena, ptr, size); });
+        uint64 alignment = FastArenaView{arena}.alignment();
+        FastArena* released = with_arenas_(type, alignment, [&](auto arenas) { return arenas.deallocate(arena, ptr, size); });
         if (released) [[unlikely]] {
             release_arena_(*this, released);
         }
-        add_amount_(tla->stats.operations.freed, align(size, conf_min_alignment));
+        add_amount_(tla->stats.operations.freed, align(size, alignment));
     }
 
     // always_inline: a thread that frees what another one allocates must not be slower than it, otherwise their queue is always full
@@ -117,12 +121,13 @@ namespace cuw4 {
     ) {
         // must be read first: the arena may be gone right after retire
         auto* owner = FastArenaView{arena}.header().owner<ThreadLocalAllocator>();
+        uint64 alignment = FastArenaView{arena}.alignment();
         CUW4_CHECK(owner, "invalid free: chunk is not in use");
         if (!FastArenaView{arena}.retire(ptr, size).retired()) {
             (void)ThreadLocalAllocatorView{owner}.retired().retire_ptr(arena, SimpleBackoff{}, FastArenaRetireOps{});
         }
         if (tla) {
-            add_amount_(tla->stats.operations.freed_remotely, align(size, conf_min_alignment));
+            add_amount_(tla->stats.operations.freed_remotely, align(size, alignment));
         }
     }
 
@@ -161,7 +166,8 @@ namespace cuw4 {
 
             uint64 used = arena->top - arena->freed;
             ArenaType type = ArenaType::from_raw(FastArenaView{arena}.header().type());
-            FastArena* released = with_arenas_(type, [&](auto arenas) { return arenas.reclaim(arena); });
+            uint64 alignment = FastArenaView{arena}.alignment();
+            FastArena* released = with_arenas_(type, alignment, [&](auto arenas) { return arenas.reclaim(arena); });
             add_amount_(tla->stats.operations.reclaimed, used - (arena->top - arena->freed));
             if (released) {
                 release_arena_(*this, released);
@@ -172,9 +178,12 @@ namespace cuw4 {
 
     inline void TlaMemoryView::release_idle() {
         for (uint32 raw_type = 0; raw_type < num_arena_categories * num_arena_kinds; raw_type++) {
-            FastArena* idle = with_arenas_(ArenaType::from_raw(raw_type), [](auto arenas) { return arenas.take_idle(); });
-            if (idle) {
-                release_arena_(*this, idle);
+            ArenaType type = ArenaType::from_raw(raw_type);
+            for (uint64 alignment = conf_min_alignment; alignment <= allocator->limits.max_alignment; alignment *= 2) {
+                FastArena* idle = with_arenas_(type, alignment, [](auto arenas) { return arenas.take_idle(); });
+                if (idle) {
+                    release_arena_(*this, idle);
+                }
             }
         }
         for (uint32 kind = 0; kind < num_rcas; kind++) {
@@ -252,10 +261,11 @@ namespace cuw4 {
         return chunk;
     }
 
-    inline FastArena* TlaMemoryView::create_arena_(const Chunk& chunk, ArenaType type) {
+    inline FastArena* TlaMemoryView::create_arena_(const Chunk& chunk, ArenaType type, uint64 alignment) {
         FastArenaView arena = FastArenaView::create(chunk.handle, {
             .owner = tla,
             .type = type.raw(),
+            .alignment = alignment,
             .memory = chunk.memory,
             .memory_size = chunk.size,
             .shadow = chunk.shadow,

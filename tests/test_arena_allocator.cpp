@@ -46,12 +46,12 @@ namespace {
         }
 
         // verifies that a request was not rejected in vain
-        static void check_rejected(Store& store, uint64 size, uint64 alignment) {
+        static void check_rejected(Store& store, uint64 size) {
             std::vector<FastArena*> spare;
             append_list(spare, &store.spare);
             if (spare.size() <= View::max_probes) {
                 for (FastArena* arena : spare) {
-                    EXPECT_FALSE(FastArenaView{arena}.can_allocate(size, alignment));
+                    EXPECT_FALSE(FastArenaView{arena}.can_allocate(size));
                 }
             }
         }
@@ -83,11 +83,10 @@ namespace {
             return arenas;
         }
 
-        static void check_rejected(Store& store, uint64 size, uint64 alignment) {
-            uint64 worst_size = size + alignment - conf_min_alignment;
+        static void check_rejected(Store& store, uint64 size) {
             uint64 split = intpow2(max_arena_size_log2 - 17);
             for (FastArena* arena : listed(store)) {
-                EXPECT_LT(FastArenaView{arena}.remaining(), worst_size + worst_size / 8 + split);
+                EXPECT_LT(FastArenaView{arena}.remaining(), size + size / 8 + split);
             }
         }
     };
@@ -116,9 +115,10 @@ namespace {
     template<class T>
     struct ArenaAllocatorTest : testing::Test {
         FastArena* new_arena(uint64 size, uint64 num_records = 0) {
-            return &chunks.emplace_back(std::make_unique<ArenaChunk>(&root, size, num_records))->arena;
+            return &chunks.emplace_back(std::make_unique<ArenaChunk>(&root, size, num_records, alignment))->arena;
         }
 
+        uint64 alignment = conf_min_alignment; // of new arenas
         ArenaRoot root;
         std::vector<std::unique_ptr<ArenaChunk>> chunks;
         typename T::Store store;
@@ -136,25 +136,27 @@ TYPED_TEST_SUITE(ArenaAllocatorDeathTest, Stores);
 
 TYPED_TEST(ArenaAllocatorTest, AllocateFromNewArena) {
     auto& allocator = this->allocator;
-    EXPECT_EQ(allocator.allocate(16, 16), nullptr);
+    EXPECT_EQ(allocator.allocate(16), nullptr);
+    this->alignment = 256;
     FastArena* arena = this->new_arena(4096);
     void* memory = FastArenaView{arena}.memory();
-    EXPECT_EQ(allocator.allocate_from(arena, 100, 4096), memory);
+    EXPECT_EQ(allocator.allocate_from(arena, 100), memory);
     EXPECT_EQ(allocator.store.current(), arena);
-    EXPECT_EQ(allocator.allocate(16, 256), advance_ptr(memory, 256));
-    EXPECT_EQ(allocator.allocate(4096, 16), nullptr);
+    EXPECT_EQ(allocator.allocate(257), advance_ptr(memory, 256));
+    EXPECT_EQ(allocator.allocate(16), advance_ptr(memory, 768));
+    EXPECT_EQ(allocator.allocate(4096), nullptr);
     EXPECT_EQ(allocator.store.num_arenas(), 1u);
 }
 
 TYPED_TEST(ArenaAllocatorTest, CurrentArenaIsResetInPlace) {
     auto& allocator = this->allocator;
     FastArena* arena = this->new_arena(4096);
-    void* ptr = allocator.allocate_from(arena, 4000, 16);
+    void* ptr = allocator.allocate_from(arena, 4000);
     for (uint i = 0; i < 3; i++) {
         EXPECT_EQ(allocator.take_idle(), nullptr);
         EXPECT_EQ(allocator.deallocate(arena, ptr, 4000), nullptr);
         EXPECT_TRUE(FastArenaView{arena}.empty());
-        EXPECT_EQ(allocator.allocate(4000, 16), ptr);
+        EXPECT_EQ(allocator.allocate(4000), ptr);
     }
     EXPECT_EQ(allocator.deallocate(arena, ptr, 4000), nullptr);
     EXPECT_EQ(allocator.take_idle(), arena);
@@ -166,15 +168,15 @@ TYPED_TEST(ArenaAllocatorTest, OtherArenaIsReturned) {
     auto& allocator = this->allocator;
     FastArena* a = this->new_arena(4096);
     FastArena* b = this->new_arena(4096);
-    void* a_ptr = allocator.allocate_from(a, 1024, 16);
-    void* b_ptrs[] = {allocator.allocate_from(b, 1024, 16)};
+    void* a_ptr = allocator.allocate_from(a, 1024);
+    void* b_ptrs[] = {allocator.allocate_from(b, 1024)};
     ASSERT_EQ(allocator.store.current(), a);
     EXPECT_EQ(allocator.deallocate(b, b_ptrs[0], 1024), b);
     EXPECT_TRUE(FastArenaView{b}.empty());
     EXPECT_EQ(allocator.store.num_arenas(), 1u);
 
     // a returned arena may be used again
-    b_ptrs[0] = allocator.allocate_from(b, 1024, 16);
+    b_ptrs[0] = allocator.allocate_from(b, 1024);
     this->root.retire(b, b_ptrs[0], 1024);
     this->root.retire(a, a_ptr, 1024);
     RetiredArenas retired = this->root.reclaim();
@@ -188,12 +190,12 @@ TYPED_TEST(ArenaAllocatorTest, OtherArenaIsReturned) {
 TYPED_TEST(ArenaAllocatorTest, SealedArena) {
     auto& allocator = this->allocator;
     FastArena* arena = this->new_arena(4096, 2);
-    void* ptrs[] = {allocator.allocate_from(arena, 16, 16), allocator.allocate(16, 16)};
+    void* ptrs[] = {allocator.allocate_from(arena, 16), allocator.allocate(16)};
     ASSERT_TRUE(ptrs[1]);
-    EXPECT_EQ(allocator.allocate(16, 16), nullptr);
+    EXPECT_EQ(allocator.allocate(16), nullptr);
 
     FastArena* other = this->new_arena(4096, 2);
-    ASSERT_TRUE(allocator.allocate_from(other, 16, 16));
+    ASSERT_TRUE(allocator.allocate_from(other, 16));
     EXPECT_EQ(allocator.store.current(), other);
     EXPECT_EQ(allocator.deallocate(arena, ptrs[0], 16), nullptr);
     EXPECT_EQ(allocator.deallocate(arena, ptrs[1], 16), arena);
@@ -201,19 +203,20 @@ TYPED_TEST(ArenaAllocatorTest, SealedArena) {
 
     // sealed by the very first allocation
     FastArena* tiny = this->new_arena(4096, 1);
-    void* ptr = allocator.allocate_from(tiny, 16, 16);
+    void* ptr = allocator.allocate_from(tiny, 16);
     EXPECT_EQ(allocator.store.num_arenas(), 2u);
     EXPECT_EQ(allocator.deallocate(tiny, ptr, 16), tiny);
 }
 
 // The owner allocates and frees at random, the memory is verified to belong only to one allocation at a time.
 // Arenas have different sizes, some of them are sealed early. A part of frees goes through retire-reclaim.
-TYPED_TEST(ArenaAllocatorTest, RandomOperations) {
-    using T = TypeParam;
+template<class T>
+static void test_random_operations(ArenaAllocatorTest<T>* test, uint64 alignment) {
     constexpr uint64 num_operations = 60000;
 
+    test->alignment = alignment;
     std::minstd_rand random{42};
-    auto& allocator = this->allocator;
+    auto& allocator = test->allocator;
     auto& store = allocator.store;
     std::vector<Allocation> allocations;
     std::unordered_map<FastArena*, uint64> used; // stored arenas, count of allocations, retired ones included
@@ -222,7 +225,7 @@ TYPED_TEST(ArenaAllocatorTest, RandomOperations) {
     uint64 num_new = 0, num_returned = 0, num_acquired = 0;
 
     auto check_store = [&] {
-        std::vector<FastArena*> arenas = T::listed(this->store);
+        std::vector<FastArena*> arenas = T::listed(test->store);
         for (FastArena* arena : arenas) {
             ASSERT_NE(arena, store.current());
             ASSERT_FALSE(FastArenaView{arena}.resettable());
@@ -249,9 +252,8 @@ TYPED_TEST(ArenaAllocatorTest, RandomOperations) {
     };
     auto allocate = [&] {
         uint64 size = 1 + random() % (uint64{16} << random() % (intlog2(T::max_size) - 3));
-        uint64 alignment = random() % 4 ? 16 : uint64{1} << random() % 13;
         FastArena* previous = store.current();
-        auto* ptr = (char*)allocator.allocate(size, alignment);
+        auto* ptr = (char*)allocator.allocate(size);
         FastArena* arena = nullptr;
         if (ptr) {
             num_acquired += previous != store.current();
@@ -263,8 +265,8 @@ TYPED_TEST(ArenaAllocatorTest, RandomOperations) {
             }
             ASSERT_TRUE(arena);
         } else {
-            T::check_rejected(this->store, size, std::max(alignment, conf_min_alignment));
-            ASSERT_FALSE(store.current() && FastArenaView{store.current()}.can_allocate(size, alignment));
+            T::check_rejected(test->store, size);
+            ASSERT_FALSE(store.current() && FastArenaView{store.current()}.can_allocate(size));
             auto found = std::ranges::find_if(free_arenas, [&](FastArena* arena) {
                 return FastArenaView{arena}.memory_size() >= size;
             });
@@ -275,10 +277,10 @@ TYPED_TEST(ArenaAllocatorTest, RandomOperations) {
                 uint64 min_arena_size = std::max(std::bit_ceil(size), uint64{1} << 14);
                 uint64 arena_size = std::min(min_arena_size << random() % 6, T::max_arena_size);
                 constexpr uint64 records[] = {0, 1, 10, 300};
-                arena = this->new_arena(arena_size, records[random() % 4]);
+                arena = test->new_arena(arena_size, records[random() % 4]);
                 num_new++;
             }
-            ptr = (char*)allocator.allocate_from(arena, size, alignment);
+            ptr = (char*)allocator.allocate_from(arena, size);
         }
         ASSERT_TRUE(is_aligned(ptr, alignment));
         FastArenaView view{arena};
@@ -302,7 +304,7 @@ TYPED_TEST(ArenaAllocatorTest, RandomOperations) {
         }
     };
     auto reclaim = [&] {
-        RetiredArenas list = this->root.reclaim();
+        RetiredArenas list = test->root.reclaim();
         while (FastArena* arena = list.pop()) {
             FastArena* returned = allocator.reclaim(arena);
             used[arena] -= retired[arena];
@@ -312,7 +314,7 @@ TYPED_TEST(ArenaAllocatorTest, RandomOperations) {
         ASSERT_TRUE(retired.empty());
     };
 
-    for (uint64 i = 0; i < num_operations && !this->HasFailure(); i++) {
+    for (uint64 i = 0; i < num_operations && !test->HasFailure(); i++) {
         // phases of growth and shrinkage
         uint64 allocate_percent = i / 5000 % 2 ? 40 : 58;
         if (allocations.empty() || random() % 100 < allocate_percent) {
@@ -334,7 +336,7 @@ TYPED_TEST(ArenaAllocatorTest, RandomOperations) {
             check_store();
         }
     }
-    while (!allocations.empty() && !this->HasFailure()) {
+    while (!allocations.empty() && !test->HasFailure()) {
         free(random() % 3 == 0);
     }
     reclaim();
@@ -353,9 +355,17 @@ TYPED_TEST(ArenaAllocatorTest, RandomOperations) {
     }
 }
 
+TYPED_TEST(ArenaAllocatorTest, RandomOperations) {
+    test_random_operations<TypeParam>(this, 16);
+}
+
+TYPED_TEST(ArenaAllocatorTest, RandomOperationsAligned) {
+    test_random_operations<TypeParam>(this, 1024);
+}
+
 TYPED_TEST(ArenaAllocatorDeathTest, ArenaIsTooSmall) {
     FastArena* arena = this->new_arena(4096);
-    EXPECT_DEATH((void)this->allocator.allocate_from(arena, 4097, 16), "arena cannot serve the request");
+    EXPECT_DEATH((void)this->allocator.allocate_from(arena, 4097), "arena cannot serve the request");
 }
 
 // Other threads retire memory of arenas that are in use, in lists, or on their way to be returned. An arena that is returned
@@ -418,8 +428,7 @@ TYPED_TEST(ArenaAllocatorTest, ConcurrentRetire) {
                 break;
             }
             uint64 size = 16 + random() % 1000;
-            uint64 alignment = uint64{16} << random() % 5;
-            void* ptr = allocator.allocate(size, alignment);
+            void* ptr = allocator.allocate(size);
             if (!ptr) {
                 reclaim();
                 if (free_arenas.empty()) {
@@ -428,7 +437,7 @@ TYPED_TEST(ArenaAllocatorTest, ConcurrentRetire) {
                     }
                     continue;
                 }
-                ptr = allocator.allocate_from(free_arenas.back(), size, alignment);
+                ptr = allocator.allocate_from(free_arenas.back(), size);
                 free_arenas.pop_back();
             }
             i++;

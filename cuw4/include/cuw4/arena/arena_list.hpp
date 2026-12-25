@@ -8,8 +8,8 @@
 // * exhausted  arenas that are never tried again. An arena gets here if a request is more than twice its remaining size,
 //              so at most a half of such a request is wasted per arena.
 //
-// The store knows nothing about the limits of size and alignment. If they are at most the size of the smallest arena then
-// an empty arena serves any request.
+// The store knows nothing about the limit of the size. If it is at most the size of the smallest arena then an empty arena
+// serves any request.
 
 #include "cuw4/arena/arena_store.hpp"
 #include "cuw4/base/list.hpp"
@@ -30,7 +30,7 @@ namespace cuw4 {
 
         static ArenaListView create(Memory memory);
 
-        [[nodiscard]] FastArena* acquire(uint64 size, uint64 alignment);
+        [[nodiscard]] FastArena* acquire(uint64 size);
         void release(FastArena* arena);
         void extract(FastArena* arena);
 
