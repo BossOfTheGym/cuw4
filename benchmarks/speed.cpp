@@ -1,0 +1,410 @@
+// Measures how long it takes to allocate, write to and free an object. One process measures one scenario of one allocator.
+//
+// The time includes the loop itself and writing to the memory, both are the same for all allocators. Cache misses caused by the
+// placement of objects are a part of the result.
+//
+// Every thread warms the heap up, at least with a given amount of work, and keeps working until the others are ready. Then all of them
+// are measured at once: every thread takes its own time from the first complete round to the last one, so nobody works alone at the
+// end.
+
+#include <atomic>
+#include <cstring>
+
+#include <pthread.h>
+#include <signal.h>
+#include <sys/time.h>
+#include <unistd.h>
+
+#include "adapters.hpp"
+#include "support.hpp"
+#include "workload.hpp"
+
+using namespace bench;
+
+namespace {
+    enum class Pattern {
+        Lifo,     // allocate all, free in reverse order
+        Fifo,     // allocate all, free in the same order
+        Random,   // replace a random object by a new one
+        Pipe,     // one thread allocates, another one frees
+        Exchange, // replace a random object of a set that is common for all threads
+        Churn,    // threads that live for a short time and leave a half of their objects to the next one
+    };
+
+    struct Scenario {
+        const char* name;
+        const char* description;
+        Pattern pattern;
+        Memory memory;
+        uint32_t live;  // objects of a thread that are alive at the same time
+        uint32_t round; // objects between checks of the clock, a multiple of `live` for patterns that free everything
+        bool threaded;  // is it interesting to run it in many threads
+    };
+
+    constexpr Memory small{.min_size = 16, .max_size = 1024};
+    constexpr Memory medium{.min_size = 16 << 10, .max_size = 256 << 10, .touch_stride = 4096};
+    constexpr Memory mixed{.min_size = 16, .max_size = 256 << 10, .touch_stride = 4096};
+    constexpr Memory large{.min_size = 1 << 20, .max_size = 16 << 20, .touch_stride = 4096};
+
+    constexpr Memory aligned(Memory memory, uint32_t min_alignment_log2, uint32_t max_alignment_log2) {
+        memory.min_alignment_log2 = min_alignment_log2;
+        memory.max_alignment_log2 = max_alignment_log2;
+        return memory;
+    }
+
+    constexpr Memory fully_written(Memory memory) {
+        memory.touch_stride = 64;
+        return memory;
+    }
+
+    constexpr Scenario scenarios[] = {
+        {"small-pair", "16 B - 1 KiB, free right after allocation", Pattern::Lifo, small, 1, 4096, false},
+        {"small-lifo", "16 B - 1 KiB, 1024 objects, last allocated is freed first", Pattern::Lifo, small, 1024, 4096, false},
+        {"small-fifo", "16 B - 1 KiB, 1024 objects, first allocated is freed first", Pattern::Fifo, small, 1024, 4096, false},
+        {"small-random", "16 B - 1 KiB, 10000 objects, a random one is replaced", Pattern::Random, small, 10'000, 4096, true},
+        {"small-random-big-heap", "16 B - 1 KiB, 200000 objects, a random one is replaced", Pattern::Random, small, 200'000, 4096, false},
+        {"small-align64", "16 B - 1 KiB aligned to 64 B, 10000 objects, a random one is replaced", Pattern::Random, aligned(small, 6, 6),
+            10'000, 4096, false},
+        {"small-align-any", "16 B - 1 KiB aligned to 16 B - 4 KiB, 10000 objects, a random one is replaced", Pattern::Random,
+            aligned(small, 4, 12), 10'000, 4096, false},
+        {"medium-lifo", "16 - 256 KiB, 64 objects, last allocated is freed first", Pattern::Lifo, medium, 64, 1024, false},
+        {"medium-fifo", "16 - 256 KiB, 64 objects, first allocated is freed first", Pattern::Fifo, medium, 64, 1024, false},
+        {"medium-random", "16 - 256 KiB, 256 objects, a random one is replaced", Pattern::Random, medium, 256, 1024, true},
+        {"medium-random-written", "the same, but every cacheline is written", Pattern::Random, fully_written(medium), 256, 256, false},
+        {"mixed-lifo", "16 B - 256 KiB, 1024 objects, last allocated is freed first", Pattern::Lifo, mixed, 1024, 4096, false},
+        {"mixed-fifo", "16 B - 256 KiB, 1024 objects, first allocated is freed first", Pattern::Fifo, mixed, 1024, 4096, false},
+        {"mixed-random", "16 B - 256 KiB, 2000 objects, a random one is replaced", Pattern::Random, mixed, 2000, 4096, true},
+        {"large-random", "1 - 16 MiB, 8 objects, a random one is replaced", Pattern::Random, large, 8, 8, false},
+        {"small-pipe", "16 B - 1 KiB, one thread of a pair allocates, another one frees", Pattern::Pipe, small, 1024, 4096, true},
+        {"mixed-pipe", "16 B - 256 KiB, one thread of a pair allocates, another one frees", Pattern::Pipe, mixed, 1024, 4096, true},
+        {"small-exchange", "16 B - 1 KiB, 1000 objects per thread, any thread replaces any object", Pattern::Exchange, small, 1000, 4096,
+            true},
+        {"mixed-exchange", "16 B - 256 KiB, 1000 objects per thread, any thread replaces any object", Pattern::Exchange, mixed, 1000, 4096,
+            true},
+        {"thread-churn", "16 B - 1 KiB, threads that replace 512 objects, a half was allocated by the previous thread; includes "
+            "creation of a thread", Pattern::Churn, small, 512, 512, true},
+    };
+
+    // Random replacement makes the heap fragmented, it takes many replacements of every object until the state is steady.
+    constexpr uint32_t num_warmup_replacements = 16;
+
+    // Bounded queue for one producer and one consumer.
+    struct Pipe {
+        static constexpr uint32_t capacity = 1024;
+
+        bool try_push(const Object& object) {
+            uint64_t tail = std::atomic_ref{producer.position}.load(std::memory_order_relaxed);
+            if (tail - producer.other == capacity) {
+                producer.other = std::atomic_ref{consumer.position}.load(std::memory_order_acquire);
+                if (tail - producer.other == capacity) {
+                    return false;
+                }
+            }
+            objects[tail % capacity] = object;
+            std::atomic_ref{producer.position}.store(tail + 1, std::memory_order_release);
+            return true;
+        }
+
+        bool try_pop(Object& object) {
+            uint64_t head = std::atomic_ref{consumer.position}.load(std::memory_order_relaxed);
+            if (head == consumer.other) {
+                consumer.other = std::atomic_ref{producer.position}.load(std::memory_order_acquire);
+                if (head == consumer.other) {
+                    return false;
+                }
+            }
+            object = objects[head % capacity];
+            std::atomic_ref{consumer.position}.store(head + 1, std::memory_order_release);
+            return true;
+        }
+
+        struct alignas(64) Side {
+            uint64_t position; // atomic
+            uint64_t other;    // last seen position of the other side
+        };
+
+        Side producer;
+        Side consumer;
+        std::atomic<bool> closed; // the producer is over
+        alignas(64) Object objects[capacity];
+    };
+
+    enum class Phase : uint32_t { Warmup, Measurement, End };
+
+    struct alignas(64) Worker {
+        // prepared before the measurement
+        uint32_t index;
+        pthread_t thread; // the first worker is the main thread
+        Array<Request> requests; // the sequence is repeated
+        Array<uint32_t> targets; // indices of objects to replace
+        uint64_t warmup_rounds;
+
+        uint64_t position; // in the sequence
+        Array<Object> objects;
+        Pipe* pipe;
+
+        // result, valid if the worker allocates
+        uint64_t num_objects;
+        uint64_t time;
+    };
+
+    const Scenario* scenario;
+    Adapter adapter;
+    const char* cpus;
+    int64_t duration_ms;
+    Array<Worker> workers;
+    Array<Request> shared_requests; // of the objects that are exchanged
+    Array<void*> shared_objects;    // atomic
+    std::atomic<Phase> phase;
+    std::atomic<uint32_t> num_warming_up;
+
+    bool allocates(const Worker& worker) {
+        return scenario->pattern != Pattern::Pipe || worker.index % 2 == 0;
+    }
+
+    Object create(Request request) {
+        return create_object(adapter, request, scenario->memory.touch_stride);
+    }
+
+    void round_batches(Worker& worker, const Request* requests) {
+        Object* objects = worker.objects.data;
+        uint32_t live = scenario->live;
+        for (uint32_t begin = 0; begin < scenario->round; begin += live) {
+            for (uint32_t i = 0; i < live; i++) {
+                objects[i] = create(requests[begin + i]);
+            }
+            if (scenario->pattern == Pattern::Lifo) {
+                for (uint32_t i = live; i > 0; i--) {
+                    destroy_object(adapter, objects[i - 1]);
+                }
+            } else {
+                for (uint32_t i = 0; i < live; i++) {
+                    destroy_object(adapter, objects[i]);
+                }
+            }
+        }
+    }
+
+    void round_random(Worker& worker, const Request* requests, const uint32_t* targets) {
+        for (uint32_t i = 0; i < scenario->round; i++) {
+            Object& object = worker.objects[targets[i]];
+            if (object.ptr) {
+                destroy_object(adapter, object);
+            }
+            object = create(requests[i]);
+        }
+    }
+
+    void round_produce(Worker& worker, const Request* requests) {
+        for (uint32_t i = 0; i < scenario->round; i++) {
+            Object object = create(requests[i]);
+            while (!worker.pipe->try_push(object)) {
+                __builtin_ia32_pause();
+            }
+        }
+    }
+
+    void round_consume(Worker& worker) {
+        for (uint32_t i = 0; i < scenario->round; i++) {
+            Object object;
+            if (!worker.pipe->try_pop(object)) {
+                __builtin_ia32_pause();
+                return;
+            }
+            destroy_object(adapter, object);
+        }
+    }
+
+    void round_exchange(const uint32_t* targets) {
+        for (uint32_t i = 0; i < scenario->round; i++) {
+            Request request = shared_requests[targets[i]];
+            Object object = create(request);
+            void* old = std::atomic_ref{shared_objects[targets[i]]}.exchange(object.ptr, std::memory_order_acq_rel);
+            if (old) {
+                destroy_object(adapter, {old, request});
+            }
+        }
+    }
+
+    // One round is the life of one thread.
+    void round_churn(Worker& worker) {
+        auto live = [](void* arg) -> void* {
+            Worker& worker = *(Worker*)arg;
+            const Request* requests = &worker.requests[worker.position];
+            for (uint32_t i = 0; i < scenario->live; i++) {
+                Object& object = worker.objects[i];
+                if (i % 2 == 0 && object.ptr) {
+                    destroy_object(adapter, object);
+                }
+                object = create(requests[i]);
+            }
+            for (uint32_t i = 1; i < scenario->live; i += 2) {
+                destroy_object(adapter, worker.objects[i]);
+            }
+            return nullptr;
+        };
+        pthread_t thread;
+        if (pthread_create(&thread, nullptr, live, &worker) != 0) {
+            fail("cannot create a thread");
+        }
+        pthread_join(thread, nullptr);
+    }
+
+    void run_round(Worker& worker) {
+        const Request* requests = &worker.requests[worker.position];
+        const uint32_t* targets = &worker.targets[worker.position];
+        switch (scenario->pattern) {
+            case Pattern::Lifo:
+            case Pattern::Fifo: round_batches(worker, requests); break;
+            case Pattern::Random: round_random(worker, requests, targets); break;
+            case Pattern::Pipe: allocates(worker) ? round_produce(worker, requests) : round_consume(worker); break;
+            case Pattern::Exchange: round_exchange(targets); break;
+            case Pattern::Churn: round_churn(worker); break;
+        }
+        worker.position = (worker.position + scenario->round) % worker.requests.size;
+    }
+
+    // A signal instead of a thread that sleeps: a program with one thread stays single-threaded, some allocators make use of it.
+    void start_measurement() {
+        signal(SIGALRM, [](int) { phase.store(Phase::End, std::memory_order_relaxed); });
+        phase = Phase::Measurement;
+        itimerval timer{.it_interval = {}, .it_value = {duration_ms / 1000, duration_ms % 1000 * 1000}};
+        setitimer(ITIMER_REAL, &timer, nullptr);
+    }
+
+    void* run_worker(void* arg) {
+        Worker& worker = *(Worker*)arg;
+        pin_thread(cpus, worker.index);
+
+        uint64_t warmup_end = now_ns() + (uint64_t)duration_ms * 1'000'000 / 2;
+        for (uint64_t i = 0; i < worker.warmup_rounds || now_ns() < warmup_end; i++) {
+            run_round(worker);
+        }
+        if (num_warming_up.fetch_sub(1) == 1) {
+            start_measurement();
+        }
+        while (phase.load(std::memory_order_relaxed) == Phase::Warmup) {
+            run_round(worker);
+        }
+
+        uint64_t num_rounds = 0;
+        uint64_t start = now_ns();
+        while (phase.load(std::memory_order_relaxed) == Phase::Measurement) {
+            run_round(worker);
+            num_rounds++;
+        }
+        worker.time = now_ns() - start;
+        worker.num_objects = num_rounds * scenario->round;
+
+        if (scenario->pattern == Pattern::Pipe) {
+            if (allocates(worker)) {
+                worker.pipe->closed = true;
+            }
+            // the producer may be waiting for a free place
+            while (!worker.pipe->closed) {
+                run_round(worker);
+            }
+        }
+        return nullptr;
+    }
+
+    void prepare_worker(uint32_t index) {
+        Worker& worker = workers[index];
+        worker.index = index;
+        bool replaces = scenario->pattern == Pattern::Random || scenario->pattern == Pattern::Exchange;
+        uint64_t min_warmup = replaces ? (uint64_t)scenario->live * num_warmup_replacements : 0;
+        worker.warmup_rounds = min_warmup / scenario->round + 4;
+
+        // the sequence is longer than the warm-up: every object has to be replaced
+        uint64_t length = std::max<uint64_t>(worker.warmup_rounds, 64) * scenario->round;
+        worker.requests = Array<Request>::create(length);
+        worker.targets = Array<uint32_t>::create(length);
+        worker.objects = Array<Object>::create(scenario->live);
+
+        Random random{index + 1};
+        uint64_t num_targets = scenario->pattern == Pattern::Exchange ? shared_objects.size : scenario->live;
+        for (uint64_t i = 0; i < length; i++) {
+            worker.requests[i] = random_request(scenario->memory, random);
+            worker.targets[i] = (uint32_t)random.below(num_targets);
+        }
+        if (scenario->pattern == Pattern::Pipe) {
+            worker.pipe = allocates(worker) ? Array<Pipe>::create(1).data : workers[index - 1].pipe;
+        }
+    }
+
+    void prepare(uint32_t num_threads) {
+        workers = Array<Worker>::create(num_threads);
+        shared_requests = Array<Request>::create((uint64_t)num_threads * scenario->live);
+        shared_objects = Array<void*>::create(shared_requests.size);
+        Random random{0};
+        for (uint64_t i = 0; i < shared_requests.size; i++) {
+            shared_requests[i] = random_request(scenario->memory, random);
+        }
+        for (uint32_t i = 0; i < num_threads; i++) {
+            prepare_worker(i);
+        }
+    }
+
+    // Nanoseconds that a thread spends on one object.
+    double measure() {
+        num_warming_up = (uint32_t)workers.size;
+        for (uint64_t i = 1; i < workers.size; i++) {
+            if (pthread_create(&workers[i].thread, nullptr, run_worker, &workers[i]) != 0) {
+                fail("cannot create a thread");
+            }
+        }
+        run_worker(&workers[0]);
+
+        double objects_per_ns = 0;
+        uint32_t num_allocating = 0;
+        for (uint64_t i = 0; i < workers.size; i++) {
+            Worker& worker = workers[i];
+            if (i > 0) {
+                pthread_join(worker.thread, nullptr);
+            }
+            if (allocates(worker)) {
+                objects_per_ns += (double)worker.num_objects / (double)worker.time;
+                num_allocating++;
+            }
+        }
+        return num_allocating / objects_per_ns;
+    }
+
+    void print_scenarios() {
+        const char* separator = "[";
+        for (const Scenario& s : scenarios) {
+            bool pairs = s.pattern == Pattern::Pipe || s.pattern == Pattern::Exchange;
+            printf("%s{\"name\": \"%s\", \"description\": \"%s\", \"min_threads\": %d, \"threaded\": %s}", separator, s.name, s.description,
+                pairs ? 2 : 1, s.threaded ? "true" : "false");
+            separator = ",\n";
+        }
+        printf("]\n");
+    }
+}
+
+int main(int argc, char** argv) {
+    if (argc == 2 && strcmp(argv[1], "list") == 0) {
+        print_scenarios();
+        return 0;
+    }
+    if (argc < 6) {
+        fprintf(stderr, "usage: %s list\n       %s <allocator> <library> <scenario> <threads> <milliseconds> [cpu,cpu,...]\n",
+            argv[0], argv[0]);
+        return 2;
+    }
+    for (const Scenario& s : scenarios) {
+        scenario = strcmp(s.name, argv[3]) == 0 ? &s : scenario;
+    }
+    uint32_t num_threads = (uint32_t)parse_number(argv[4]);
+    if (!scenario || !num_threads || (scenario->pattern == Pattern::Pipe && num_threads % 2)) {
+        fail("unknown scenario or wrong number of threads");
+    }
+    cpus = argc > 6 ? argv[6] : nullptr;
+    duration_ms = std::max<int64_t>((int64_t)parse_number(argv[5]), 1);
+    prepare(num_threads);
+    adapter = load_adapter(argv[1], argv[2]);
+    printf("{\"version\": \"%s\", \"ns\": %.3f}\n", adapter.version, measure());
+    fflush(stdout);
+    // destructors of the libraries are not measured
+    _exit(0);
+}
