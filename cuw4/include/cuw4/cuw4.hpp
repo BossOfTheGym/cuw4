@@ -13,13 +13,13 @@
 // the first fork. Without the variable all values are default.
 //
 // Threads: everything is thread-safe, nothing is async-signal-safe. The functions can be used in destructors of thread local variables
-// and of pthread keys. Memory allocated by a thread stays valid after its death.
+// and of pthread keys. Memory allocated by a thread stays valid after its death. No function is a cancellation point.
 //
 // Fork, depends on heap_sharing in the config:
 // * private: the child can read and write its copies of the memory of the parent but cannot reuse them. Freeing them does nothing except
 //   for counting, see abandoned_frees.
 // * shared: the parent and the child use the same heap, both can free memory of each other. It does not matter if anything was allocated
-//   before the fork. Limits of the config are common for all processes.
+//   before the fork. Limits of the config are common for all processes. Core dumps do not contain the heap.
 // * A child created bypassing the fork handlers (vfork, clone) must not use cuw4.
 // * Fork handlers of the program may use cuw4 if they were registered after it was loaded. This matters only for dlopen.
 //

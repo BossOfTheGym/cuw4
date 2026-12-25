@@ -8,6 +8,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "cuw4/base/cancellation.hpp"
 #include "cuw4/sys/file.hpp"
 
 namespace cuw4 {
@@ -57,6 +58,7 @@ namespace cuw4 {
     }
 
     inline FileContent read_file(const char* path) {
+        CancellationGuard no_cancellation;
         int fd = -1;
         do {
             // O_NONBLOCK: open must not wait for a writer if the path is a pipe

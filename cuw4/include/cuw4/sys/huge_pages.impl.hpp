@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include "cuw4/base/bits.hpp"
+#include "cuw4/base/cancellation.hpp"
 #include "cuw4/base/ptr.hpp"
 #include "cuw4/sys/huge_pages.hpp"
 
@@ -38,6 +39,7 @@ namespace cuw4 {
     }
 
     inline HugePageSizes scan_huge_page_sizes(const char* path) {
+        CancellationGuard no_cancellation;
         HugePageSizes sizes;
         int fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
         if (fd < 0) {

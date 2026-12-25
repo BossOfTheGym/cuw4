@@ -3,9 +3,11 @@
 #include <cerrno>
 #include <limits>
 #include <string>
+#include <thread>
 
 #include <fcntl.h>
 #include <gtest/gtest.h>
+#include <pthread.h>
 #include <unistd.h>
 
 using namespace cuw4;
@@ -61,6 +63,25 @@ TEST(RawMessage, WriteFailurePreservesErrno) {
     errno = ENOENT;
     EXPECT_FALSE(message.write_to(-1));
     EXPECT_EQ(errno, ENOENT);
+}
+
+// A failed check must abort the program even if the thread is being cancelled.
+TEST(RawMessage, WriteIsNotCancellationPoint) {
+    int fds[2];
+    ASSERT_EQ(pipe(fds), 0);
+    bool written = false;
+    std::thread{[&] {
+        pthread_cancel(pthread_self());
+        RawMessage message;
+        message.append("some text");
+        written = message.write_to(fds[1]);
+        // the request is still there
+        pthread_testcancel();
+        written = false;
+    }}.join();
+    EXPECT_TRUE(written);
+    close(fds[0]);
+    close(fds[1]);
 }
 
 TEST(RawMessage, IncompleteWriteIsFailure) {

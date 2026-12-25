@@ -7,6 +7,7 @@
 
 #include <gtest/gtest.h>
 #include <pthread.h>
+#include <unistd.h>
 
 #include "common/api.hpp"
 #include "common/fresh_process.hpp"
@@ -184,6 +185,26 @@ TEST(ApiThreads, TooManyThreads) {
         JOB_CHECK(thread_stats().reclaimed.bytes == 2 * 1008);
         return true;
     });
+}
+
+// A request to cancel the thread must not leave the lock of the process or the tla in the middle of an operation.
+TEST(ApiThreads, NothingIsCancellationPoint) {
+    expect_fresh_success("wrong_key = 1\n", [] {
+        alarm(60); // the lock may stay locked forever
+        bool valid = false;
+        std::thread{[&] {
+            pthread_cancel(pthread_self());
+            uint64_t size_log2;
+            cuw4_huge_page_sizes(&size_log2, 1);
+            valid = work();
+            cuw4_reclaim();
+            cuw4_cleanup();
+        }}.join();
+        JOB_CHECK(valid && work());
+        cleanup_all();
+        JOB_CHECK(allocator_stats().tlas_corrupted == 0 && allocator_stats().tlas_alive == 1);
+        return true;
+    }, "unknown key");
 }
 
 // The only chunk belongs to a dead thread.

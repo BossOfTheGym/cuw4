@@ -6,6 +6,7 @@
 
 #include <unistd.h>
 
+#include "cuw4/base/cancellation.hpp"
 #include "cuw4/base/raw_io.hpp"
 
 namespace cuw4 {
@@ -43,6 +44,7 @@ namespace cuw4 {
     }
 
     inline bool RawMessage::write_to(int fd) const {
+        CancellationGuard no_cancellation;
         int saved_errno = errno;
         uint64 written = 0;
         while (written < size) {
