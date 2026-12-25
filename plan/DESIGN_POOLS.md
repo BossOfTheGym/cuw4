@@ -114,7 +114,8 @@ On the sizes of the benchmarks (log-uniform) rounding costs about 39 % with powe
 | `max_half_size_log2` | 12 | half-steps below this power of two, so up to 3 KiB, 0 turns the set off |
 | `segment_size_log2` | 18 | not less than the maximum alignment, not greater than the smallest chunk of the rca |
 
-Pools serve `general` and `long_term`. `short_term` and (c) `huge` stay on arenas.
+Pools serve `general` and `long_term`. `short_term` and (c) `huge` stay on arenas. `huge` is going to be reconsidered, see
+`OPEN_QUESTIONS.md`, question 5.
 
 ### Layout
 

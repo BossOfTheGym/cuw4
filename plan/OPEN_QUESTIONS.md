@@ -9,7 +9,7 @@ Numbers are from `docs/benchmarks.md`.
 | 2 | stopped process in a shared heap | others wait without a limit | keep |
 | 3 | size of the chunk cache | 64 MiB or as much as is in use | none |
 | 4 | `retain` by default | off | none |
-| 5 | `cuw4_alloc_huge` without hugetlb pages | returns null | none |
+| 5 | **`cuw4_alloc_huge` and `rca_huge`** | not quite what the owner had in mind | **to be sorted out with the owner** |
 | 6 | static library in C-only CMake projects | does not link | keep |
 
 ## 1. Reuse of arenas
@@ -40,10 +40,21 @@ With `[rca] retain = on` free chunks stay committed, also after the death of a t
 `large-random` 4.8 times. The price: memory is never given back to the system, after `small-replacement` 776 MiB stay resident instead
 of 78.
 
-## 5. `cuw4_alloc_huge` without hugetlb pages
+## 5. `cuw4_alloc_huge` and `rca_huge`
 
-If the pool of hugetlb pages is empty, it returns null. The alternative is to take usual pages instead. Related: `[rca]` has no
-`page_size_log2` key, only `[rca_huge]` has it.
+**The owner said on 2026-12-26 that this is not quite what was intended. What exactly is wrong is not known yet: ask before changing anything or
+building on top of it.** The requirements are in `TASK.md`, "Additional rca", they may have to change too.
+
+How it works now:
+
+- `cuw4_alloc_huge` is a separate function and a separate category (`ArenaCategory::Huge`). It is the only one that takes chunks from `rca_huge`.
+- "Huge" is about pages, not about the size of an allocation: any size is accepted, but the first allocation takes a chunk of 1 GiB.
+- `rca_huge` is off by default, the function returns null then.
+- Defaults: chunks and pages of 1 GiB, `retain = on`. Explicit huge pages (hugetlb) work only with `heap_sharing = shared`. In private mode, or if the
+  system does not support the page size, it is usual memory.
+- If the size is supported but the pool of hugetlb pages is empty, the function returns null. The alternative is to take usual pages.
+- `[rca]` has no `page_size_log2` key, only `[rca_huge]` has it.
+- Never tested with real hugetlb pages, the machine has none.
 
 ## 6. Static library in C-only CMake projects
 
