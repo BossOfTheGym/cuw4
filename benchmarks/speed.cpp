@@ -23,12 +23,13 @@ using namespace bench;
 
 namespace {
     enum class Pattern {
-        Lifo,     // allocate all, free in reverse order
-        Fifo,     // allocate all, free in the same order
-        Random,   // replace a random object by a new one
-        Pipe,     // one thread allocates, another one frees
-        Exchange, // replace a random object of a set that is common for all threads
-        Churn,    // threads that live for a short time and leave a half of their objects to the next one
+        Lifo,      // allocate all, free in reverse order
+        Fifo,      // allocate all, free in the same order
+        Random,    // replace a random object by a new one
+        Lifetimes, // the same, but a few objects are known to live long and are rarely replaced
+        Pipe,      // one thread allocates, another one frees
+        Exchange,  // replace a random object of a set that is common for all threads
+        Churn,     // threads that live for a short time and leave a half of their objects to the next one
     };
 
     struct Scenario {
@@ -64,6 +65,10 @@ namespace {
             10'000, 4096, false},
         {"small-align-any", "16 B - 1 KiB aligned to 16 B - 4 KiB, 10000 objects, a random one is replaced", Pattern::Random,
             aligned(small, 4, 12), 10'000, 4096, false},
+        // Without categories almost every chunk has a long-lived object: 250 KiB of them hold 100 MiB per thread in cuw4 and 270 in cuw3.
+        // Their number is chosen so that 12 threads fit into 4 GiB.
+        {"small-lifetimes", "16 B - 1 KiB, 63 of 64 allocations replace a random one of 1024 short-lived objects, the others a random one "
+            "of 1024 long-lived objects", Pattern::Lifetimes, small, num_short_lived + 1024, 4096, true},
         {"tiny-random", "16 - 64 B, 10000 objects, a random one is replaced", Pattern::Random, tiny, 10'000, 4096, true},
         {"moderate-random", "1 - 16 KiB, 500 objects, a random one is replaced", Pattern::Random, moderate, 500, 4096, true},
         {"medium-lifo", "16 - 256 KiB, 64 objects, last allocated is freed first", Pattern::Lifo, medium, 64, 1024, false},
@@ -161,8 +166,8 @@ namespace {
         return scenario->pattern != Pattern::Pipe || worker.index % 2 == 0;
     }
 
-    Object create(Request request) {
-        return create_object(adapter, request, scenario->memory.touch_stride);
+    Object create(Request request, Lifetime lifetime = Lifetime::Unknown) {
+        return create_object(adapter, request, scenario->memory.touch_stride, lifetime);
     }
 
     void round_batches(Worker& worker, const Request* requests) {
@@ -191,6 +196,16 @@ namespace {
                 destroy_object(adapter, object);
             }
             object = create(requests[i]);
+        }
+    }
+
+    void round_lifetimes(Worker& worker, const Request* requests, const uint32_t* targets) {
+        for (uint32_t i = 0; i < scenario->round; i++) {
+            Object& object = worker.objects[targets[i]];
+            if (object.ptr) {
+                destroy_object(adapter, object);
+            }
+            object = create(requests[i], i % long_period == 0 ? Lifetime::Long : Lifetime::Short);
         }
     }
 
@@ -256,6 +271,7 @@ namespace {
             case Pattern::Lifo:
             case Pattern::Fifo: round_batches(worker, requests); break;
             case Pattern::Random: round_random(worker, requests, targets); break;
+            case Pattern::Lifetimes: round_lifetimes(worker, requests, targets); break;
             case Pattern::Pipe: allocates(worker) ? round_produce(worker, requests) : round_consume(worker); break;
             case Pattern::Exchange: round_exchange(targets); break;
             case Pattern::Churn: round_churn(worker); break;
@@ -307,12 +323,30 @@ namespace {
         return nullptr;
     }
 
+    // Allocations until every object has been replaced many times.
+    uint64_t min_warmup() {
+        switch (scenario->pattern) {
+            case Pattern::Random:
+            case Pattern::Exchange: return (uint64_t)scenario->live * num_warmup_replacements;
+            case Pattern::Lifetimes: return (uint64_t)(scenario->live - num_short_lived) * long_period * num_warmup_replacements;
+            default: return 0;
+        }
+    }
+
+    // Index of the object that is replaced by the i-th allocation of the sequence.
+    uint32_t random_target(uint64_t i, Random& random) {
+        if (scenario->pattern == Pattern::Lifetimes) {
+            // short-lived objects go first
+            return i % long_period == 0 ? num_short_lived + (uint32_t)random.below(scenario->live - num_short_lived)
+                                        : (uint32_t)random.below(num_short_lived);
+        }
+        return (uint32_t)random.below(scenario->pattern == Pattern::Exchange ? shared_objects.size : scenario->live);
+    }
+
     void prepare_worker(uint32_t index) {
         Worker& worker = workers[index];
         worker.index = index;
-        bool replaces = scenario->pattern == Pattern::Random || scenario->pattern == Pattern::Exchange;
-        uint64_t min_warmup = replaces ? (uint64_t)scenario->live * num_warmup_replacements : 0;
-        worker.warmup_rounds = min_warmup / scenario->round + 4;
+        worker.warmup_rounds = min_warmup() / scenario->round + 4;
 
         // the sequence is longer than the warm-up: every object has to be replaced
         uint64_t length = std::max<uint64_t>(worker.warmup_rounds, 64) * scenario->round;
@@ -321,10 +355,9 @@ namespace {
         worker.objects = Array<Object>::create(scenario->live);
 
         Random random{index + 1};
-        uint64_t num_targets = scenario->pattern == Pattern::Exchange ? shared_objects.size : scenario->live;
         for (uint64_t i = 0; i < length; i++) {
             worker.requests[i] = random_request(scenario->memory, random);
-            worker.targets[i] = (uint32_t)random.below(num_targets);
+            worker.targets[i] = random_target(i, random);
         }
         if (scenario->pattern == Pattern::Pipe) {
             worker.pipe = allocates(worker) ? Array<Pipe>::create(1).data : workers[index - 1].pipe;
@@ -373,8 +406,8 @@ namespace {
         const char* separator = "[";
         for (const Scenario& s : scenarios) {
             bool pairs = s.pattern == Pattern::Pipe || s.pattern == Pattern::Exchange;
-            printf("%s{\"name\": \"%s\", \"description\": \"%s\", \"min_threads\": %d, \"threaded\": %s}", separator, s.name, s.description,
-                pairs ? 2 : 1, s.threaded ? "true" : "false");
+            printf("%s{\"name\": \"%s\", \"description\": \"%s\", \"min_threads\": %d, \"threaded\": %s, \"lifetimes\": %s}", separator,
+                s.name, s.description, pairs ? 2 : 1, s.threaded ? "true" : "false", s.pattern == Pattern::Lifetimes ? "true" : "false");
             separator = ",\n";
         }
         printf("]\n");

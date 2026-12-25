@@ -48,6 +48,10 @@ namespace bench {
     inline constexpr Memory medium{.min_size = 16 << 10, .max_size = 256 << 10, .touch_stride = 4096};
     inline constexpr Memory mixed{.min_size = 16, .max_size = 256 << 10, .touch_stride = 4096};
 
+    // Known lifetimes: one allocation of `long_period` lives long, others replace a random object of a small set and die soon.
+    inline constexpr uint32_t long_period = 64;
+    inline constexpr uint32_t num_short_lived = 1024;
+
     struct Request {
         uint32_t size{};
         uint32_t alignment{};

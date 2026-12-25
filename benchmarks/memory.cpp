@@ -163,15 +163,14 @@ namespace {
         }
     }
 
-    // One object of 64 lives for a very long time, others are freed soon. The size of the live set is reached at the end.
+    // One object of `long_period` lives for a very long time, others are freed soon. The size of the live set is reached at the end.
     void run_lifetimes() {
-        constexpr uint32_t long_period = 64;
-        static Object short_lived[1024];
+        static Object short_lived[num_short_lived];
         Random random{1};
         uint64_t period = objects.size / num_samples + 1;
         for (uint64_t i = 0; i < objects.size; i++) {
             for (uint32_t k = 1; k < long_period; k++) {
-                replace(short_lived[random.below(std::size(short_lived))], small, random, Lifetime::Short);
+                replace(short_lived[random.below(num_short_lived)], small, random, Lifetime::Short);
             }
             create(objects[i], small, random, Lifetime::Long);
             if (i % period == 0) {
@@ -246,24 +245,26 @@ namespace {
         const char* description;
         void (*run)();
         double mean_size;
-        uint32_t team_size;
+        uint32_t team_size{};
+        bool lifetimes{}; // are they known
     };
 
     const Scenario scenarios[] = {
         {"small-replacement", "constant number of objects of 16 B - 1 KiB, random ones are replaced, 20 times each on average",
-            [] { run_replacement(small); }, small.mean_size(), 0},
+            [] { run_replacement(small); }, small.mean_size()},
         {"tiny-replacement", "constant number of objects of 16 - 64 B, random ones are replaced, 20 times each on average",
-            [] { run_replacement(tiny); }, tiny.mean_size(), 0},
+            [] { run_replacement(tiny); }, tiny.mean_size()},
         {"moderate-replacement", "constant number of objects of 1 - 16 KiB, random ones are replaced, 20 times each on average",
-            [] { run_replacement(moderate); }, moderate.mean_size(), 0},
+            [] { run_replacement(moderate); }, moderate.mean_size()},
         {"mixed-replacement", "constant number of objects of 16 B - 256 KiB, random ones are replaced, 20 times each on average",
-            [] { run_replacement(mixed); }, mixed.mean_size(), 0},
+            [] { run_replacement(mixed); }, mixed.mean_size()},
         {"waves", "grows with objects of 16 B - 1 KiB, frees random 90 %, grows with objects of 16 - 256 KiB, frees random 90 %, 3 times",
-            run_waves, small.mean_size(), 0},
-        {"lifetimes", "objects of 16 B - 1 KiB, 63 of 64 are freed soon, the others are never freed", run_lifetimes, small.mean_size(), 0},
+            run_waves, small.mean_size()},
+        {"lifetimes", "objects of 16 B - 1 KiB, 63 of 64 are freed soon, the others are never freed", run_lifetimes,
+            small.mean_size(), 0, true},
         {"remote-free", "4 threads replace objects of 16 B - 1 KiB allocated by each other", run_remote_free, small.mean_size(), 4},
         {"dead-threads", "50 generations of 8 threads, objects of 16 B - 1 KiB are freed by threads of later generations", run_generations,
-            small.mean_size(), 0},
+            small.mean_size()},
     };
 
     void trim() {
@@ -301,7 +302,8 @@ namespace {
     void print_scenarios() {
         const char* separator = "[";
         for (const Scenario& s : scenarios) {
-            printf("%s{\"name\": \"%s\", \"description\": \"%s\"}", separator, s.name, s.description);
+            printf("%s{\"name\": \"%s\", \"description\": \"%s\", \"lifetimes\": %s}", separator, s.name, s.description,
+                s.lifetimes ? "true" : "false");
             separator = ",\n";
         }
         printf("]\n");

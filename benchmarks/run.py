@@ -8,7 +8,7 @@ brackets if they differ from the median by more than 2 %. What could not be meas
 Columns:
   cuw4          release build without debug checks (CUW4_ENABLE_CHECKS=OFF)
   cuw4+checks   release build with debug checks, this is the default of the project
-  cuw4+cat      memory only: cuw4 with categories short_term and long_term where the scenario knows the lifetime
+  cuw4+cat      cuw4 with categories short_term and long_term, only in scenarios that know the lifetimes: in others it is equal to cuw4
   cuw3, cuw3+checks   the same for cuw3 (CUW3_DISABLE_GENERAL_CHECKS), only if the path to its sources is given
   glibc, tcmalloc, tbbmalloc   as installed in the system
 """
@@ -136,7 +136,8 @@ def make_columns(build_root):
     def chosen(columns):
         return [column for column in columns if re.search(ARGS.allocators, column.title)]
 
-    return chosen([cuw4, *extra, checks, *others, *others_checks, *system]), chosen([cuw4, categories, *extra, *others, *system])
+    return (chosen([cuw4, categories, *extra, checks, *others, *others_checks, *system]),
+            chosen([cuw4, categories, *extra, *others, *system]))
 
 
 def show_progress(text):
@@ -175,12 +176,18 @@ def run_once(program, column, arguments, cell):
     cell.results.append(result)
 
 
-def run_all(program, columns, rows, repeat, kind, raw):
-    """`rows` maps a name of a row to arguments of the program. Returns cells by the name of the row and the title of the column."""
-    cells = {(row, column.title): Cell() for row in rows for column in columns}
+def columns_of(scenario, columns):
+    """Without known lifetimes cuw4+cat does the same as cuw4, it is not measured."""
+    return [column for column in columns if scenario["lifetimes"] or column.adapter != "cuw4-categories"]
+
+
+def run_all(program, rows, repeat, kind, raw):
+    """`rows` maps a name of a row to its columns and arguments of the program. Returns cells by the name of the row and the title of the
+    column."""
+    cells = {(row, column.title): Cell() for row, (columns, _) in rows.items() for column in columns}
     order = random.Random(1)
     for i in range(repeat):
-        for number, (row, arguments) in enumerate(rows.items()):
+        for number, (row, (columns, arguments)) in enumerate(rows.items()):
             show_progress(f"{kind}: repetition {i + 1} of {repeat}, row {number + 1} of {len(rows)}")
             for column in order.sample(columns, len(columns)):
                 run_once(program, column, arguments, cells[row, column.title])
@@ -200,6 +207,12 @@ def format_values(values):
     if max(median - low, high - median) > 0.02 * median:
         text += f" ({format_number(low)}-{format_number(high)})"
     return text
+
+
+def format_speed(cell):
+    if not cell:
+        return "-"
+    return format_values([r["ns"] for r in cell.results]) if cell.results else "failed"
 
 
 def print_table(header, lines):
@@ -234,8 +247,9 @@ def run_speed(program, columns, raw):
     tables = {1: [s for s in scenarios if s["min_threads"] == 1]}
     tables.update({threads: [s for s in scenarios if s["threaded"]] for threads in ARGS.threads})
     cpus = ",".join(map(str, physical_cores_first()))
-    rows = {(s["name"], threads): (s["name"], threads, ARGS.duration, cpus) for threads, table in tables.items() for s in table}
-    cells = run_all(program, columns, rows, ARGS.speed_repeat, "speed", raw)
+    rows = {(s["name"], threads): (columns_of(s, columns), (s["name"], threads, ARGS.duration, cpus))
+            for threads, table in tables.items() for s in table}
+    cells = run_all(program, rows, ARGS.speed_repeat, "speed", raw)
 
     print("## Speed\n")
     print("Nanoseconds that a thread spends to allocate one object, write to it and free it, less is better. If the number does not grow "
@@ -249,17 +263,16 @@ def run_speed(program, columns, raw):
         print(f"### {threads} thread{'s' if threads > 1 else ''}\n")
         lines = []
         for scenario in table:
-            row = [cells[(scenario["name"], threads), column.title] for column in columns]
-            values = [format_values([r["ns"] for r in cell.results]) if cell.results else "failed" for cell in row]
-            lines.append([scenario["name"], *values])
+            row = [cells.get(((scenario["name"], threads), column.title)) for column in columns]
+            lines.append([scenario["name"], *map(format_speed, row)])
         print_table(["ns", *(column.title for column in columns)], lines)
         print_failures([((name, title), cell) for ((name, count), title), cell in cells.items() if count == threads])
 
 
 def run_memory(program, columns, raw):
     scenarios = list_scenarios(program)
-    rows = {s["name"]: (s["name"], ARGS.live) for s in scenarios}
-    cells = run_all(program, columns, rows, ARGS.memory_repeat, "memory", raw)
+    rows = {s["name"]: (columns_of(s, columns), (s["name"], ARGS.live)) for s in scenarios}
+    cells = run_all(program, rows, ARGS.memory_repeat, "memory", raw)
 
     print("## Memory\n")
     print("MiB, less is better. Resident memory is `Rss` of `/proc/self/smaps_rollup` minus its value before the first allocation. "
@@ -270,7 +283,7 @@ def run_memory(program, columns, raw):
     for scenario in scenarios:
         print(f"### {scenario['name']}\n\n{scenario['description']}\n")
         lines = []
-        for column in columns:
+        for column in columns_of(scenario, columns):
             results = cells[scenario["name"], column.title].results
             values = ["failed"] * len(MEMORY_COLUMNS)
             if results:
@@ -305,7 +318,7 @@ def print_environment(build_root, columns, load, seconds):
 
 def parse_arguments():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("mode", choices=MODES, help="quick: about 1.5 minutes, only to see that everything works; full: about 35 minutes")
+    parser.add_argument("mode", choices=MODES, help="quick: about 2 minutes, only to see that everything works; full: about 45 minutes")
     parser.add_argument("--cuw3", type=Path, default=os.environ.get("CUW3_SOURCE"), metavar="DIR",
                         help="sources of cuw3, they are not modified (default: environment variable CUW3_SOURCE)")
     parser.add_argument("--only", choices=["speed", "memory"], help="run only one of the programs")
