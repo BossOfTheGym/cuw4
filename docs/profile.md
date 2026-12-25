@@ -16,8 +16,8 @@ Where the time of the [benchmarks](benchmarks.md) goes, measured with `perf` on 
 - Ryzen 9 5900X: 12 cores, 2 x 32 MiB of L3, cores 0 - 5 and 6 - 11. Linux 7.3.4, `perf` 7.3.4, governor and huge pages as in
   `benchmarks.md`
 - cuw4 `f2916b6`, `-O3 -DNDEBUG -g`, `CUW4_ENABLE_CHECKS=OFF`, default config, glibc 2.44, tcmalloc from gperftools 2.19.3
-- a desktop with a browser open, load average 1.9 before the first measurement, later it was mostly the benchmark itself (3 -
-  13)
+- a desktop with a browser open, load average 1.9 before the first measurement, later 2 - 13, mostly the
+  benchmark itself
 - threads are pinned, thread `i` to core `i`: 4 threads share one L3. Medians of 3 - 5 runs, only the measured phase
 
 "Lines from memory" are fills of L1 from memory plus prefetches of L2 from memory, 64 bytes each. Lines written back are not
@@ -54,15 +54,17 @@ writing.** If the buffers fit into L3 a thread writes 100 GB/s and more.
 | | 1 | glibc | 1628 | 73 | 2.9 | |
 | | 12 | cuw4 | 65000 | 1362 | 15 | 61800 |
 | | 12 | glibc | 53500 | 1151 | 17 | 52300 |
-| small-lifetimes | 12 | cuw4 | 201 | 5.6 | 22 | |
+| small-lifetimes | 12 | cuw4 | 201 | 5.6 | 22 | 255 |
 | | 12 | cuw4+cat | 41 | 1.2 | 23 | |
 | | 12 | glibc | 18 | 0.17 | 7.3 | |
-| mixed-random | 12 | cuw4 | 417 | 11 | 20 | |
-| small-align-any | 12 | cuw4 | 273 | 11 | 30 | |
+| mixed-random | 12 | cuw4 | 417 | 11 | 20 | 499 |
+| small-align-any | 12 | cuw4 | 273 | 11 | 30 | 492 |
 
 Measured:
 
-- cuw4 with 12 threads moves as much as the plain loop can. The time follows from the number of lines alone (last column).
+- cuw4 with 12 threads moves as much as the plain loop can. The time follows from the number of lines alone (last column),
+  within 30 %. The exception is `small-align-any`: it moves 30 GB/s, probably many lines there are only read, by prefetches of
+  the padding.
 - glibc stays in L3 in `small-random`, `tiny-random` and `moderate-random`.
 - A thread walks over 32 MiB in `small-random` and 26 MiB in `moderate-random` (addresses sampled for one second), the live
   objects take 2.5 MiB. The estimate before the measurement was 23 MB. A lower bound with 12 threads is 25 MiB per thread.
@@ -93,7 +95,8 @@ puts objects.
 
 ## Problems
 
-1. **Memory is reused too late**, all the scenarios of the first table. 75 - 95 % of the time with many threads.
+1. **Memory is reused too late**, all the scenarios of the table in the previous section. With 12 threads the
+   program takes 70 - 95 % of the time, most of it is waiting for the memory.
 2. **The retire word**, scenarios where other threads free.
    - `small-fan-out`: 75 % of cycles with 12 threads and 63 % with 4 are spent on one cacheline, the shared one of the handle:
      the compare-and-swap of the retire word and the read of the owner next to it. 96 % of the latency of sampled loads is on
@@ -103,8 +106,9 @@ puts objects.
    - `small-pipe`: 13 %, there is only one thread that frees.
    - It is a loop with compare-and-swap, so under contention an attempt may fail and be repeated.
 3. **The kernel clears pages**: 64 % of `large-random` with one thread, 14 % of `thread-churn`. In the former the chunks do not
-   fit into the 64 MiB cache of the thread, in the latter a new thread has none. The rest of the kernel in `thread-churn` is
-   mostly the creation of threads, all allocators pay for it.
+   fit into the 64 MiB cache of the thread, in the latter a new thread has none.
+   Chunks cost more than the clearing: with `retain` the kernel takes 320 cycles per object of `thread-churn` instead of 650 with
+   12 threads, 189 instead of 259 with one. What remains is the creation of threads, all allocators pay for it.
 4. **Length of the code**: 264 instructions per object in `small-random`, glibc has 152, tcmalloc 141, the loop of the benchmark
    is included and the same for all. There is no single hot spot. This is why tcmalloc is faster in one thread, where the memory
    is not the limit.
@@ -126,7 +130,7 @@ to 24 MiB in a loop on another core:
 | glibc in the same scenarios | | at most 8 % slower | |
 
 Even without it two threads gave 212 - 406 ns in different runs. In 15 short runs on an idle machine: `moderate-random` 70 - 97
-ns with one thread, 989 - 1147 with 4, `tiny-random` 15.4 - 17.0 and 18.4 - 21.9. A difference of 2 times in `tiny-random` was
+ns with one thread, 989 - 1147 with 4 (in other runs with 12: 2724 - 3923), `tiny-random` 15.4 - 17.0 and 18.4 - 21.9. A difference of 2 times in `tiny-random` was
 not reproduced, the same reason is likely but not proven. For final numbers: nothing else on the machine, and the list of cpus
 in the description, because 4 threads on one L3 and on two are different experiments.
 
@@ -153,16 +157,17 @@ These are conclusions, nothing of it is measured.
 - `mixed-random`, `medium-random-written`: no, about 90 % of the touched pages of the former are in objects above 4 KiB, the
   latter has only such.
 - `small-fan-out`: partly. Neighbouring objects of different sizes go to different segments, so there are about 10 words instead
-  of one. With one size only nothing changes.
+  of one. With one size only it is one word per 256 KiB: 103 -> 59 ns with 4 threads, no difference with 12.
 - **Direct retire keeps one word per chunk of the rca, the same as now**, and pushing to a list needs a compare-and-swap. Expect
   it to lose in `small-fan-out`.
-- `small-exchange`: hardly. The word was last written by another thread in most cases, however many words there are.
+- `small-exchange`: little. The word was last written by another thread in most cases, however many words there are. One word per
+  256 KiB (chunks of this size, see below) gave 18 % with 12 threads.
 - `large-random`, `thread-churn`, one thread against tcmalloc: no.
 
 ## Ideas for the rest
 
-The first three were tried, the numbers are ns before and after. The changes of the code are not in the repository and passed no
-tests, only the benchmarks.
+All of them were tried except for the common stock of chunks, the numbers are ns before and after. The changes of
+the code are not in the repository and passed no tests, only the benchmarks.
 
 - **`fetch_add` instead of the loop in `retire_data`.** An amount is never zero, so a word that is not zero can mean "retired"
   and no flag is needed. `small-fan-out` 106 -> 56 with 4 threads, 388 -> 199 with 12, `small-pipe` with 12 37 -> 20,
