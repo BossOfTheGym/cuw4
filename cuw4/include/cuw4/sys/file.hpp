@@ -5,20 +5,20 @@
 #include <string_view>
 
 #include "cuw4/base/typedefs.hpp"
+#include "cuw4/sys/vmem.hpp"
 
 namespace cuw4 {
-    // Owns a private mapping, release() must be called. An empty file is a valid content.
+    // Owns private memory, release() must be called. An empty file is a valid content.
     struct FileContent {
         std::string_view text() const;
         void release();
 
         explicit operator bool() const {
-            return data;
+            return !!memory;
         }
 
-        char* data{};
+        VMemRange memory{};
         uint64 size{};
-        uint64 mapped_size{};
     };
 
     // Reads a regular file up to the size it has when it is opened. On failure returns empty content and sets errno.

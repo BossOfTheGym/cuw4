@@ -4,21 +4,21 @@
 #include <cerrno>
 
 #include <fcntl.h>
-#include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #include "cuw4/base/cancellation.hpp"
+#include "cuw4/base/ptr.hpp"
 #include "cuw4/sys/file.hpp"
 
 namespace cuw4 {
     inline std::string_view FileContent::text() const {
-        return {data, size};
+        return {(const char*)memory.ptr, size};
     }
 
     inline void FileContent::release() {
-        if (data) {
-            ::munmap(data, mapped_size);
+        if (memory) {
+            vmem_release(memory);
         }
         *this = {};
     }
@@ -33,25 +33,28 @@ namespace cuw4 {
             return {};
         }
 
-        // an empty mapping is an error
-        uint64 mapped_size = std::max<uint64>(info.st_size, 1);
-        void* memory = ::mmap(nullptr, mapped_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (memory == MAP_FAILED) {
+        // an empty range cannot be reserved
+        FileContent content{.memory = vmem_reserve(std::max<uint64>(info.st_size, 1), 1, HeapSharing::Private)};
+        if (!content) {
             return {};
         }
-
-        FileContent content{(char*)memory, 0, mapped_size};
+        auto fail = [&]() -> FileContent {
+            int error = errno;
+            content.release();
+            errno = error;
+            return {};
+        };
+        if (!vmem_commit(content.memory.ptr, content.memory.size, HeapSharing::Private)) {
+            return fail();
+        }
         while (content.size < (uint64)info.st_size) {
-            ssize_t result = ::read(fd, content.data + content.size, info.st_size - content.size);
+            ssize_t result = ::read(fd, advance_ptr(content.memory.ptr, content.size), info.st_size - content.size);
             if (result > 0) {
                 content.size += result;
             } else if (result == 0) {
                 break; // the file has been truncated
             } else if (errno != EINTR) {
-                int read_errno = errno;
-                content.release();
-                errno = read_errno;
-                return {};
+                return fail();
             }
         }
         return content;
