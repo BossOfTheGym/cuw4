@@ -23,6 +23,10 @@
 //           (void)root.retire_ptr(arena.arena, SimpleBackoff{}, FastArenaRetireOps{});
 //       }
 //   Otherwise the arena must not be accessed after retire. The owner thread reclaims only arenas popped from RetiredArenas.
+//
+// Batch: an allocation that is divided into equal pieces. Afterwards the pieces are usual allocations, each of them is freed separately.
+//
+//     | piece | gap | piece | gap | piece |      gaps are freed immediately, as padding
 
 #include <type_traits>
 
@@ -66,6 +70,21 @@ namespace cuw4 {
         Memory shadow{};      // see alloc_shadow.hpp, empty if diagnostics are off
     };
 
+    struct BatchLayout {
+        // size of the allocation to divide, there is no gap after the last piece
+        uint64 total_size() const {
+            return (count - 1) * stride + size;
+        }
+
+        explicit operator bool() const {
+            return count;
+        }
+
+        uint64 count{};
+        uint64 size{};   // of a piece, not zero
+        uint64 stride{}; // distance between pieces, multiple of conf_min_alignment, not less than the size
+    };
+
     struct FastArenaView {
         // Falsy view if the config is invalid.
         static FastArenaView create(Memory handle, const FastArenaConfig& config);
@@ -73,6 +92,9 @@ namespace cuw4 {
         // Size must not be zero, alignment is any power of two. nullptr if the allocation does not fit.
         [[nodiscard]] void* allocate(uint64 size, uint64 alignment);
         bool can_allocate(uint64 size, uint64 alignment) const;
+
+        // Divides an allocation of batch.total_size() bytes. It must be done before anybody else gets the pointer.
+        void divide(void* ptr, const BatchLayout& batch);
 
         // Size is the one that was passed to allocate. An invalid free aborts, without the shadow only some of them are detected.
         void deallocate(void* ptr, uint64 size);

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <new>
 
 #include "cuw4/alloc/allocator.hpp"
@@ -63,6 +64,17 @@ namespace cuw4 {
 
     inline bool AllocatorLimits::allow(ArenaCategory category, uint64 size, uint64 alignment) const {
         return size <= max_alloc_size[(uint32)category] && alignment <= max_alignment && is_alignment(alignment);
+    }
+
+    inline BatchLayout AllocatorLimits::batch_layout(ArenaCategory category, uint64 count, uint64 size, uint64 alignment) const {
+        size = size ? size : 1;
+        if (!count || count > max_alloc_size[(uint32)category] || !allow(category, size, alignment)) {
+            return {};
+        }
+        // neither the count nor the stride exceeds the double size of the greatest chunk, their product does not overflow
+        static_assert(2 * (conf_max_chunk_size_log2 + 1) < bitsize<uint64>());
+        BatchLayout batch{count, size, align(size, std::max(alignment, conf_min_alignment))};
+        return allow(category, batch.total_size(), alignment) ? batch : BatchLayout{};
     }
 
     inline AllocatorView AllocatorView::create(const AllocatorOptions& options, Allocator* prev_abandoned) {

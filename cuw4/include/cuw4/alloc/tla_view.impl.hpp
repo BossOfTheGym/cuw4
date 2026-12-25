@@ -85,6 +85,22 @@ namespace cuw4 {
         return chunk ? arenas.allocate_from(create_arena_(chunk, type), size, alignment) : nullptr;
     }
 
+    inline void* TlaMemoryView::allocate_batch(ArenaCategory category, uint64 count, uint64 size, uint64 alignment) {
+        BatchLayout batch = allocator->limits.batch_layout(category, count, size, alignment);
+        void* ptr = batch ? allocate(category, batch.total_size(), alignment) : nullptr;
+        if (!ptr) {
+            return nullptr;
+        }
+        RegionChunkAllocatorView rca = AllocatorView{allocator}.rca(rca_kind(category));
+        FastArenaView{(FastArena*)rca.locate_handle(ptr)}.divide(ptr, batch);
+
+        // it is already counted as one allocation
+        AmountStats& allocated = tla->stats.operations.allocated;
+        counter_add(allocated.count, count - 1);
+        counter_sub(allocated.bytes, align(batch.total_size(), conf_min_alignment) - count * align(batch.size, conf_min_alignment));
+        return ptr;
+    }
+
     // always_inline: otherwise the view is passed through memory
     [[gnu::always_inline]] inline void TlaMemoryView::deallocate(void* ptr, uint64 size, [[maybe_unused]] uint64 alignment) {
         CUW4_ASSERT(is_alignment(alignment) && is_aligned(ptr, alignment), "invalid free: pointer is not aligned");

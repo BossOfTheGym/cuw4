@@ -50,6 +50,12 @@ CUW4_API void* cuw4_alloc_long_term(uint64_t size, uint64_t alignment);
 // pointer if [rca_huge] is disabled in the config.
 CUW4_API void* cuw4_alloc_huge(uint64_t size, uint64_t alignment);
 
+// `count` equal allocations next to each other in one operation, category general. Returns the first one, the distance between them is
+// `size` rounded up to the alignment, but at least to cuw4_min_alignment(). Each of them is freed separately, as if it was allocated by
+// cuw4_alloc(size, alignment): in any order and by any thread. A null pointer if the count is 0 or if the whole batch is greater than
+// cuw4_max_alloc_size().
+CUW4_API void* cuw4_alloc_batch(uint64_t count, uint64_t size, uint64_t alignment);
+
 // Memory of any category. A null pointer is ignored.
 CUW4_API void cuw4_free(void* ptr, uint64_t size, uint64_t alignment);
 

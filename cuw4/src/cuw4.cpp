@@ -77,6 +77,23 @@ void* cuw4_alloc_huge(uint64_t size, uint64_t alignment) {
     return allocate(ArenaCategory::Huge, size, alignment);
 }
 
+void* cuw4_alloc_batch(uint64_t count, uint64_t size, uint64_t alignment) {
+    constexpr ArenaCategory category = ArenaCategory::General;
+    ThreadLocalAllocator* tla = thread_state.tla ? thread_state.tla : start_thread();
+    if (!tla) {
+        return nullptr;
+    }
+    TlaMemoryView view{current_allocator(), tla};
+    TlaOperationScope scope{tla};
+    void* ptr = view.allocate_batch(category, count, size, alignment);
+    if (!ptr && view.allocator->limits.batch_layout(category, count, size, alignment)) {
+        TlaRegistryView{view.allocator}.cleanup_all();
+        ptr = view.allocate_batch(category, count, size, alignment);
+    }
+    TlaRegistryView{view.allocator}.maintain(tla);
+    return ptr;
+}
+
 void cuw4_free(void* ptr, uint64_t size, uint64_t alignment) {
     if (!ptr) [[unlikely]] {
         return;

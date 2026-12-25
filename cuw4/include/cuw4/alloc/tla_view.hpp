@@ -5,6 +5,7 @@
 // * Any size and alignment within the limits is supported, see AllocatorLimits. Everything else gives nullptr. Size zero is treated as 1.
 // * A request goes to small arenas if both its size and its alignment do not exceed the cutoff, otherwise to large ones.
 // * What was passed to allocate is passed to deallocate.
+// * A batch is found and allocated as one request of its whole size, then the arena divides it. Its pieces are usual allocations.
 //
 // Threads: the caller owns the tla and surrounds every operation with TlaOperationScope. A thread without a tla (nullptr) may
 // only deallocate.
@@ -34,6 +35,10 @@ namespace cuw4 {
 
         // nullptr if the request is out of limits or if there is no memory
         [[nodiscard]] void* allocate(ArenaCategory category, uint64 size, uint64 alignment);
+
+        // `count` allocations, the distance between them is the size rounded up to the alignment, but at least to conf_min_alignment.
+        // nullptr if the count is zero, if the whole batch is out of limits or if there is no memory.
+        [[nodiscard]] void* allocate_batch(ArenaCategory category, uint64 count, uint64 size, uint64 alignment);
 
         // Any pointer returned by any thread, category does not matter. A pointer of an abandoned allocator is ignored and counted.
         // Aborts if the pointer does not belong to the allocator, nullptr included.

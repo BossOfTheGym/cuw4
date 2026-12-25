@@ -94,6 +94,27 @@ namespace cuw4 {
         add_freed_(release_(arena->range, arena->top, ptr, size));
     }
 
+    inline void FastArenaView::divide(void* ptr, const BatchLayout& batch) {
+        CUW4_ASSERT(batch.count && batch.size, "batch is empty");
+        CUW4_ASSERT(is_aligned(batch.stride, conf_min_alignment) && batch.size <= batch.stride, "invalid distance between pieces");
+        const uint64 total_size = batch.total_size();
+        if (arena->range.records) {
+            shadow_(arena->range).record_free(ptr, total_size);
+        }
+        poison_memory(ptr, total_size);
+        // there is nothing to do for a piece in a usual build without diagnostics
+        if (arena->range.records || conf_asan_enabled) {
+            for (uint64 i = 0; i < batch.count; i++) {
+                void* piece = advance_ptr(ptr, i * batch.stride);
+                if (arena->range.records) {
+                    shadow_(arena->range).record_alloc(piece, batch.size);
+                }
+                unpoison_memory(piece, batch.size);
+            }
+        }
+        add_freed_((batch.count - 1) * (batch.stride - align(batch.size, conf_min_alignment)));
+    }
+
     // top belongs to the owner thread, so the whole memory is considered to be used here
     inline RetireReclaimPtr FastArenaView::retire(void* ptr, uint64 size) {
         const FastArenaRange& range = arena->shared_range;
