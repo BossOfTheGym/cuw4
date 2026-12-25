@@ -17,6 +17,9 @@ All numbers are from one run of `benchmarks/run.py`, nothing was selected. What 
 - governor `powersave` (amd-pstate-epp, balance_performance): it was not changed, so frequencies were not fixed
 - gcc 16.2.1, `-O3 -DNDEBUG`
 - cuw4 `187d224`, cuw3 `b5f1cfa`, glibc 2.44, libtcmalloc_minimal 4.6.10, libtbbmalloc 2.20
+- the tables are from `187d224`. A later change gives `[rca_huge]` its own cache of chunks, it concerns only programs that turn
+  this section on. A short comparison of `small-random`, `medium-random`, `mixed-random` and `large-random` before and after it
+  showed no difference beyond 1 %
 - 2026-12-25, 40 minutes, load average before the start 0.55. This is a desktop: a browser was open
 - everything ran in a cgroup with 9 GiB of memory and without swap. In a short check of five scenarios with and without the
   cgroup four differed by less than 2 % and `small-random` by 6 %
@@ -297,7 +300,7 @@ instead of 12.1 in `small-replacement`, 5.7 instead of 4.7 in `mixed-replacement
 memory remains only after most of it is freed.
 
 A thread keeps unused chunks up to `cache_size_log2` (64 MiB) or up to the size of the chunks it has in use, whichever is
-greater. So the memory it holds can be two times more than its arenas need.
+greater. So the memory it holds can be two times more than its arenas need. Chunks of `[rca_huge]` are counted separately.
 
 cuw4 is a poor choice for a program with many threads and small objects of random lifetimes, or if memory is scarce and
 lifetimes are not known.
