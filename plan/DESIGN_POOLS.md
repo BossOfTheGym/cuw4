@@ -1,6 +1,6 @@
 # cuw4: design of the second iteration
 
-Batches, order of chunks, pools. Agreed with the owner on 2026-12-26. What is built has moved to `DESIGN.md`, the allocation shadow is there too.
+Order of chunks, pools. Agreed with the owner on 2026-12-26. What is built has moved to `DESIGN.md`: the allocation shadow, batches.
 Requirements are in `TASK.md`, stages in `PLAN.md`.
 
 **(c)** marks a decision of the coordinator that the owner has not confirmed explicitly. It may be changed if there is a reason, with a note
@@ -8,18 +8,6 @@ in the report.
 
 Why: small objects that die in random order do not scale (`small-random`: 23 ns with one thread, 197 with 12, glibc 24 and 27) and hold up to 12 times
 more memory than is in use, because an arena is reused only when it is completely empty. Pools reuse the memory of a single allocation.
-
-## Batches
-
-`void* cuw4_alloc_batch(count, size, alignment)`: `count` allocations, the distance between them is `size` rounded up to `max(alignment, 32)`.
-nullptr if the whole batch does not fit into the greatest chunk (mind the overflow of `count * size`).
-
-- Always from arenas, even if the pieces are small: a chunk of a pool cannot be divided. The free finds out what it deals with by the header
-  of the chunk, so nothing changes there.
-- An arena moves `top` once and writes `count` records of the allocation shadow. Statistics count `count` allocations.
-- (c) Only in the category `general` until somebody needs more.
-- Checked on `master` 08dc312: arenas already allow to free an allocation in parts, also by different threads. The allocation shadow has
-  a record for every part.
 
 ## Order of chunks
 
@@ -93,6 +81,9 @@ type in the header tells them apart (a new `ArenaKind` or similar).
 ### Operations
 
 Allocate: cached chunk of this size -> first segment of the list of this size -> free or cached empty segment -> new chunk of the rca.
+
+Batches bypass pools, their chunks cannot be divided. `TlaMemoryView::allocate_batch` calls `allocate` now, with pools it needs only the part that
+goes to arenas.
 
 Free by the owner: shadow, then the only cached chunk of this size if the place is empty, otherwise the list of the segment. The segment was full: it goes
 back to the list. The segment became empty: it is cached if there is no cached one, otherwise it returns to its segment pool. The segment pool

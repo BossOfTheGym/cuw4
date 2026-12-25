@@ -125,6 +125,8 @@ Besides `cuw4_alloc` there are:
   allocations from temporary ones.
 - `cuw4_alloc_huge`: takes memory from an additional source that can use huge pages. It is off by default, see
   [configuration](docs/configuration.md).
+- `cuw4_alloc_batch`: several equal allocations next to each other in one operation. Each of them is freed separately by
+  `cuw4_free`, in any order and by any thread.
 - `cuw4_alloc_handle`: the pointer with its size and alignment in 16 bytes. It exists only for the general category,
   that is for what `cuw4_alloc` returns.
 

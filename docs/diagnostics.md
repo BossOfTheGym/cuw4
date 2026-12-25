@@ -39,6 +39,8 @@ It detects a double free, a wrong size and a pointer that was not returned by an
 same memory at once, exactly one of them succeeds. It does not detect writes to freed memory or beyond the end of an
 allocation, use AddressSanitizer for this.
 
+Every piece of a batch has its own record, so all of this works for it too. A batch cannot be freed by one call.
+
 Records are never erased, only overwritten, until the memory of the chunk is returned to the system:
 
 - a free of an address where an allocation used to begin is reported as a double free, no matter how long ago it was

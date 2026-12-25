@@ -92,6 +92,21 @@ has its own chunk sizes and page size.
 
 Alignment is reached by moving `top` to the next aligned address. The skipped bytes are counted as freed at once.
 
+## Batch
+
+`cuw4_alloc_batch(count, size, alignment)` allocates one block for the whole batch in the way described above, then the
+arena divides it:
+
+```
+    | piece | gap | piece | gap | piece |        distance = size rounded up to the greater of the alignment and 32
+```
+
+Gaps are counted as freed at once. Afterwards nothing remembers the batch: a piece is a usual allocation, it is freed and
+counted in the statistics separately. Pieces that are freed do not make room for anything until the whole arena is freed,
+this is the same for all allocations.
+
+A batch has to fit into one chunk. Without diagnostics its price does not depend on the count.
+
 ## Free
 
 1. The address tells which rca the pointer belongs to, which chunk it is in, and where the chunk handle is. See [memory

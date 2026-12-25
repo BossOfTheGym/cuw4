@@ -164,6 +164,7 @@ struct FastArenaConfig { void* owner; uint32 type; void* memory; uint64 memory_s
 
 void* allocate(uint64 size, uint64 alignment); // nullptr if it does not fit
 bool can_allocate(uint64 size, uint64 alignment) const;
+void divide(void* ptr, const BatchLayout& batch); // owner, right after allocate(batch.total_size(), alignment)
 void deallocate(void* ptr, uint64 size);       // owner
 RetireReclaimPtr retire(void* ptr, uint64 size); // not owner
 void reclaim();                                // owner: moves the retired amount to freed
@@ -178,10 +179,12 @@ uint64 remaining() const;
 - Sizes are rounded up to `conf_min_alignment` inside. `top` is always a multiple of it.
 - Alignment padding goes to `freed`. `freed <= top` is a critical check.
 - asan: the memory is poisoned on creation and on free, unpoisoned on allocation.
+- `BatchLayout {count, size, stride}`, `total_size() = (count - 1) * stride + size`. `divide` turns an allocation into `count` usual ones: gaps go to
+  `freed`, the record of the whole is replaced by a record for every piece. Without diagnostics only the gaps are left to do.
 
 ### allocation shadow, `core/alloc_shadow.hpp`
 
-One table for a chunk, the same for everybody who divides chunks: arenas now, pools and batches later. It knows nothing about them.
+One table for a chunk, the same for everybody who divides chunks: arenas and batches now, pools later. It knows nothing about them.
 
 ```cpp
 struct AllocRecord { uint32 size; AllocState state; };        // 8 bytes, AllocState { NeverUsed, Freed, InUse }, NeverUsed is zero
@@ -368,14 +371,15 @@ An empty tla is valid for the next owner of the slot, so everything is created o
 `AllocatorView::create(options, prev_abandoned)`, `destroy`. `create` validates the options. The layout of the area is computed in one
 place, `allocator_layout`: allocator, metadata, tla slots, shadows, regions of rca, regions of rca_huge.
 `rca(kind)`, `find_rca(ptr)`, `abandoned(ptr)`, `limits()`: cutoff, max alignment, max allocation size per category (0 if disabled),
-`allow(category, size, alignment)` tells if a request can be served at all.
+`allow(category, size, alignment)` tells if a request can be served at all, `batch_layout(category, count, size, alignment)` does the same for a batch
+and gives its layout. Counts greater than the maximum size are rejected first, so nothing overflows afterwards.
 `AllocatorStats`: `RcaStats` of both rcas, chunks per category, cached chunks, tlas by state, abandoned frees. Everything about tlas is a
 sum over the slots, there are no shared counters for it: they would become wrong if a process is killed.
 
 ### glue
 
 - `alloc/tla_view.hpp`, `TlaMemoryView { Allocator*, ThreadLocalAllocator* }`: `allocate(category, size, alignment)`,
-  `deallocate(ptr, size, alignment)`, `reclaim(max_arenas)`, `release_idle()`, `stats()`.
+  `allocate_batch(category, count, size, alignment)`, `deallocate(ptr, size, alignment)`, `reclaim(max_arenas)`, `release_idle()`, `stats()`.
   - Validation: size <= max allocation, alignment is a power of two and <= max alignment. Size 0 is treated as 1. An alignment less
     than the minimum is allowed.
   - `small` is used if both size and alignment are <= cutoff.
@@ -388,6 +392,9 @@ sum over the slots, there are no shared counters for it: they would become wrong
     committed memory is at most twice what is owned. The limits are independent: a huge chunk neither pushes out the chunks of the main
     rca nor lets the tla keep more of them. No chunks are cached if the smallest one of the rca exceeds `cache_size_log2`, this is the
     case for the default `[rca_huge]`. A chunk greater than `max_cached_chunk_size_log2` is returned to the rca at once.
+  - Batch: one request of `total_size()` goes the way of a usual allocation, the stores know nothing about it. So the whole batch selects between
+    small and large arenas. Then the arena divides it and the statistics are corrected to `count` allocations. A free does not distinguish pieces.
+    A batch is always in an arena: a chunk of a pool cannot be divided. The api gives only the category `general` until somebody needs more.
   - tla == nullptr on free is valid: the free is always remote then.
   - Free: `owns` of rca, then rca_huge, then the chain of `prev_abandoned` (counted no-op), otherwise abort.
 - `alloc/tla_registry.hpp`, `TlaRegistryView { Allocator* }`: `acquire()`, `retire(tla)`, `cleanup()`, `cleanup_all()`,
@@ -419,6 +426,8 @@ void* cuw4_alloc(uint64_t size, uint64_t alignment);
 void* cuw4_alloc_short_term(uint64_t size, uint64_t alignment);
 void* cuw4_alloc_long_term(uint64_t size, uint64_t alignment);
 void* cuw4_alloc_huge(uint64_t size, uint64_t alignment);   // second rca, nullptr if disabled
+// general category, pieces are freed separately, nullptr if the count is 0 or the whole exceeds cuw4_max_alloc_size()
+void* cuw4_alloc_batch(uint64_t count, uint64_t size, uint64_t alignment);
 void  cuw4_free(void* ptr, uint64_t size, uint64_t alignment); // any of the above, nullptr is ignored
 
 cuw4_handle cuw4_alloc_handle(uint64_t size, uint64_t alignment); // 16 bytes
