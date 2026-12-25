@@ -39,6 +39,8 @@ Only the api layer has global state and `.cpp` files. Everything else is header-
 - `conf.hpp`: compile-time constants. `conf_cacheline = 64`, `conf_min_alloc_size = 16`, `conf_min_alignment = 16`,
   `conf_handle_size = 128`, `conf_max_regions = 8`, `conf_max_splits_log2 = 4`, `conf_owner_alignment = 64`,
   `conf_max_chunk_size_log2 = 30`, `conf_checks_enabled`.
+- `cancellation.hpp`: `CancellationGuard` forbids cancellation of the thread in a scope. Everything that calls open, read, write or
+  close holds it: a thread cancelled there would leave locks and tlas in the middle of an operation.
 - `raw_io.hpp`: `RawMessage` builds a message in a fixed stack buffer (`append(std::string_view)`, `append(const char*)`,
   `append(uint64)`, `append_hex(uint64)`, `append(const void*)`, truncates on overflow), `text()` returns it, `write_to(int fd)`
   writes it with write(2).
@@ -85,6 +87,8 @@ bool vmem_populate(void* ptr, uint64 size); // MADV_POPULATE_WRITE: lack of huge
 
 - private: `mmap(PROT_NONE, MAP_PRIVATE|MAP_NORESERVE)`, commit = mprotect(RW), decommit = MADV_DONTNEED + mprotect(NONE).
 - shared: `mmap(RW, MAP_SHARED|MAP_NORESERVE)`. mprotect is per process, so commit is a no-op, decommit = MADV_REMOVE.
+  The range is excluded from core dumps (MADV_DONTDUMP): the system allocates every page of shared memory that it dumps, so a crash of
+  one process would commit the whole heap.
   The mapping starts exactly at the aligned address: shared memory gets transparent huge pages only if its offset is aligned too.
 - hugetlb: whole region mapped up front with NORESERVE, commit = `vmem_populate`, never decommitted.
 - `huge_pages.hpp`: `const HugePageSizes& system_huge_page_sizes()`, scans `/sys/kernel/mm/hugepages` with open/getdents64
@@ -93,7 +97,8 @@ bool vmem_populate(void* ptr, uint64 size); // MADV_POPULATE_WRITE: lack of huge
 - `file.hpp`: `FileContent read_file(const char* path)`: fstat, vmem allocation of the file size, read loop, `text()` as
   `std::string_view`, `release()`. Falsy with errno on failure, an empty file is a success.
 - `robust_lock.hpp`: `RobustLock` over a robust pthread mutex, process-shared if the heap is shared.
-  `RobustLockView::create(memory, sharing)`, `try_lock() -> RobustLockStatus {Acquired, OwnerDead, Busy}`, `unlock()`.
+  `RobustLockView::create(memory, sharing)`, `try_lock() -> RobustLockStatus {Acquired, OwnerDead, Busy}`, `unlock()`,
+  `holder()`: id of the thread that holds the lock, zero if there is none or it is dead.
   OwnerDead means the caller owns the lock and the mutex is already made consistent. Calls `tsan_acquire(lock)` on OwnerDead.
   A held lock is hidden from tsan (`tsan_hide_lock`): a forked child inherits a copy of its state that is never updated.
 
@@ -311,7 +316,7 @@ Environment variable: `CUW4_CONFIG` (read with `secure_getenv`).
 
 Data and rules of ownership: the owner is whoever holds the lock, the state is a hint for everybody else.
 
-Persistent part (survives reuse of the slot): robust lock, id, `state` (atomic), `busy`, graveyard entry and `linked`.
+Persistent part (survives reuse of the slot): robust lock, id, `owner` (id of the thread that uses the tla), `state` (atomic), `busy`, graveyard entry and `linked`.
 Rest: retire root (always has the retired flag set) + postponed list, arena allocators, cached chunks, counters, stats.
 An empty tla is valid for the next owner of the slot, so everything is created once per slot.
 
@@ -345,16 +350,20 @@ sum over the slots, there are no shared counters for it: they would become wrong
     gives up everything idle, the other categories included, and tries once more.
   - tla == nullptr on free is valid: the free is always remote then.
   - Free: `owns` of rca, then rca_huge, then the chain of `prev_abandoned` (counted no-op), otherwise abort.
-- `alloc/tla_registry.hpp`, `TlaRegistryView { Allocator* }`: `acquire()`, `retire(tla)`, `cleanup()`, `maintain(tla)`.
+- `alloc/tla_registry.hpp`, `TlaRegistryView { Allocator* }`: `acquire()`, `retire(tla)`, `cleanup()`, `cleanup_all()`,
+  `maintain(tla)`.
   - The graveyard is only a hint, state and lock tell the truth. Slots of the pool are inspected one by one, by turns, and a tla in any
     state except `Free` and `Corrupted` is taken if its lock is free or its owner is dead. So a tla that the graveyard has lost because
     of a killed process is recovered. `linked` guarantees that a tla is put into the graveyard at most once, whoever takes out
     a tla that is not dead drops it.
   - acquire: dead tla from the graveyard, then dying ones, then the next slot, then a new slot. If the pool is exhausted all slots are
-    inspected.
+    inspected. A tla of a dead thread that somebody is inspecting, cleaning or adopting at this moment is waited for, it is recognized by
+    `holder() != owner`. So acquire fails only if there are really too many living threads.
   - retire (thread guard died): release idle memory, state Dying, put into the dying list. The thread may continue to use the tla,
     it still holds the lock.
   - cleanup: promote dying tlas whose owner is dead, clean one dead tla, inspect one slot. Hints are counters in the allocator.
+  - cleanup_all: cleans every dead tla without limits and waits for those that others are cleaning. The last resort before an
+    allocation fails.
   - maintain: called after every operation, does reclaim and cleanup once per `retired_period` and `dead_period` operations.
   - Whoever gets a tla of a dead owner checks `busy`: 1 means Corrupted, unlock and forget.
   - Cleaning is done with the lock held and `busy` set. An empty tla goes back to the pool, otherwise to the graveyard.
@@ -396,7 +405,7 @@ The header can be compiled as C. The shared library exports only these functions
 - Handlers and the key are registered by a constructor of the library. So handlers of the program run outside of ours and can allocate,
   and libc has room for them without malloc.
 - Every operation is wrapped in `TlaOperationScope` and ends with `TlaRegistryView::maintain`.
-- Allocation fails: if the request is allowed, every slot is inspected once by `cleanup` and the allocation is repeated.
+- Allocation fails: if the request is allowed, `cleanup_all` is called and the allocation is repeated.
 - Free without a tla: one attempt to get it, if it fails the thread frees without a tla until it allocates successfully.
 
 Malloc inside of glibc (2.44):

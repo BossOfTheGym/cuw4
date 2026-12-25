@@ -31,8 +31,12 @@
 // Everything else is recovered. Tlas that the graveyard has lost remain linked and are found only by the inspection of slots, it
 // takes at most as many cleanups as there are slots.
 //
-// A stopped process is not a dead one. If it is stopped while it inspects a slot that has just become free, the thread that gets this
-// slot waits until the process continues.
+// A tla of a dead thread may be out of reach because another thread is inspecting, cleaning or adopting it right now. When such tlas are
+// the last hope, acquire and cleanup_all wait for them. This is safe: a thread waits for nothing while it holds a lock of a tla that is
+// not its own. `owner` tells whether the lock is held by the thread that uses the tla or by such a visitor.
+//
+// A stopped process is not a dead one. If it is stopped while it works with a tla of a dead thread or with a slot that has just become
+// free, those who need this slot wait until the process continues.
 
 #include "cuw4/alloc/allocator.hpp"
 #include "cuw4/alloc/tla_view.hpp"
@@ -40,7 +44,7 @@
 namespace cuw4 {
     struct TlaRegistryView {
         // Gives a tla to the calling thread: a dead one if possible, it may own some memory, otherwise a new one.
-        // nullptr if all slots are occupied. This may be temporary: a tla that is being cleaned is occupied too.
+        // nullptr if all slots are occupied by living threads and corrupted tlas, or if there is no memory for a new one.
         [[nodiscard]] ThreadLocalAllocator* acquire();
 
         // The thread is about to die. Releases everything that is not in use, the thread may still use the tla until its death.
@@ -49,6 +53,9 @@ namespace cuw4 {
 
         // Cleans up after dead threads. The work is limited: inspects dying tlas, cleans one dead tla and checks one slot.
         void cleanup();
+
+        // Cleans up after all dead threads without any limits. Everything they do not use is in the rca when this returns.
+        void cleanup_all();
 
         // Must be called after every operation of the thread, within the same scope. Does reclaim and cleanup from time to time.
         void maintain(ThreadLocalAllocator* tla);
@@ -62,6 +69,7 @@ namespace cuw4 {
         static void cleanup_periodically_(TlaMemoryView view);
 
         ThreadLocalAllocator* create_tla_();
+        ThreadLocalAllocator* search_all_slots_();
         void start_life_(ThreadLocalAllocator* tla);
 
         // On success the caller owns the lock of the tla, which is neither free nor corrupted.
@@ -70,9 +78,11 @@ namespace cuw4 {
         bool claim_unlinked_(ThreadLocalAllocator* tla);
         ThreadLocalAllocator* claim_dead_(uint32 hint);
         ThreadLocalAllocator* claim_next_slot_();
+        // The tla cannot be claimed now, but its owner is dead or it is on its way to the pool or to a new owner.
+        static bool in_transition_(ThreadLocalAllocator* tla);
 
         // The caller owns the lock, these functions release it.
-        void clean_(ThreadLocalAllocator* tla);
+        void clean_(ThreadLocalAllocator* tla, uint64 max_arenas);
         void bury_(ThreadLocalAllocator* tla);
 
         void promote_dying_();

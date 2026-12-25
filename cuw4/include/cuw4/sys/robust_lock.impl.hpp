@@ -1,7 +1,10 @@
 #pragma once
 
+#include <atomic>
 #include <cerrno>
 #include <new>
+
+#include <linux/futex.h>
 
 #include "cuw4/base/assert.hpp"
 #include "cuw4/base/sanitizers.hpp"
@@ -41,5 +44,10 @@ namespace cuw4 {
     inline void RobustLockView::unlock() {
         tsan_show_lock(&lock->mutex);
         CUW4_CHECK(pthread_mutex_unlock(&lock->mutex) == 0, "robust lock is released by a thread that does not own it");
+    }
+
+    // The format of the word is defined by the system: when a thread dies it looks for its id there.
+    inline uint32 RobustLockView::holder() const {
+        return (uint32)std::atomic_ref{lock->mutex.__data.__lock}.load(std::memory_order_acquire) & FUTEX_TID_MASK;
     }
 }

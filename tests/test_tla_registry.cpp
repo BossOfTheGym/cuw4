@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <barrier>
+#include <chrono>
 #include <latch>
 #include <random>
 #include <set>
@@ -248,6 +249,53 @@ TEST_P(TlaRegistry, OrphansAreFoundWhenSlotsAreExhausted) {
         test.user();
     }
     EXPECT_EQ(test.registry.acquire(), nullptr);
+}
+
+// The last slot belongs to a dead thread, but somebody else works with it. This is not a reason to fail.
+TEST_P(TlaRegistry, AcquireWaitsForVisitors) {
+    AllocatorOptions options = TlaRegistry::options();
+    options.allocator.max_threads = 2;
+    for (bool has_memory : {false, true}) {
+        TestAllocator test{options};
+        DeadThread dead = run_dead_thread(test, has_memory ? 100 : 0, true);
+        TlaUser user = test.user();
+        // it has adopted the first one, now the second one dies
+        ASSERT_EQ(user.view.tla, dead.tla);
+        dead = run_dead_thread(test, has_memory ? 100 : 0, true);
+        ASSERT_TRUE(test.registry.claim_(dead.tla));
+
+        std::latch started{1};
+        std::thread waiter{[&] {
+            started.count_down();
+            EXPECT_EQ(test.registry.acquire(), dead.tla);
+        }};
+        started.wait();
+        std::this_thread::sleep_for(std::chrono::milliseconds{20});
+        test.registry.clean_(dead.tla, TlaMemoryView::no_limit);
+        waiter.join();
+    }
+}
+
+// The limit of a single cleaning does not matter when all memory is needed.
+TEST_P(TlaRegistry, CleanupAll) {
+    AllocatorOptions options = TlaRegistry::options();
+    options.reclaim.max_arenas_per_reclaim = 1;
+    TestAllocator test{options};
+    std::vector<void*> ptrs;
+    for (uint i = 0; i < 3; i++) {
+        run_thread([&] {
+            TlaUser user = test.mortal_user();
+            for (uint j = 0; j < 2; j++) {
+                ptrs.push_back(user.allocate(max_chunk));
+            }
+        });
+    }
+    for (void* ptr : ptrs) {
+        ASSERT_NE(ptr, nullptr);
+        TlaMemoryView{test.view.allocator, nullptr}.deallocate(ptr, max_chunk, 16);
+    }
+    test.registry.cleanup_all();
+    expect_nothing_left(test);
 }
 
 TEST_P(TlaRegistry, CorruptedTlaIsNotTouched) {

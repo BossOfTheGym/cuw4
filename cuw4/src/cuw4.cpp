@@ -15,10 +15,7 @@ namespace {
         if (!view.allocator->limits.allow(category, size, alignment)) {
             return nullptr;
         }
-        // every call inspects at least one slot
-        for (uint32 i = AllocatorView{view.allocator}.tlas().used_bound(); i > 0; i--) {
-            TlaRegistryView{view.allocator}.cleanup();
-        }
+        TlaRegistryView{view.allocator}.cleanup_all();
         return view.allocate(category, size, alignment);
     }
 

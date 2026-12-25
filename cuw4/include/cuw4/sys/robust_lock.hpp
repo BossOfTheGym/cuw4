@@ -32,6 +32,9 @@ namespace cuw4 {
         // only the owner can do it
         void unlock();
 
+        // Id of the thread that holds the lock, zero if nobody does or if the owner is dead. May be called by any thread.
+        uint32 holder() const;
+
         explicit operator bool() const {
             return lock;
         }

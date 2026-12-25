@@ -9,8 +9,8 @@
 // Ownership:
 // * The owner is the thread that holds the lock. A thread that uses a tla holds the lock until its death, others may only try
 //   to take it. If they succeed the tla has no owner.
-// * The owner may access everything. Others may only retire memory to `retired`, read the state and statistics, try the lock and
-//   work with `linked`.
+// * The owner may access everything. Others may only retire memory to `retired`, read the state, the owner and statistics, try the
+//   lock and work with `linked`.
 // * The state is changed only by the owner. A state read without the lock is a hint.
 //
 //     Free        the slot is in the pool or is being initialized. A zeroed slot is free
@@ -46,7 +46,8 @@ namespace cuw4 {
         // Survives reuse of the slot: others may access it at any time.
         RobustLock lock{};
         uint32 id{};      // immutable, index of the slot
-        uint32 created{}; // the slot is initialized, accessed only by whoever got it from the pool
+        uint32 created{}; // atomic, the slot is initialized
+        uint32 owner{};   // atomic, id of the thread that uses the tla or was the last one to use it
         TlaState state{}; // atomic
         uint32 busy{};    // atomic, an operation is in progress
         uint32 linked{};  // atomic, see tla_registry.hpp

@@ -72,6 +72,7 @@ namespace cuw4 {
         Graveyard graveyard{};
         alignas(conf_cacheline) uint32 graveyard_hint{}; // atomic, incremented by every cleanup
         uint32 orphan_hint{};                            // atomic, incremented with every inspected slot
+        uint64 num_lives{};                              // atomic, incremented when a thread gets a tla
         uint64 abandoned_frees{};                        // atomic
     };
 

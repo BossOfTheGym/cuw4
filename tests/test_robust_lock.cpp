@@ -7,6 +7,7 @@
 #include <type_traits>
 
 #include <gtest/gtest.h>
+#include <unistd.h>
 
 #include "common/heap_sharing.hpp"
 #include "common/processes.hpp"
@@ -102,6 +103,21 @@ TEST_P(RobustLockTest, ThreadDeath) {
     // death is reported once
     EXPECT_EQ(lock.try_lock(), RobustLockStatus::Acquired);
     lock.unlock();
+}
+
+TEST_P(RobustLockTest, Holder) {
+    EXPECT_EQ(lock.holder(), 0u);
+    std::jthread{[&] {
+        EXPECT_EQ(lock.try_lock(), RobustLockStatus::Acquired);
+        EXPECT_EQ(lock.holder(), (uint32)gettid());
+        tsan_release(lock.lock);
+    }}.join();
+    // the owner is dead
+    EXPECT_EQ(lock.holder(), 0u);
+    EXPECT_EQ(lock.try_lock(), RobustLockStatus::OwnerDead);
+    EXPECT_EQ(lock.holder(), (uint32)gettid());
+    lock.unlock();
+    EXPECT_EQ(lock.holder(), 0u);
 }
 
 // Every thread increments the counter and either releases the lock or dies with it.
