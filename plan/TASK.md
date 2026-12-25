@@ -69,6 +69,8 @@ The rule "metadata is separate from memory" is given up for pools: handles of se
      and the tail of its range for every size (2 sets x 16 sizes x 2 pointers = 512 bytes at the beginning of the chunk). List operations
      on ranges are a separate component, `list_internal`.
 - Try powers of two alone and together with half-steps.
+- One more experiment in its own branch: the chain of reclamation is shorter by one link. An allocation is retired directly to the handle of the chunk of the
+  rca, the owner finds out during reclamation how much memory there is under the pointer.
 
 ## Additional rca
 

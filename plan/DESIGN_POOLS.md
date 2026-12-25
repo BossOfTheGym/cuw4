@@ -168,6 +168,26 @@ Both have the same common part, only `PoolAllocator` and the ranges differ.
      changing ones return the new head and tail. The range needs no predicate, the head and the tail are enough.
    - (c) A new range is put at the head if its segment pool is the hot one, otherwise at the tail. Ranges do not move afterwards.
 
+### Direct retire
+
+An experiment on top of the variant "simple", independent of the choice between the two variants.
+
+    now:     chunk -> segment -> segment pool -> tla
+    direct:  chunk -> segment pool -> tla
+
+- Free by another thread: the owner is read first, then shadow, then `retire_ptr(chunk)` to the segment pool. Whoever raises its flag retires it to the tla.
+  These are the same two levels as those of arenas, `SegmentPool` takes the place of `FastArena`.
+- Reclaim: the list has chunks of different segments and sizes. For every chunk the owner reads the link to the next one, finds the segment by the address, the
+  size in its handle, and puts the chunk into the list of the segment. The size cannot change meanwhile: until then the chunk counts as used, so its
+  segment is not empty.
+- `SegmentChunkPool` loses the retire word and the link to the next retired one. Other threads only read its shared line, for the check of the bin.
+- The list may be long: up to 65536 chunks in 2 MiB, two millions in 64 MiB, before it was at most 8192 per segment. So a reclaim is limited by the number of
+  chunks, not only of segment pools. (c) The rest stays in a private field of the segment pool and its flag stays raised, the contract of
+  `core/retire_reclaim.hpp` allows this. The segment pool is postponed in the tla as now.
+
+Expected gain: one atomic operation less for the first free into a segment, less code, no writes of other threads to handles of segments.
+Expected loss: all threads that free into one chunk of the rca compete for one word instead of one per segment. The bigger the chunk, the worse.
+
 ### Risks to check
 
 - Handles have the same offset in every chunk, so with many chunks they compete for the same sets of the cache. Look at `small-random-big-heap`. If it is

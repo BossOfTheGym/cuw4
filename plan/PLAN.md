@@ -134,6 +134,10 @@ Only `benchmarks/`, runs in parallel with 10-config. No final numbers, only a ch
 Section "Allocation shadow". Removes the old one completely, with its key and its tests. New tests: every kind of error, frees by several threads, records
 left from the previous use of a chunk.
 
+### 11-benchmarks
+Only `benchmarks/`, runs in parallel with 11-shadow. A speed scenario `small-fan-out`: one thread allocates objects of 16 B - 1 KiB, all the others free them, 4 and 12
+threads. In `small-pipe` there is just one thread that frees, so it does not show how threads compete for one chunk. Needed by 15-pools-direct-retire.
+
 ### 12-batch, 12-chunk-order
 In parallel. Sections "Batches" and "Order of chunks". Chunk order: measure `none` against the version before, and the three orders against each other
 in the memory scenarios.
@@ -146,9 +150,15 @@ retire and reclaim through three levels, options. Tests of the components, also 
 In parallel, branches `experiment/pools-simple` and `experiment/pools-grouped` from `stage/13-pools`. `PoolAllocator` in both variants, `list_internal` in the
 second one, connection to the tla. Full test matrix. Not merged.
 
-### 15-pools-comparison
-Runs alone on the machine. `master`, both branches, glibc, tcmalloc, tbbmalloc: all scenarios, the new ones included; powers of two alone against both sets;
-risks from `DESIGN_POOLS.md`. A report with a recommendation in `docs/` of both branches. **The owner chooses the variant**, then it is merged, docs are updated and
+### 15-pools-direct-retire
+Branch `experiment/pools-direct-retire` from `experiment/pools-simple`. Section "Direct retire" of `DESIGN_POOLS.md`. Tests: chunks of different segments and sizes
+in one list, a reclaim that stops in the middle of a list, a segment that becomes empty there. Full test matrix. Not merged.
+
+### 16-pools-comparison
+Runs alone on the machine. `master`, all three branches, glibc, tcmalloc, tbbmalloc: all scenarios, the new ones included; powers of two alone against both sets;
+risks from `DESIGN_POOLS.md`. Direct retire against `simple`: `small-pipe`,
+`small-exchange`, `small-fan-out`, the longest pause of a reclaim. If it wins it is moved to the chosen variant.
+A report with a recommendation in `docs/` of the branches. **The owner chooses the variant**, then it is merged, docs are updated and
 final numbers are measured.
 - `moderate-random` with 4 threads and `tiny-random` differed up to 2 times between short runs on a loaded machine. Find out why before the final numbers.
 - `lifetimes` in `full` mode needs more than 4 GiB: use 9 GiB as in `docs/benchmarks.md`, or `--live 48`.
@@ -168,8 +178,9 @@ final numbers are measured.
 | 9-alignment-experiment | done, not merged; result: keep the current design |
 | 10-config | in progress |
 | 10-benchmarks | done |
-| 11-shadow | not started |
+| 11-shadow, 11-benchmarks | not started |
 | 12-batch, 12-chunk-order | not started |
 | 13-pools | not started |
 | 14-pools-simple, 14-pools-grouped | not started |
-| 15-pools-comparison | not started |
+| 15-pools-direct-retire | not started |
+| 16-pools-comparison | not started |
