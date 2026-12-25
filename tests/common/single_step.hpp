@@ -25,9 +25,10 @@ enum class StepResult { Killed, Finished, NotPermitted, Failed };
 
 // Executes at most max_steps instructions of the job and kills the child with SIGKILL. A system call is one instruction.
 // num_steps is the number of executed instructions, it includes a few that surround the job.
-// after_step() is called in the parent while the child is stopped after an instruction, it may look at shared memory.
+// after_step() is called in the parent while the child is stopped after an instruction, it may look at shared memory
+// and change max_steps.
 template<class Job, class AfterStep>
-StepResult run_steps(Job&& job, cuw4::uint64 max_steps, cuw4::uint64& num_steps, AfterStep&& after_step) {
+StepResult run_steps(Job&& job, const cuw4::uint64& max_steps, cuw4::uint64& num_steps, AfterStep&& after_step) {
     num_steps = 0;
     pid_t child = fork();
     if (child == 0) {

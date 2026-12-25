@@ -206,40 +206,29 @@ TEST_P(TlaRegistryKill, EveryPoint) {
 TEST(TlaRegistryKillBatch, InTheMiddle) {
     constexpr uint64 count = 100;
     constexpr uint64 stride = 128;
-    auto job = [](KillTest& state) { return acquire(state).allocate_batch(count, 100) != nullptr; };
-    // the child has the first slot, the batch is the first allocation in its arena
-    auto in_the_middle = [](KillTest& state) {
-        auto* tla = (ThreadLocalAllocator*)state.test.view.tlas().slot(0);
-        FastArena* arena = tla ? tla->arenas[(uint32)ArenaCategory::General].large.current : nullptr;
-        const AllocRecord* records = arena ? arena->range.records : nullptr;
-        return records && records[0].size == 100 && records[(count - 1) * stride / conf_min_alignment].state != AllocState::InUse;
-    };
-
-    uint64 first_step = 0;
-    uint64 num_steps_between = 0;
-    {
+    for (uint64 last_piece : {uint64{0}, count / 2, count - 2}) {
         KillTest state;
+        TestAllocator& test = state.test;
+        auto divided_up_to_last_piece = [&] {
+            // the child has the first slot, the batch is the first allocation in its arena
+            auto* tla = (ThreadLocalAllocator*)test.view.tlas().slot(0);
+            FastArena* arena = tla ? tla->arenas[(uint32)ArenaCategory::General].large.current : nullptr;
+            const AllocRecord* records = arena ? arena->range.records : nullptr;
+            constexpr AllocRecord allocated{100, AllocState::InUse};
+            return records && records[last_piece * stride / conf_min_alignment] == allocated
+                && records[(last_piece + 1) * stride / conf_min_alignment] != allocated;
+        };
         uint64 num_steps = 0;
-        StepResult result = run_steps([&] { return job(state); }, ~uint64{}, num_steps, [&] {
-            if (in_the_middle(state)) {
-                first_step = first_step ? first_step : num_steps;
-                num_steps_between++;
-            }
-        });
+        uint64 max_steps = ~uint64{};
+        StepResult result = run_steps(
+            [&] { return acquire(state).allocate_batch(count, 100) != nullptr; }, max_steps, num_steps,
+            [&] { max_steps = divided_up_to_last_piece() ? num_steps : max_steps; }
+        );
         if (result == StepResult::NotPermitted) {
             GTEST_SKIP() << "the system does not permit to trace a child";
         }
-        ASSERT_EQ(result, StepResult::Finished);
-        ASSERT_GT(num_steps_between, count);
-    }
-
-    for (uint64 quarter : {1, 2, 3}) {
-        KillTest state;
-        TestAllocator& test = state.test;
-        uint64 num_steps = 0;
-        StepResult result = run_steps([&] { return job(state); }, first_step + num_steps_between * quarter / 4, num_steps);
         ASSERT_EQ(result, StepResult::Killed);
-        ASSERT_TRUE(in_the_middle(state));
+        ASSERT_TRUE(divided_up_to_last_piece());
 
         test.cleanup_all();
         AllocatorStats stats = test.stats();
