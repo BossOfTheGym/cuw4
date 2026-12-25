@@ -11,8 +11,8 @@
 // Fork: the handlers take the lock, so the child never sees it taken by a thread that does not exist there.
 // * The child never uses the tla of the parent.
 // * private heap: the allocator becomes abandoned, a new one is created by the first operation of the child. The options are
-//   inherited, the config is not read again. A child that does not allocate changes nothing, so nested forks make a chain only of
-//   allocators that were used.
+//   inherited, the config is not read again. A child that does not use the allocator changes nothing, so nested forks make a
+//   chain only of allocators that were used.
 // * shared heap: the allocator is created before the fork if there is none. Otherwise the parent and the child would create two.
 //
 // The handlers and the key are registered when the library is loaded. This is early for good reasons:

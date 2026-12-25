@@ -1,0 +1,84 @@
+# Configuration
+
+The environment variable `CUW4_CONFIG` contains the path to a config file:
+
+```sh
+CUW4_CONFIG=/path/to/cuw4.conf ./program
+```
+
+[cuw4.conf](../cuw4.conf) in the root of the repository lists all keys with their defaults, limits and explanations. It
+is installed to `share/doc/cuw4`. Copy it, or write only the keys you want to change.
+
+- The file is read once, by the first call that needs it or by the first fork. A forked child does not read it again.
+- Without the variable all values are default. The variable is ignored in setuid programs.
+- There is no way to set options from the code.
+
+## Format
+
+```ini
+# comment, takes a whole line
+[allocator]
+heap_sharing = shared
+max_threads = 256
+```
+
+Spaces around `=` are required. Names that end with `_log2` are powers of two: `21` means 2 MiB.
+
+Mistakes are never fatal. They are reported to stderr:
+
+- a malformed line, an unknown key or a value that cannot be parsed is ignored;
+- if values of a section are out of limits or contradict each other, the whole section is replaced by its defaults.
+
+```
+cuw4: warning: bad.conf:3: malformed line, expected key = value
+cuw4: warning: options: section [allocator] is replaced by its defaults: max_threads is not in [1, 1048576]
+```
+
+## What to change
+
+| goal | keys |
+| --- | --- |
+| share the heap with forked children | `[allocator] heap_sharing = shared` |
+| allocations bigger than 64 MiB | `[rca] max_chunk_size_log2`, up to 30 (1 GiB) |
+| alignment greater than 4096 | `[allocator] max_alignment_log2`, up to the smallest chunk |
+| more threads | `[allocator] max_threads` |
+| less reserved address space | `[rca] region_size_log2` |
+| more memory in chunks of one size | `[rca] region_size_log2`, up to 42 |
+| less memory kept by threads | `[allocator] max_cached_size_log2`, zero turns the cache off |
+| memory freed by other threads comes back sooner | `[reclaim] retired_period` |
+| find an error in the program | `[diagnostics]`, see [diagnostics](diagnostics.md) |
+
+There can be at most 8 chunk sizes: `max_chunk_size_log2 - min_chunk_size_log2` is at most 7. A region must have at
+least one chunk of the greatest size per split: `region_size_log2` is at least `max_chunk_size_log2 + splits_log2`.
+
+## Huge pages
+
+`cuw4_alloc_huge` takes chunks from a second chunk allocator, which is configured in `[rca_huge]` and is off by default.
+The page size of the main one cannot be changed. `page_size_log2` of the second one selects the pages:
+
+| value | pages | heap |
+| --- | --- | --- |
+| 12 | regular | any |
+| 21 | transparent huge pages, 2 MiB | any |
+| other, for example 30 | explicit huge pages (hugetlb) | shared |
+
+- **Transparent huge pages** are only a request, the system may use regular ones. For a shared heap it depends on
+  `/sys/kernel/mm/transparent_hugepage/shmem_enabled`, for a private one on `enabled` in the same directory.
+- **Explicit huge pages** come from a pool that the administrator has to fill. `cuw4_huge_page_sizes` returns the sizes
+  the system supports, but not the number of free pages.
+  - The heap is private or the size is not supported: regular pages are used instead, without a warning.
+  - The size is supported but the pool has no free pages: `cuw4_alloc_huge` returns a null pointer.
+  - Chunks are never returned to the pool while the heap exists.
+  - This mode was never tested with a real pool of free pages.
+
+By default all chunks of `[rca_huge]` are 1 GiB, even if the allocation is small. Example with transparent huge pages
+and chunks from 2 MiB to 64 MiB. Both limits have to be set, otherwise there are more than 8 chunk sizes and the section
+is rejected:
+
+```ini
+[rca_huge]
+enabled = on
+page_size_log2 = 21
+min_chunk_size_log2 = 21
+max_chunk_size_log2 = 26
+```
