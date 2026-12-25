@@ -223,7 +223,7 @@ Two places in `tla_view.impl.hpp`.
 `with_arenas_` finds the arena allocator by the type and the alignment. Allocation, free and reclaim go through it. Add a case:
 
 ```cpp
-            case ArenaKind::Tiny: return function(ArenaAllocatorView<FirstFitArenasView>{{&set.tiny[index]}});
+            case ArenaKind::Tiny: return function(ArenaAllocatorView<FirstFitArenasView>{{&set.tiny[alignment_index(alignment)]}});
 ```
 
 `allocate` selects the kind for a request:
