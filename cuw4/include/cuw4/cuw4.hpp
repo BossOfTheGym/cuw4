@@ -132,7 +132,7 @@ typedef struct cuw4_allocator_stats_t {
     uint64_t tlas_alive;
     uint64_t tlas_dying;     // the thread is about to die
     uint64_t tlas_dead;      // the thread is dead, some of its memory is in use
-    uint64_t tlas_corrupted; // the process was killed in the middle of an operation, the memory is lost
+    uint64_t tlas_corrupted; // the process ended in the middle of an operation, the memory is lost
 
     uint64_t abandoned_frees; // frees of memory that belongs to the parent process
 } cuw4_allocator_stats_t;

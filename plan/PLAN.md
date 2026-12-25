@@ -29,6 +29,9 @@ The coordinator is the session the owner talks to. It keeps its context small an
 5. Commit to your branch in meaningful steps. Author comes from the git config of the repository, do not change it.
    No `Co-Authored-By` or any other attribution lines in commit messages: the owner is the only author. Do not push, do not merge, do not rewrite history.
 6. Use at most `-j6` for builds (`JOBS=6 scripts/test_matrix.sh`), other agents work at the same time. Do not start agents yourself.
+   Tests, stress runs, benchmarks and deliberately broken builds run inside of a cgroup with a hard limit, an overrun must not
+   reach the programs of the owner: `systemd-run --user --scope -q -p MemoryMax=4G -p MemorySwapMax=0 <command>`.
+   Build directories stay in the worktree, not in `/tmp`, which is a small tmpfs.
 7. Do not install anything into the system and do not change system settings.
 8. Report: what is done, deviations from the design and why, bugs found in cuw3 code, what was not verified. Facts only, with
    test output for failures. At most 40 lines.
