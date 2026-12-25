@@ -130,6 +130,20 @@ Only `benchmarks/`, runs in parallel with 10-config. No final numbers, only a ch
 - Speed with known lifetimes, see `OPEN_QUESTIONS.md`: most objects die soon, a few live long, 1, 4 and 12 threads. Column `cuw4+cat` for speed.
 - Random replacement of objects of 16 - 64 B and of 1 - 16 KiB, for speed and memory.
 
+### 10-perf
+After 10-config and 11-benchmarks, runs alone on the machine: 11-shadow starts when it is over. Finds out with `perf` where the time goes, changes nothing in the library.
+- Scenarios where cuw4 loses or behaves strangely: `small-random`, `moderate-random`, `medium-random-written`, `mixed-random`, `small-lifetimes` with and without
+  categories, `small-align-any`, `small-exchange`, `large-random`, `thread-churn`; 1, 4 and 12 threads. glibc and tcmalloc for comparison.
+- `perf stat`: cycles, instructions, fills from L2, L3 and memory (`ls_any_fills_from_sys.*`), misses of the tlb, page faults. `perf record`: functions and
+  instructions, user and kernel separately. `perf c2c` or an equivalent for false sharing in the scenarios with frees by other threads.
+- Confirm or refute with counters: `small-random` and `moderate-random` with many threads are limited by the memory, not by the allocator. The whole design of
+  pools is based on this. Also: why results of `tiny-random` and `moderate-random` differ up to 2 times between runs.
+- Only the measured phase counts, not the warm-up. Repeat a measurement before a conclusion is drawn from it.
+- The owner allows sudo. Counters of a program work without it, so it is only for what does not: `sudo perf` for the kernel and the whole system. The benchmark
+  itself never runs as root. No changes of sysctl, governor or other settings.
+- Result: `docs/profile.md`, short: a list of problems with their share of time and proof, what pools will solve and what they will not, ideas for the rest.
+  Commands are given, so that 16-pools-comparison repeats them for the branches with pools.
+
 ### 11-shadow
 Section "Allocation shadow". Removes the old one completely, with its key and its tests. New tests: every kind of error, frees by several threads, records
 left from the previous use of a chunk.
@@ -158,6 +172,7 @@ in one list, a reclaim that stops in the middle of a list, a segment that become
 Runs alone on the machine. `master`, all three branches, glibc, tcmalloc, tbbmalloc: all scenarios, the new ones included; powers of two alone against both sets;
 risks from `DESIGN_POOLS.md`. Direct retire against `simple`: `small-pipe`,
 `small-exchange`, `small-fan-out`, the longest pause of a reclaim. If it wins it is moved to the chosen variant.
+Profile as in 10-perf: which of the problems found there are gone, are there new ones.
 A report with a recommendation in `docs/` of the branches. **The owner chooses the variant**, then it is merged, docs are updated and
 final numbers are measured.
 - `moderate-random` with 4 threads and `tiny-random` differed up to 2 times between short runs on a loaded machine. Find out why before the final numbers.
@@ -178,7 +193,9 @@ final numbers are measured.
 | 9-alignment-experiment | done, not merged; result: keep the current design |
 | 10-config | in progress |
 | 10-benchmarks | done |
-| 11-shadow, 11-benchmarks | not started |
+| 11-benchmarks | in progress |
+| 10-perf | not started |
+| 11-shadow | not started |
 | 12-batch, 12-chunk-order | not started |
 | 13-pools | not started |
 | 14-pools-simple, 14-pools-grouped | not started |
