@@ -184,15 +184,24 @@ TEST_P(TlaView, CurrentArenaIsReused) {
 TEST_P(TlaView, ChunksGrowWithDemand) {
     TestAllocator test{options()};
     TlaUser user = test.user();
+    constexpr uint64 min_chunk = 1 << 14;
+    constexpr uint64 total = 8 << 20;
     uint64 previous = 0;
-    for (uint64 i = 0; i < (4 << 20) / 4096; i++) {
+    for (uint64 i = 0; i < total / 4096; i++) {
         void* ptr = user.allocate(4096);
         ASSERT_NE(ptr, nullptr);
-        ASSERT_GE(chunk_size(test.view, ptr), previous);
-        previous = chunk_size(test.view, ptr);
+        uint64 size = chunk_size(test.view, ptr);
+        ASSERT_GE(size, previous);
+        // a small part of what the category owns, rounded up to a size of a chunk
+        uint64 owned = chunks(user.view.stats(), General).bytes;
+        ASSERT_LE(size, std::max(min_chunk, 2 * owned / 64));
+        previous = size;
     }
-    EXPECT_EQ(previous, max_chunk);
-    EXPECT_LE(used_chunks(test.stats()), 11u);
+    EXPECT_GE(previous, total / 64);
+    // 64 of the smallest size, then at most 64 while the memory doubles
+    EXPECT_LE(used_chunks(test.stats()), 64u * 4);
+    // the request may demand more
+    EXPECT_EQ(chunk_size(test.view, user.allocate(max_chunk)), max_chunk);
     // other categories do not depend on it
     EXPECT_EQ(chunk_size(test.view, user.allocate(100, 16, ShortTerm)), 1u << 14);
 }
@@ -220,7 +229,7 @@ TEST_P(TlaView, CachedChunkIsReused) {
 
 TEST_P(TlaView, CacheLimits) {
     AllocatorOptions options = TlaView::options();
-    options.allocator.max_cached_size_log2 = 19;
+    options.allocator.cache_size_log2 = 19;
     TestAllocator test{options};
     TlaUser user = test.user();
     std::vector<std::pair<void*, uint64>> allocated;
@@ -232,16 +241,43 @@ TEST_P(TlaView, CacheLimits) {
     for (auto [ptr, size] : allocated) {
         user.deallocate(ptr, size);
     }
-    // at most one chunk per size, none above the limit
     ThreadStats stats = user.view.stats();
-    EXPECT_LE(stats.memory.cached_chunks.count, 1u);
     EXPECT_LE(stats.memory.cached_chunks.bytes, 1u << 19);
+    expect_everything_returned(test, {user});
+}
+
+// The cache follows the amount of memory in use: it takes everything until a half is free, then it shrinks.
+TEST_P(TlaView, CacheIsProportionalToUsedMemory) {
+    AllocatorOptions options = TlaView::options();
+    options.allocator.cache_size_log2 = 14;
+    TestAllocator test{options};
+    TlaUser user = test.user();
+    constexpr uint64 size = 1 << 14;
+    constexpr uint64 count = 32;
+    std::vector<void*> allocated;
+    for (uint64 i = 0; i < count; i++) {
+        allocated.push_back(user.allocate(size));
+        ASSERT_NE(allocated.back(), nullptr);
+    }
+    ASSERT_EQ(used_chunks(test.stats()), count);
+
+    // the first arena is the current one, it stays in place
+    for (uint64 i = 1; i < count; i++) {
+        user.deallocate(allocated[i], size);
+        ThreadStats stats = user.view.stats();
+        uint64 owned = chunks(stats, General).count;
+        ASSERT_EQ(owned, count - i);
+        ASSERT_EQ(stats.memory.cached_chunks.count, std::min(i, owned)) << i;
+        ASSERT_EQ(used_chunks(test.stats()), owned + stats.memory.cached_chunks.count);
+    }
+
+    user.deallocate(allocated[0], size);
     expect_everything_returned(test, {user});
 }
 
 TEST_P(TlaView, CacheIsDisabled) {
     AllocatorOptions options = TlaView::options();
-    options.allocator.max_cached_size_log2 = 13;
+    options.allocator.cache_size_log2 = 13;
     TestAllocator test{options};
     TlaUser user = test.user();
     void* first = user.allocate(1 << 14);
@@ -489,7 +525,8 @@ TEST(TlaViewDiagnostics, RecordsRunOut) {
         allocated.push_back(user.allocate(16));
         ASSERT_NE(allocated.back(), nullptr);
     }
-    EXPECT_GT(user.view.stats().memory.chunks[0].bytes, 3 * 20000u * 16);
+    // a record per 32 bytes in the smallest chunks: their shadow takes a whole page
+    EXPECT_GT(user.view.stats().memory.chunks[0].bytes, 2 * 20000u * 16);
     for (void* ptr : allocated) {
         user.deallocate(ptr, 16);
     }

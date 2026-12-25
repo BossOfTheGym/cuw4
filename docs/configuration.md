@@ -44,7 +44,7 @@ cuw4: warning: options: section [allocator] is replaced by its defaults: max_thr
 | more threads | `[allocator] max_threads` |
 | less reserved address space | `[rca] region_size_log2` |
 | more memory in chunks of one size | `[rca] region_size_log2`, up to 42 |
-| less memory kept by threads | `[allocator] max_cached_size_log2`, zero turns the cache off |
+| less memory kept by threads | `[allocator] cache_size_log2`, zero turns the cache off, see [benchmarks](benchmarks.md) for the price |
 | memory freed by other threads comes back sooner | `[reclaim] retired_period` |
 | find an error in the program | `[diagnostics]`, see [diagnostics](diagnostics.md) |
 

@@ -86,7 +86,7 @@ TEST(Options, Defaults) {
         "allocator/max_threads = 1024",
         "allocator/size_cutoff_log2 = 14",
         "allocator/max_alignment_log2 = 12",
-        "allocator/max_cached_size_log2 = 26",
+        "allocator/cache_size_log2 = 26",
         "reclaim/retired_period = 64",
         "reclaim/dead_period = 1024",
         "reclaim/max_arenas_per_reclaim = 64",
@@ -132,7 +132,7 @@ TEST(Options, RepositoryConfigListsAllDefaults) {
 TEST(Options, EveryKeyIsParsed) {
     expect_valid(
         "[allocator]\nheap_sharing = shared\nmax_threads = 7\nsize_cutoff_log2 = 10\nmax_alignment_log2 = 16\n"
-        "max_cached_size_log2 = 0\n"
+        "cache_size_log2 = 0\n"
         "[reclaim]\nretired_period = 1\ndead_period = 2\nmax_arenas_per_reclaim = 3\n"
         "[rca]\nregion_size_log2 = 30\nmin_chunk_size_log2 = 16\nmax_chunk_size_log2 = 22\nsplits_log2 = 3\nretain = on\n"
         "[rca_huge]\nenabled = on\npage_size_log2 = 21\nregion_size_log2 = 35\nmin_chunk_size_log2 = 25\n"
@@ -213,7 +213,7 @@ TEST(Options, InvalidAllocatorSection) {
     std::string bad_alignment = "max_alignment_log2 is not in [4, min_chunk_size_log2]";
     expect_invalid("allocator", "max_alignment_log2 = 3", bad_alignment);
     expect_invalid("allocator", "max_alignment_log2 = 22", bad_alignment);
-    expect_invalid("allocator", "max_cached_size_log2 = 31", "max_cached_size_log2 is greater than 30");
+    expect_invalid("allocator", "cache_size_log2 = 31", "cache_size_log2 is greater than 30");
 }
 
 TEST(Options, InvalidReclaimSection) {
@@ -261,7 +261,7 @@ TEST(Options, InvalidRcaSection) {
 
 TEST(Options, LimitsAreInclusive) {
     expect_valid(
-        "[allocator]\nmax_threads = 1048576\nsize_cutoff_log2 = 21\nmax_alignment_log2 = 21\nmax_cached_size_log2 = 30\n"
+        "[allocator]\nmax_threads = 1048576\nsize_cutoff_log2 = 21\nmax_alignment_log2 = 21\ncache_size_log2 = 30\n"
         "[rca]\nregion_size_log2 = 30\n[diagnostics]\nshadow_alloc_size_log2 = 14",
         [](AllocatorOptions& options) {
             options.allocator = {HeapSharing::Private, 1 << 20, 21, 21, 30};
@@ -270,7 +270,7 @@ TEST(Options, LimitsAreInclusive) {
         }
     );
     expect_valid(
-        "[allocator]\nmax_threads = 1\nsize_cutoff_log2 = 4\nmax_alignment_log2 = 4\nmax_cached_size_log2 = 0\n"
+        "[allocator]\nmax_threads = 1\nsize_cutoff_log2 = 4\nmax_alignment_log2 = 4\ncache_size_log2 = 0\n"
         "[rca]\nregion_size_log2 = 42\nmin_chunk_size_log2 = 14\nmax_chunk_size_log2 = 21\n",
         [](AllocatorOptions& options) {
             options.allocator = {HeapSharing::Private, 1, 4, 4, 0};

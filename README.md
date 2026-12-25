@@ -152,8 +152,8 @@ Details are in the comments at the top of the headers, the documents link to the
 - **`mlockall`.** With `MCL_FUTURE` the reserved range counts against `RLIMIT_MEMLOCK`, so the first allocation may
   fail. Locked memory is not returned to the system. A shared heap is locked as a whole, with all its unused memory,
   unless `MCL_ONFAULT` is set.
-- **Memory comes back only when threads work.** A thread keeps free chunks for itself, by default up to one of every
-  size, 126 MiB in total, and also the empty arenas it allocates from. What other threads free for it is taken back only
+- **Memory comes back only when threads work.** A thread keeps free chunks for itself, up to 64 MiB by default or as
+  much as it has in use if this is more, and also the empty arenas it allocates from. What other threads free for it is taken back only
   by its own operations, so a thread that sleeps holds this memory. `cuw4_reclaim` releases all of it, it must be called
   by the thread itself.
 - **Number of threads** that use the allocator at the same time is limited, 1024 by default. Other threads get null

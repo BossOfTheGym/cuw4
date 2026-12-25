@@ -12,9 +12,11 @@
 // Free: a chunk header tells which tla the memory belongs to. If it is not the tla of the caller the memory is retired, the owner
 // gets it back with reclaim. See retire_reclaim.hpp.
 //
-// Chunks: an arena that is not needed anymore gives its chunk to the cache of the tla, one chunk per size is kept there. The size of a
-// new chunk grows with the memory the category owns, so the number of chunks is logarithmic. If there are no chunks of the
-// preferred size, any size that fits the request is used.
+// Chunks: an arena that is not needed anymore gives its chunk to the cache of the tla. The cache may hold as much memory as the arenas of
+// the tla own, but at least the size from the options. So a tla that allocates as much as it frees does not bother the system, and
+// memory is given back when less than a half of it is in use. The size of a new chunk is a small part of the memory the category
+// owns: small chunks become empty sooner, big ones keep the number of chunks logarithmic. If there are no chunks of the preferred
+// size, any size that fits the request is used.
 //
 // Process that ends while one of its threads is in the middle of an operation in a shared heap: the tla of the thread is corrupted, that
 // is what `busy` is for. It does not matter if the process is killed or exits, see tla_registry.hpp. Other tlas stay valid. If the thread
@@ -28,6 +30,8 @@
 namespace cuw4 {
     struct TlaMemoryView {
         static constexpr uint64 no_limit = ~uint64{};
+        // a new chunk is not greater than this part of the memory of its category, unless the request demands it
+        static constexpr uint64 chunk_share_log2 = 6;
 
         // nullptr if the request is out of limits or if there is no memory
         [[nodiscard]] void* allocate(ArenaCategory category, uint64 size, uint64 alignment);
@@ -71,8 +75,13 @@ namespace cuw4 {
         uint64 reclaim_postponed_(uint64 max_arenas);
 
         Chunk acquire_chunk_(ArenaCategory category, uint64 size);
+        // empty if there are none
+        Chunk take_cached_chunk_(RcaKind kind, uint32 region);
+        // gives chunks to the rca until the cache fits the size, the biggest ones first
+        void trim_cache_(uint64 max_size);
+        uint64 max_cache_size_() const;
         FastArena* create_arena_(const Chunk& chunk, ArenaType type);
-        // the chunk goes to the cache or to the rca
+        // the chunk goes to the cache
         static void release_arena_(TlaMemoryView memory, FastArena* arena);
         void release_chunk_(RegionChunkAllocatorView rca, const Chunk& chunk);
 

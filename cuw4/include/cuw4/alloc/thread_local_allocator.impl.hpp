@@ -23,6 +23,11 @@ namespace cuw4 {
                 return {};
             }
         }
+        for (auto& regions : tla->cached_arenas) {
+            for (ListEntry& arenas : regions) {
+                list_init(&arenas);
+            }
+        }
         tla->id = config.id;
         tla->retired = RetireReclaimPtr::from_ptr(nullptr, true);
         return {tla};

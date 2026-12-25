@@ -177,22 +177,50 @@ namespace cuw4 {
                 release_arena_(*this, idle);
             }
         }
+        trim_cache_(0);
+    }
+
+    inline void TlaMemoryView::trim_cache_(uint64 max_size) {
         for (uint32 kind = 0; kind < num_rcas; kind++) {
-            RegionChunkAllocatorView rca = AllocatorView{allocator}.rca((RcaKind)kind);
-            for (void*& cached : tla->cached_chunks[kind]) {
-                if (cached) {
-                    Chunk chunk = rca.locate(std::exchange(cached, nullptr));
-                    sub_amount_(tla->stats.memory.cached_chunks, chunk.size);
-                    release_chunk_(rca, chunk);
+            for (uint32 region = conf_max_regions; region-- > 0;) {
+                while (tla->stats.memory.cached_chunks.bytes > max_size) {
+                    Chunk chunk = take_cached_chunk_((RcaKind)kind, region);
+                    if (!chunk) {
+                        break;
+                    }
+                    release_chunk_(AllocatorView{allocator}.rca((RcaKind)kind), chunk);
                 }
             }
         }
     }
 
+    inline uint64 TlaMemoryView::max_cache_size_() const {
+        const AllocatorOptions& options = allocator->options;
+        if (options.allocator.cache_size_log2 < options.rca.min_chunk_size_log2) {
+            return 0;
+        }
+        uint64 owned = 0;
+        for (const AmountStats& chunks : tla->stats.memory.chunks) {
+            owned += chunks.bytes;
+        }
+        return std::max(owned, intpow2(options.allocator.cache_size_log2));
+    }
+
+    inline Chunk TlaMemoryView::take_cached_chunk_(RcaKind kind, uint32 region) {
+        FastArena* arena = entry_to_arena(list_pop_head(&tla->cached_arenas[(uint32)kind][region]));
+        if (!arena) {
+            return {};
+        }
+        Chunk chunk = AllocatorView{allocator}.rca(kind).locate(FastArenaView{arena}.memory());
+        sub_amount_(tla->stats.memory.cached_chunks, chunk.size);
+        return chunk;
+    }
+
     inline Chunk TlaMemoryView::acquire_chunk_(ArenaCategory category, uint64 size) {
         CUW4_ASSERT(ThreadLocalAllocatorView{tla}.busy(), "operation outside of its scope");
         RegionChunkAllocatorView rca = AllocatorView{allocator}.rca(rca_kind(category));
-        uint64 demand = std::clamp(tla->stats.memory.chunks[(uint32)category].bytes, size, rca.max_chunk_size());
+        uint64 owned = tla->stats.memory.chunks[(uint32)category].bytes;
+        uint64 demand = std::clamp(divpow2(owned, chunk_share_log2), size, rca.max_chunk_size());
         const uint32 smallest = rca.find_region(size);
         const uint32 preferred = rca.find_region(demand);
 
@@ -208,13 +236,8 @@ namespace cuw4 {
             return chunk;
         };
 
-        auto& cached_chunks = tla->cached_chunks[(uint32)rca_kind(category)];
-        Chunk chunk = search([&](uint32 region) {
-            void* cached = std::exchange(cached_chunks[region], nullptr);
-            return cached ? rca.locate(cached) : Chunk{};
-        });
+        Chunk chunk = search([&](uint32 region) { return take_cached_chunk_(rca_kind(category), region); });
         if (chunk) {
-            sub_amount_(tla->stats.memory.cached_chunks, chunk.size);
             return chunk;
         }
 
@@ -247,13 +270,9 @@ namespace cuw4 {
         Chunk chunk = rca.locate(view.memory());
         sub_amount_(tla->stats.memory.chunks[(uint32)category], chunk.size);
 
-        void*& cached = tla->cached_chunks[(uint32)rca_kind(category)][chunk.location.region];
-        if (!cached && chunk.size <= intpow2(allocator->options.allocator.max_cached_size_log2)) {
-            cached = chunk.memory;
-            add_amount_(tla->stats.memory.cached_chunks, chunk.size);
-        } else {
-            memory.release_chunk_(rca, chunk);
-        }
+        list_push_head(&tla->cached_arenas[(uint32)rca_kind(category)][chunk.location.region], &arena->list_entry);
+        add_amount_(tla->stats.memory.cached_chunks, chunk.size);
+        memory.trim_cache_(memory.max_cache_size_());
     }
 
     inline void TlaMemoryView::release_chunk_(RegionChunkAllocatorView rca, const Chunk& chunk) {

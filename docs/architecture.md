@@ -64,7 +64,7 @@ the contract, `file.impl.hpp` contains definitions.
      |-- short term   small | large
      |-- long term    small | large
      |-- huge         small | large        chunks from the second rca, if it is enabled
-     |-- cached chunks, at most one per size
+     |-- cached chunks
      |-- list of arenas retired by other threads
      `-- statistics
 ```
@@ -84,8 +84,9 @@ has its own chunk sizes and page size.
 4. Otherwise the store looks for another arena.
 5. Otherwise the tla reclaims what other threads have retired and tries again.
 6. Otherwise a new arena is created in a chunk, taken from the cache of the tla or from the rca. The preferred size of
-   the chunk is the total size of the chunks that the category already has in this tla. So a small program uses small
-   chunks and the number of chunks grows slowly.
+   the chunk is 1/64 of the memory that the category already has in this tla, but at least the smallest one. A small
+   chunk becomes empty sooner than a big one. The growth keeps the number of chunks low: a thread has at most 64 chunks
+   more each time its memory doubles.
 7. Before giving up, the tla releases all its unused chunks, then cleans up after dead threads, and tries once more
    after each step.
 
@@ -98,8 +99,8 @@ Alignment is reached by moving `top` to the next aligned address. The skipped by
 2. The chunk handle tells the owner of the chunk and the arena allocator that the arena belongs to.
 3. If the owner is the tla of the calling thread, the size is added to the counter of the arena. If nothing in the arena
    is in use anymore, the arena is reset. The current arena of the store stays in place, any other one gives its chunk
-   to the cache of the tla. If the cache already has a chunk of this size, the chunk goes back to the rca, which returns
-   the memory to the system.
+   to the cache of the tla. The cache is limited: 64 MiB (`cache_size_log2`), or as much as the chunks in use if it is
+   more. What exceeds the limit goes back to the rca, which returns the memory to the system.
 4. If the owner is another tla, the memory is retired.
 
 ```

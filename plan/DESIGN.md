@@ -301,7 +301,7 @@ the smallest chunk size of the enabled rcas.
 
 | section | keys (default) |
 | --- | --- |
-| `[allocator]` | `heap_sharing` (private), `max_threads` (1024), `size_cutoff_log2` (14), `max_alignment_log2` (12), `max_cached_size_log2` (26) |
+| `[allocator]` | `heap_sharing` (private), `max_threads` (1024), `size_cutoff_log2` (14), `max_alignment_log2` (12), `cache_size_log2` (26) |
 | `[reclaim]` | `retired_period` (64), `dead_period` (1024), `max_arenas_per_reclaim` (64) |
 | `[rca]` | `region_size_log2` (36), `min_chunk_size_log2` (21), `max_chunk_size_log2` (26), `splits_log2` (4), `retain` (off) |
 | `[rca_huge]` | `enabled` (off), `page_size_log2` (30), `region_size_log2` (36), `min_chunk_size_log2` (30), `max_chunk_size_log2` (30), `splits_log2` (0), `retain` (on) |
@@ -343,9 +343,12 @@ sum over the slots, there are no shared counters for it: they would become wrong
   - Validation: size <= max allocation, alignment is a power of two and <= max alignment. Size 0 is treated as 1. An alignment less
     than the minimum is allowed.
   - `small` is used if both size and alignment are <= cutoff.
-  - No arena: reclaim retired memory and retry, then cached chunk, then rca. Chunk demand grows with the memory owned by the category.
+  - No arena: reclaim retired memory and retry, then cached chunk, then rca. The preferred chunk size is 1/64 of the memory
+    owned by the category: small chunks become empty sooner, growth keeps their number logarithmic.
     If there are no chunks of the preferred size bigger ones are tried, then smaller ones that fit. If there are none at all the tla
     gives up everything idle, the other categories included, and tries once more.
+  - The cache of chunks is a list per chunk size. Its total size is at most what the arenas of the tla own, but at least `cache_size_log2`.
+    So the system is not involved while the demand of the thread is steady, and the committed memory is at most twice what is owned.
   - tla == nullptr on free is valid: the free is always remote then.
   - Free: `owns` of rca, then rca_huge, then the chain of `prev_abandoned` (counted no-op), otherwise abort.
 - `alloc/tla_registry.hpp`, `TlaRegistryView { Allocator* }`: `acquire()`, `retire(tla)`, `cleanup()`, `cleanup_all()`,

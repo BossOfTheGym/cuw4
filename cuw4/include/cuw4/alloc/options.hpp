@@ -22,7 +22,7 @@ namespace cuw4 {
         uint64 max_threads{1024};
         uint64 size_cutoff_log2{14};
         uint64 max_alignment_log2{12};
-        uint64 max_cached_size_log2{26};
+        uint64 cache_size_log2{26};
     };
 
     // [reclaim]

@@ -13,7 +13,7 @@ namespace cuw4 {
         options.allocator.heap_sharing = sharing;
         options.allocator.max_threads = 64;
         options.allocator.size_cutoff_log2 = 12;
-        options.allocator.max_cached_size_log2 = 21;
+        options.allocator.cache_size_log2 = 21;
         options.reclaim = {.retired_period = 8, .dead_period = 16, .max_arenas_per_reclaim = 4};
         options.rca = {
             .region_size_log2 = 24,
