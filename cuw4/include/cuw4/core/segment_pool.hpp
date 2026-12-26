@@ -9,8 +9,8 @@
 // * The chunk of the rca can be used for something else as soon as the pool is empty, there is nothing to destroy. asan: what is not given
 //   out is poisoned, also afterwards, see fast_arena.hpp.
 // * Poisoning: it is local to a process, and the memory of the handles may be poisoned in a process that used it before as a part of an arena.
-//   So a handle is unpoisoned when it is found by a pointer or in a list of retired ones. Whoever has it in a list of its own, together with
-//   other segments, calls unpoison_handles when the list passes to another process.
+//   So a handle is unpoisoned when it is found by a pointer. Whoever has it in a list of its own, together with other segments, calls
+//   unpoison_handles when the list passes to another process.
 //
 // Threads: everything is called by the owner thread, except for header, memory and segment. What other threads do to free memory is in
 // segment_retire.hpp.
@@ -29,7 +29,7 @@
 namespace cuw4 {
     struct alignas(conf_cacheline) SegmentPool {
         // Read-mostly, used by all threads. Everything except for the beginning is immutable.
-        ChunkHandle chunk{}; // the list of segments is retired
+        ChunkHandle chunk{}; // chunks of all segments are retired in one list
         void* memory{};
         AllocRecord* records{}; // nullptr if diagnostics are off
         SegmentLayout layout{};
@@ -39,6 +39,7 @@ namespace cuw4 {
         ListEntry free{};                               // list of segments
         uint32 top{};                                   // the first segment that was never used
         uint32 num_used{};
+        void* postponed{};                              // list of retired chunks that a reclaim has left for later, see segment_retire.hpp
     };
 
     static_assert(sizeof(SegmentPool) == conf_handle_size && std::is_trivially_copyable_v<SegmentPool>);
@@ -68,9 +69,7 @@ namespace cuw4 {
 
         // Handle of the segment that contains the pointer, the pointer must belong to the chunk of the rca.
         SegmentChunkPool* segment(const void* ptr) const {
-            SegmentChunkPool* segment = segment_(divpow2((uint64)subptr(ptr, pool->memory), pool->layout.segment_size_log2));
-            unpoison_memory(segment, sizeof(SegmentChunkPool));
-            return segment;
+            return find_segment_(pool->memory, pool->layout, ptr);
         }
 
         // all handles of the pool, see the top of the file
@@ -106,6 +105,12 @@ namespace cuw4 {
 
         explicit operator bool() const {
             return pool;
+        }
+
+        static SegmentChunkPool* find_segment_(void* memory, const SegmentLayout& layout, const void* ptr) {
+            auto* segment = (SegmentChunkPool*)memory + divpow2((uint64)subptr(ptr, memory), layout.segment_size_log2);
+            unpoison_memory(segment, sizeof(SegmentChunkPool));
+            return segment;
         }
 
         SegmentChunkPool* segment_(uint64 index) const {

@@ -18,7 +18,7 @@ namespace cuw4 {
             .cache_size_log2 = 21,
             .max_cached_chunk_size_log2 = 30,
         };
-        options.reclaim = {.retired_period = 8, .dead_period = 16, .max_arenas_per_reclaim = 4};
+        options.reclaim = {.retired_period = 8, .dead_period = 16, .max_arenas_per_reclaim = 4, .max_allocations_per_reclaim = 20};
         options.rca = {
             .region_size_log2 = 24,
             .min_chunk_size_log2 = 14,
@@ -90,9 +90,9 @@ namespace cuw4 {
             TlaRegistryView{view.allocator}.maintain(view.tla);
         }
 
-        uint64 reclaim(uint64 max_arenas = TlaMemoryView::no_limit) {
+        uint64 reclaim(uint64 max_arenas = ReclaimLimit::none, uint64 max_allocations = ReclaimLimit::none) {
             TlaOperationScope scope{view.tla};
-            return view.reclaim(max_arenas);
+            return view.reclaim({max_arenas, max_allocations});
         }
 
         void release_idle() {

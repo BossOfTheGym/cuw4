@@ -5,6 +5,7 @@
 #include <cstring>
 #include <map>
 #include <random>
+#include <utility>
 #include <vector>
 
 #include <sys/mman.h>
@@ -239,6 +240,33 @@ TEST(SegmentPool, ReservedMemory) {
     }
 }
 
+namespace {
+    struct Retired {
+        SegmentChunkPool* segment;
+        void* chunk;
+
+        bool operator==(const Retired&) const = default;
+    };
+
+    // gives chunks back to their segments, returns them in the order of the list
+    std::vector<Retired> reclaim(SegmentPoolView pool, uint64 max_chunks, bool expect_finished) {
+        std::vector<Retired> reclaimed;
+        uint64 rest = max_chunks;
+        const bool finished = reclaim_chunks(pool, rest, [&](SegmentChunkPool* segment, void* chunk) {
+            reclaimed.push_back({segment, chunk});
+            SegmentChunkPoolView{segment}.put(chunk);
+        });
+        EXPECT_EQ(finished, expect_finished);
+        EXPECT_EQ(rest, max_chunks - reclaimed.size());
+        // the pool stays retired until nothing is left
+        EXPECT_EQ(pool.pool->chunk.retired.retired(), !finished);
+        EXPECT_FALSE(finished && (pool.pool->postponed || pool.pool->chunk.retired.raw));
+        return reclaimed;
+    }
+
+    constexpr uint64 no_limit = ~uint64{};
+}
+
 TEST(SegmentPool, RetireAndReclaim) {
     SegmentPoolRoot root;
     SegmentPoolChunk chunk{&root, with_shadow(small)};
@@ -250,30 +278,79 @@ TEST(SegmentPool, RetireAndReclaim) {
     void* a3 = a.allocate(96);
     void* b1 = b.allocate(1000);
 
+    // one list for all segments
     EXPECT_FALSE(retire_chunk(view, a1, 96, size_96).retired());
-    EXPECT_TRUE(retire_chunk(view, a2, 90, size_96).retired());  // the segment is retired
-    EXPECT_TRUE(retire_chunk(view, b1, 1000, size_1024).retired()); // the pool is retired
+    EXPECT_TRUE(retire_chunk(view, a2, 90, size_96).retired());
+    EXPECT_TRUE(retire_chunk(view, b1, 1000, size_1024).retired());
     EXPECT_EQ(a.num_used(), 3u);
+    EXPECT_EQ(b.num_used(), 1u);
 
-    RetiredSegments segments = reclaim_segments(view);
-    EXPECT_FALSE(chunk.pool.chunk.retired.retired());
-    EXPECT_EQ(segments.pop(), b.segment);
-    EXPECT_EQ(b.segment->next_retired, nullptr);
-    EXPECT_EQ(reclaim_chunks(b), 1u);
+    EXPECT_EQ(reclaim(view, 1, false), (std::vector<Retired>{{b.segment, b1}}));
     EXPECT_TRUE(b.empty());
-    // the pool is not retired anymore but the segment is, so it is enough to add a chunk
+    EXPECT_EQ(a.num_used(), 3u);
+    // the pool is still retired, so it is enough to add a chunk, it waits until the rest is over
     EXPECT_TRUE(retire_chunk(view, a3, 96, size_96).retired());
-    EXPECT_EQ(segments.pop(), a.segment);
-    EXPECT_EQ(segments.pop(), nullptr);
-    EXPECT_EQ(reclaim_chunks(a), 3u);
+    EXPECT_EQ(reclaim(view, no_limit, true), (std::vector<Retired>{{a.segment, a2}, {a.segment, a1}, {a.segment, a3}}));
     EXPECT_TRUE(a.empty());
-    EXPECT_FALSE(a.segment->retired.retired());
 
-    // the last one that was retired goes first
+    // the last one that was given back goes first
     EXPECT_EQ(a.allocate(96), a3);
-    EXPECT_EQ(a.allocate(96), a2);
     EXPECT_EQ(a.allocate(96), a1);
+    EXPECT_EQ(a.allocate(96), a2);
     EXPECT_FALSE(retire_chunk(view, a1, 96, size_96).retired());
+}
+
+// The limit ends at every place of a list, before and after new chunks have arrived.
+TEST(SegmentPool, ReclaimInParts) {
+    constexpr PoolSize sizes[] = {size_32, size_96, size_1024};
+    constexpr uint32 num_chunks = 12;
+    for (uint32 first_part = 0; first_part <= num_chunks; first_part++) {
+        for (uint32 part = 1; part <= num_chunks; part++) {
+            for (uint32 num_new : {0, 1, 5}) {
+                SCOPED_TRACE(testing::Message() << first_part << " " << part << " " << num_new);
+                SegmentPoolRoot root;
+                SegmentPoolChunk chunk{&root, with_shadow(small)};
+                SegmentPoolView view = chunk.view();
+                SegmentChunkPoolView segments[] = {{view.acquire(sizes[0])}, {view.acquire(sizes[1])}, {view.acquire(sizes[2])}};
+                std::vector<Retired> allocated;
+                for (uint32 i = 0; i < num_chunks + num_new; i++) {
+                    SegmentChunkPoolView segment = segments[i % 3];
+                    if (segment.full()) {
+                        segment = segments[0];
+                    }
+                    allocated.push_back({segment.segment, segment.allocate(32)});
+                }
+                auto retire = [&](uint32 i) {
+                    auto [segment, ptr] = allocated[i];
+                    EXPECT_EQ(retire_chunk(view, ptr, 32, SegmentChunkPoolView{segment}.size()).retired(), i > 0);
+                };
+                for (uint32 i = 0; i < num_chunks; i++) {
+                    retire(i);
+                }
+                std::vector<Retired> expected{allocated.rend() - num_chunks, allocated.rend()};
+                expected.insert(expected.end(), allocated.rbegin(), allocated.rend() - num_chunks);
+
+                std::vector<Retired> reclaimed = reclaim(view, first_part, first_part == num_chunks);
+                if (first_part == num_chunks) {
+                    EXPECT_EQ(reclaimed.size(), num_chunks);
+                    continue;
+                }
+                for (uint32 i = num_chunks; i < num_chunks + num_new; i++) {
+                    retire(i);
+                }
+                while (reclaimed.size() < expected.size()) {
+                    const uint64 left = expected.size() - reclaimed.size();
+                    std::vector<Retired> next = reclaim(view, part, left <= part);
+                    ASSERT_EQ(next.size(), std::min<uint64>(part, left));
+                    reclaimed.insert(reclaimed.end(), next.begin(), next.end());
+                }
+                EXPECT_EQ(reclaimed, expected);
+                for (SegmentChunkPoolView segment : segments) {
+                    EXPECT_TRUE(segment.empty());
+                }
+            }
+        }
+    }
 }
 
 // Reference: which allocations are alive. Segments are used again and again for other sizes, chunks of the rca start over.
@@ -324,6 +401,20 @@ static void test_random_operations(const PoolConfig& sizes, const SegmentPoolChu
             }
         }
         if (random() % 64 == 0) {
+            // a part of what is retired, it is not known which chunks these are
+            const uint64 max_chunks = random() % 40;
+            const uint64 num_reclaimed = user.reclaim(max_chunks);
+            ASSERT_EQ(num_reclaimed, std::min(num_retired, max_chunks));
+            num_retired -= num_reclaimed;
+            uint64 num_chunks = 0;
+            for (auto& [segment, count] : num_used) {
+                const uint32 left = SegmentChunkPoolView{segment}.num_used();
+                ASSERT_LE(left, count);
+                num_chunks += count = left;
+            }
+            ASSERT_EQ(num_chunks, allocations.size() + num_retired);
+        }
+        if (random() % 128 == 0) {
             ASSERT_EQ(user.reclaim(), num_retired);
             num_retired = 0;
             num_used.clear();
@@ -409,21 +500,82 @@ TEST(SegmentPoolDeathTest, InvalidFree) {
     }
 }
 
-// Without the shadow a free by another thread cannot be compared with others, the owner finds out during reclamation.
+// Without the shadow a free by another thread cannot be compared with others, the owner finds out during reclamation. It does not matter if
+// the list is processed at once or in parts.
 TEST(SegmentPoolDeathTest, DoubleRetireWithoutShadow) {
-    for (uint32 num_between : {0, 1, 5}) {
-        SegmentPoolUser user{{12, 12, 12}, 1, small};
-        std::vector<void*> ptrs;
-        for (uint32 i = 0; i < 10; i++) {
-            ptrs.push_back(user.allocate(96, 32));
+    for (uint64 part : {uint64{1}, uint64{2}, uint64{4}, no_limit}) {
+        for (uint32 num_before : {0, 3}) {
+            for (uint32 num_between : {0, 1, 5}) {
+                SCOPED_TRACE(testing::Message() << part << " " << num_before << " " << num_between);
+                SegmentPoolUser user{{12, 12, 12}, 1, small};
+                // two segments
+                std::vector<std::pair<void*, uint64>> allocated;
+                for (uint32 i = 0; i < 20; i++) {
+                    const uint64 size = i % 2 ? 96 : 32;
+                    allocated.push_back({user.allocate(size, 32), size});
+                }
+                auto retire = [&](uint32 i) { user.retire(allocated[i].first, allocated[i].second, 32); };
+                for (uint32 i = 0; i < num_before; i++) {
+                    retire(10 + i);
+                }
+                retire(0);
+                for (uint32 i = 0; i < num_between; i++) {
+                    retire(1 + i);
+                }
+                retire(0);
+                EXPECT_DEATH({
+                    while (user.reclaim(part)) {}
+                }, "more chunks are freed than allocated");
+            }
         }
-        user.retire(ptrs[0], 96, 32);
-        for (uint32 i = 0; i < num_between; i++) {
-            user.retire(ptrs[1 + i], 96, 32);
-        }
-        user.retire(ptrs[0], 96, 32);
-        EXPECT_DEATH(user.reclaim(), "more chunks are freed than allocated") << num_between;
     }
+}
+
+// The first free is a part of the list that was left for later, the second one comes meanwhile.
+TEST(SegmentPoolDeathTest, DoubleRetireWhileRestIsPostponed) {
+    for (uint32 num_new : {0, 1, 5}) {
+        for (uint32 victim = 0; victim < 4; victim++) {
+            SCOPED_TRACE(testing::Message() << num_new << " " << victim);
+            SegmentPoolUser user{{12, 12, 12}, 1, small};
+            std::vector<void*> ptrs;
+            for (uint32 i = 0; i < 20; i++) {
+                ptrs.push_back(user.allocate(96, 32));
+            }
+            for (uint32 i = 0; i < 6; i++) {
+                user.retire(ptrs[i], 96, 32);
+            }
+            // the first four are left
+            ASSERT_EQ(user.reclaim(2), 2u);
+            for (uint32 i = 0; i < num_new; i++) {
+                user.retire(ptrs[10 + i], 96, 32);
+            }
+            user.retire(ptrs[victim], 96, 32);
+            EXPECT_DEATH({
+                while (user.reclaim(3)) {}
+            }, "more chunks are freed than allocated");
+        }
+    }
+}
+
+// The first free is reclaimed and the chunk is used again when the owner comes to the second one.
+TEST(SegmentPoolDeathTest, DoubleRetireAndReuseBetweenParts) {
+    SegmentPoolUser user{{12, 12, 12}, 1, small};
+    void* ptrs[4];
+    for (void*& ptr : ptrs) {
+        ptr = user.allocate(96, 32);
+    }
+    user.retire(ptrs[0], 96, 32);
+    user.retire(ptrs[1], 96, 32);
+    user.retire(ptrs[0], 96, 32);
+    ASSERT_EQ(user.reclaim(1), 1u);
+    ASSERT_EQ(user.allocate(96, 32), ptrs[0]);
+    for (void* content : {(void*)nullptr, ptrs[2], (void*)0x123456}) {
+        *(void**)ptrs[0] = content;
+        EXPECT_DEATH(user.reclaim(), "more chunks are freed than allocated") << content;
+    }
+    // looks like a link, but leads outside of the pool
+    *(void**)ptrs[0] = (void*)~uint64{};
+    EXPECT_DEATH(user.reclaim(), "list of retired chunks is broken");
 }
 
 TEST(SegmentPoolDeathTest, Misuse) {
@@ -431,13 +583,37 @@ TEST(SegmentPoolDeathTest, Misuse) {
     SegmentPoolChunk chunk{&root, small};
     SegmentPoolView view = chunk.view();
     SegmentChunkPoolView segment{view.acquire(size_96)};
-    EXPECT_DEATH((void)reclaim_segments(view), "resource that is not retired");
-    EXPECT_DEATH((void)reclaim_chunks(segment), "resource that is not retired");
+    EXPECT_DEATH((void)reclaim(view, no_limit, true), "resource that is not retired");
     void* ptr = segment.allocate(96);
     EXPECT_DEATH(view.release(segment.segment), "release of a segment that is in use");
     segment.deallocate(ptr, 96, size_96);
     view.release(segment.segment);
     EXPECT_ASSERT(view.release(segment.segment), "the segment is already released");
+}
+
+// The pool cannot become empty while something is retired or left for later.
+TEST(SegmentPoolDeathTest, ReleaseOfRetiredChunks) {
+    SegmentPoolRoot root;
+    SegmentPoolChunk chunk{&root, small};
+    SegmentPoolView view = chunk.view();
+    SegmentChunkPoolView segment{view.acquire(size_96)};
+    void* first = segment.allocate(96);
+    void* second = segment.allocate(96);
+    (void)retire_chunk(view, first, 96, size_96);
+    (void)retire_chunk(view, second, 96, size_96);
+    EXPECT_ASSERT({
+        segment.put(second);
+        segment.put(first);
+        view.release(segment.segment);
+    }, "more chunks are freed than allocated");
+    (void)reclaim(view, 1, false);
+    EXPECT_ASSERT({
+        segment.put(first);
+        view.release(segment.segment);
+    }, "more chunks are freed than allocated");
+    (void)reclaim(view, no_limit, true);
+    view.release(segment.segment);
+    EXPECT_TRUE(view.empty());
 }
 
 TEST(SegmentPoolDeathTest, UnusedMemoryIsPoisoned) {
@@ -456,13 +632,12 @@ TEST(SegmentPoolDeathTest, UnusedMemoryIsPoisoned) {
         (void)retire_chunk(view, a, 96, size_96);
         (void)retire_chunk(view, b, 96, size_96);
         // the owner reads the links
-        EXPECT_EQ(load_chunk_link(b), a);
+        EXPECT_EQ(load_retired_link(b), a);
         EXPECT_DEATH(memory[11 * 96 + 8] = 1, "use-after-poison");
         EXPECT_DEATH(memory[11 * 96 + 95] = 1, "use-after-poison");
-        SegmentChunkPool* retired = reclaim_segments(view).pop();
-        EXPECT_EQ(reclaim_chunks({retired}), 2u);
+        EXPECT_EQ(reclaim(view, no_limit, true).size(), 2u);
         // links of the previous size are poisoned
-        view.release(retired);
+        view.release(segment.segment);
         segment = {view.acquire(size_1024)};
         EXPECT_DEATH(memory[11 * 96] = 1, "use-after-poison");
         EXPECT_EQ(segment.allocate(1024), chunk.memory + 1024);
@@ -502,7 +677,7 @@ TEST(SegmentPool, ShadowIsUpdatedBeforeMemoryIsGivenBack) {
             retire ? (void)retire_chunk(pool, ptr, 80, size_96) : segment.deallocate(ptr, 80, size_96);
             return true;
         };
-        auto given_back = [&] { return segment.segment->free || segment.segment->retired.raw; };
+        auto given_back = [&] { return segment.segment->free || shared->handle.chunk.retired.raw; };
         uint64 num_steps = 0;
         uint64 num_steps_between = 0;
         uint64 num_violations = 0;
@@ -576,7 +751,7 @@ static void test_concurrent_retire(bool shadow) {
             const uint64 size = 16 + random() % (random() % 8 ? 16 : 126) * 8;
             auto* content = (Content*)user.allocate(size, 32);
             if (!content) {
-                num_reclaimed += user.reclaim();
+                num_reclaimed += user.reclaim(1 + random() % 64);
                 if (!limit.wait()) {
                     break;
                 }
@@ -595,7 +770,8 @@ static void test_concurrent_retire(bool shadow) {
                 slot.store(content, std::memory_order_release);
             }
             if (random() % 256 == 0) {
-                num_reclaimed += user.reclaim();
+                // all or a part
+                num_reclaimed += random() % 2 ? user.reclaim() : user.reclaim(random() % 32);
             }
         }
         done.store(true, std::memory_order_release);
@@ -651,7 +827,7 @@ TEST(SegmentPool, SegmentIsReusedRightAfterRetire) {
                 slot.ptr.store(ptr, std::memory_order_release);
             }
             for (uint64 spins = 1; !user.empty(); spins++) {
-                user.reclaim();
+                user.reclaim(1 + spins % 2);
                 if (spins % 1024 == 0 && !limit.wait()) {
                     done.store(true, std::memory_order_relaxed);
                     FAIL() << "the memory is not freed";

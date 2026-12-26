@@ -5,13 +5,13 @@
 // Resources form a hierarchy, a parent is split into children:
 //
 //     root (tla) <- arena <- allocation
-//     root (tla) <- segment pool <- segment <- allocation
+//     root (tla) <- segment pool <- allocation
 //
 // A resource lives as long as any of its children is in use, the root outlives everything. Only the owner of the root works
 // with the resources directly. Other threads retire what they free, the owner reclaims it later.
 //
 // Every parent has a RetireReclaimPtr, an atomic word that holds the retired flag and the retired content:
-// * the head of the list of retired children (chunks of a root, segments, allocations of a segment), or
+// * the head of the list of retired children (chunks of a root, allocations of a segment pool), or
 // * the amount of retired data, if there is no need to tell children apart (bytes of an arena).
 //
 // Retire, any thread:
@@ -27,6 +27,8 @@
 //    The order matters: as soon as the flag is reset, another thread may retire the child again and overwrite the link.
 // 3. Children that are not in use anymore are released, the others are left as they are, they will be retired again.
 // A child may be left for later in a private list. Its flag stays raised, so it only accumulates content.
+// The content of a child may be taken in parts if there is too much of it: it is taken with reclaim, the rest is kept in a private field of
+// the child, and the child stays in the private list of its parent. The flag is reset with try_reset when nothing is left.
 // Only resources taken from the list of the parent are reclaimed. A raised flag alone does not mean that the resource is in
 // the list: the retiring thread may be between steps 1 and 3.
 //

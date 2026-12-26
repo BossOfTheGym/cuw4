@@ -177,6 +177,32 @@ INSTANTIATE_TEST_SUITE_P(Scenario, TlaRegistryKill, testing::Values(
         },
         1
     },
+    // the list of 8 chunks is reclaimed in three parts, new frees arrive before the second one
+    Scenario{
+        "reclaim_in_parts",
+        [](KillTest&) {},
+        [](KillTest& state) {
+            TlaUser user = acquire(state);
+            void* ptrs[8];
+            for (void*& ptr : ptrs) {
+                ptr = user.allocate(4096);
+                if (!ptr) {
+                    return false;
+                }
+            }
+            TlaMemoryView nobody{state.test.view.allocator, nullptr};
+            for (uint i = 0; i < 8; i++) {
+                nobody.deallocate(ptrs[i * 3 % 8], 4096, 16);
+                if (i == 5) {
+                    (void)user.reclaim(4, 3);
+                }
+            }
+            (void)user.reclaim(4, 3);
+            state.test.registry.retire(user.view.tla);
+            return true;
+        },
+        1
+    },
     Scenario{
         "cleanup_segments",
         [](KillTest& state) {

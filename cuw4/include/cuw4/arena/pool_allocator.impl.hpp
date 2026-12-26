@@ -137,18 +137,14 @@ namespace cuw4 {
         return view.empty() ? pool : nullptr;
     }
 
-    inline PoolAllocatorView::Reclaimed PoolAllocatorView::reclaim(SegmentPool* pool) {
+    inline PoolAllocatorView::Reclaimed PoolAllocatorView::reclaim(SegmentPool* pool, uint64& max_chunks) {
         Reclaimed result;
-        RetiredSegments retired = reclaim_segments({pool});
-        while (SegmentChunkPool* segment = retired.pop()) {
-            CUW4_ASSERT(!result.released, "a segment pool with retired segments is not in use");
-            SegmentChunkPoolView view{segment};
-            const bool was_full = view.full();
-            result.bytes += view.size().size() * reclaim_chunks(view);
-            if (was_full || view.empty()) {
-                result.released = place_segment_(pools, pool, segment, was_full);
-            }
-        }
+        result.finished = reclaim_chunks({pool}, max_chunks, [&](SegmentChunkPool* segment, void* chunk) {
+            CUW4_ASSERT(!result.released, "a segment pool with retired chunks is not in use");
+            result.bytes += SegmentChunkPoolView{segment}.size().size();
+            result.released = put_(pool, segment, chunk);
+        });
+        CUW4_CHECK(!result.released || result.finished, "a segment pool with retired chunks is not in use");
         return result;
     }
 

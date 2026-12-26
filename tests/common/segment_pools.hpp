@@ -131,6 +131,7 @@ namespace cuw4 {
             const bool was_full = segment.full();
             segment.deallocate(ptr, size, sizes.find(size, alignment));
             place(chunk, segment, was_full);
+            restart_if_empty(chunk);
         }
 
         // any other thread
@@ -138,20 +139,37 @@ namespace cuw4 {
             SegmentPoolRoot::retire(find(ptr)->view(), ptr, size, sizes.find(size, alignment));
         }
 
-        // returns the number of reclaimed chunks
-        uint64 reclaim() {
-            uint64 num_reclaimed = 0;
-            RetiredChunks pools = root.reclaim();
-            while (ChunkHandle* handle = pools.pop()) {
+        // Returns the number of reclaimed chunks. What exceeds the limit is left for the next call.
+        uint64 reclaim(uint64 max_chunks = ~uint64{}) {
+            const uint64 limit = max_chunks;
+            reclaim_postponed(max_chunks);
+            if (!postponed.head) {
+                postponed = root.reclaim();
+                reclaim_postponed(max_chunks);
+            }
+            return limit - max_chunks;
+        }
+
+        void reclaim_postponed(uint64& max_chunks) {
+            while (max_chunks) {
+                ChunkHandle* handle = postponed.pop();
+                if (!handle) {
+                    return;
+                }
                 auto* chunk = (SegmentPoolChunk*)handle;
-                RetiredSegments retired = reclaim_segments(chunk->view());
-                while (SegmentChunkPool* segment = retired.pop()) {
-                    const bool was_full = SegmentChunkPoolView{segment}.full();
-                    num_reclaimed += reclaim_chunks({segment});
-                    place(chunk, {segment}, was_full);
+                const bool finished = reclaim_chunks(chunk->view(), max_chunks, [&](SegmentChunkPool* segment, void* ptr) {
+                    SegmentChunkPoolView view{segment};
+                    const bool was_full = view.full();
+                    view.put(ptr);
+                    place(chunk, view, was_full);
+                });
+                if (finished) {
+                    restart_if_empty(chunk);
+                } else {
+                    CUW4_CHECK(!chunk->view().empty(), "an empty pool is still retired");
+                    postponed.push(handle);
                 }
             }
-            return num_reclaimed;
         }
 
         // after chunks were given back
@@ -165,6 +183,10 @@ namespace cuw4 {
             }
             list_erase(entry);
             chunk->view().release(segment.segment);
+        }
+
+        // an empty pool is not retired and nobody else can use it
+        void restart_if_empty(SegmentPoolChunk* chunk) {
             if (chunk->view().empty() && ++num_emptied % 2) {
                 chunk->create_pool();
             }
@@ -190,6 +212,7 @@ namespace cuw4 {
 
         PoolConfig sizes;
         SegmentPoolRoot root;
+        RetiredChunks postponed;
         std::vector<SegmentPoolChunk*> chunks;
         ListEntry segments[PoolSize::num_sizes];
         uint64 num_acquired{};

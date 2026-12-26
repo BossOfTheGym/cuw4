@@ -119,7 +119,7 @@ namespace cuw4 {
         {
             TlaOperationScope scope{tla};
             TlaMemoryView view{allocator, tla};
-            view.reclaim(TlaMemoryView::no_limit);
+            view.reclaim({});
             view.release_idle();
         }
         ThreadLocalAllocatorView{tla}.set_state(TlaState::Dying);
@@ -129,12 +129,12 @@ namespace cuw4 {
     inline void TlaRegistryView::cleanup() {
         promote_dying_();
         uint32 hint = std::atomic_ref{allocator->graveyard_hint}.fetch_add(1, std::memory_order_relaxed);
-        const uint64 max_arenas = allocator->options.reclaim.max_arenas_per_reclaim;
+        const ReclaimLimit limit = ReclaimLimit::from(allocator->options.reclaim);
         if (ThreadLocalAllocator* tla = claim_dead_(hint)) {
-            clean_(tla, max_arenas);
+            clean_(tla, limit);
         }
         if (ThreadLocalAllocator* tla = claim_next_slot_()) {
-            clean_(tla, max_arenas);
+            clean_(tla, limit);
         }
     }
 
@@ -148,7 +148,7 @@ namespace cuw4 {
                 claimed = claim_(tla);
             }
             if (claimed) {
-                clean_(tla, TlaMemoryView::no_limit);
+                clean_(tla, {});
             }
         }
     }
@@ -167,7 +167,7 @@ namespace cuw4 {
         tla->ops_until_cleanup -= num_ops;
         if (tla->ops_until_reclaim == 0) {
             tla->ops_until_reclaim = options.retired_period;
-            view.reclaim(options.max_arenas_per_reclaim);
+            view.reclaim(ReclaimLimit::from(options));
         }
         if (tla->ops_until_cleanup == 0) {
             tla->ops_until_cleanup = options.dead_period;
@@ -258,12 +258,12 @@ namespace cuw4 {
         return tla && claim_(tla) ? tla : nullptr;
     }
 
-    inline void TlaRegistryView::clean_(ThreadLocalAllocator* tla, uint64 max_arenas) {
+    inline void TlaRegistryView::clean_(ThreadLocalAllocator* tla, ReclaimLimit limit) {
         ThreadLocalAllocatorView view{tla};
         {
             TlaOperationScope scope{tla};
             TlaMemoryView memory{allocator, tla};
-            memory.reclaim(max_arenas);
+            memory.reclaim(limit);
             memory.release_idle();
         }
         if (!view.empty()) {

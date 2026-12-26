@@ -153,7 +153,7 @@ void cuw4_reclaim() {
     if (ThreadLocalAllocator* tla = thread_state.tla) {
         TlaOperationScope scope{tla};
         TlaMemoryView view{current_allocator(), tla};
-        view.reclaim(TlaMemoryView::no_limit);
+        view.reclaim({});
         view.release_idle();
     }
 }

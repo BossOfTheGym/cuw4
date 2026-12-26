@@ -3,6 +3,7 @@
 #include <atomic>
 #include <barrier>
 #include <chrono>
+#include <csignal>
 #include <latch>
 #include <random>
 #include <set>
@@ -242,6 +243,115 @@ TEST_P(TlaRegistry, Adoption) {
     }
 }
 
+namespace {
+    AllocatorOptions options_for_postponed_rest(HeapSharing sharing) {
+        AllocatorOptions options = with_diagnostics(small_options(sharing));
+        // maintenance does not interfere, a pool has several segments
+        options.reclaim.retired_period = 1000000;
+        options.reclaim.dead_period = 1000000;
+        options.rca.min_chunk_size_log2 = 16;
+        return options;
+    }
+
+    constexpr uint64 num_retired = 60; // three times the limit of a reclaim
+
+    // Allocates from one segment pool, everything is retired and only a part of it is reclaimed.
+    void leave_postponed_rest(TestAllocator& test, TlaUser& user) {
+        std::vector<std::pair<void*, uint64>> allocated;
+        for (uint64 i = 0; i < num_retired; i++) {
+            const uint64 size = i % 3 ? 100 : 1000;
+            allocated.push_back({user.allocate(size), size});
+        }
+        for (auto [ptr, size] : allocated) {
+            TlaMemoryView{test.view.allocator, nullptr}.deallocate(ptr, size, 16);
+        }
+        CUW4_CHECK(user.view.stats().memory.chunks[0].count == 1, "there must be one segment pool");
+        (void)user.reclaim(1, 7);
+        CUW4_CHECK(user.view.stats().memory.postponed_arenas == 1, "nothing is postponed");
+        auto* pool = (SegmentPool*)user.view.tla->postponed.head;
+        CUW4_CHECK(pool->postponed && pool->chunk.retired.retired(), "nothing is postponed");
+    }
+
+    // The owner is dead, the rest must not be lost with it.
+    void expect_rest_is_reclaimed(TestAllocator& test, ThreadLocalAllocator* dead, bool adopt) {
+        if (adopt) {
+            TlaUser heir = test.user();
+            ASSERT_EQ(heir.view.tla, dead);
+            EXPECT_EQ(heir.view.stats().memory.postponed_arenas, 1u);
+            EXPECT_EQ(heir.reclaim(4, 20), 1u);
+            EXPECT_EQ(heir.view.stats().memory.postponed_arenas, 1u);
+            EXPECT_EQ(heir.reclaim(), 1u);
+            EXPECT_EQ(heir.view.stats().memory.postponed_arenas, 0u);
+            heir.release_idle();
+            EXPECT_TRUE(heir.tla().empty());
+            EXPECT_EQ(used_chunks(test.stats()), 0u);
+        } else {
+            // every cleanup continues where the previous one has stopped
+            test.cleanup_all();
+            expect_nothing_left(test);
+        }
+    }
+}
+
+TEST_P(TlaRegistry, DeathOfThreadWithPostponedRest) {
+    for (bool adopt : {false, true}) {
+        TestAllocator test{options_for_postponed_rest(GetParam())};
+        ThreadLocalAllocator* dead = nullptr;
+        run_thread([&] {
+            TlaUser user = test.mortal_user();
+            dead = user.view.tla;
+            leave_postponed_rest(test, user);
+        });
+        if (adopt) {
+            // does one part and leaves the rest to the heir
+            test.registry.cleanup();
+            ASSERT_EQ(ThreadLocalAllocatorView{dead}.state(), TlaState::Dead);
+        }
+        expect_rest_is_reclaimed(test, dead, adopt);
+    }
+}
+
+TEST_P(TlaRegistry, RetireAndFullCleanupLeaveNoRest) {
+    for (bool retired : {true, false}) {
+        TestAllocator test{options_for_postponed_rest(GetParam())};
+        run_thread([&] {
+            TlaUser user = test.mortal_user();
+            leave_postponed_rest(test, user);
+            if (retired) {
+                test.registry.retire(user.view.tla);
+                EXPECT_TRUE(user.tla().empty());
+            }
+        });
+        if (!retired) {
+            test.registry.cleanup_all();
+            expect_nothing_left(test);
+        }
+    }
+}
+
+// The same for a process. What it has reclaimed and what it has left is in memory that the survivor has never seen.
+TEST_P(SharedTlaRegistry, DeathOfProcessWithPostponedRest) {
+    for (bool adopt : {false, true}) {
+        TestAllocator test{options_for_postponed_rest(GetParam())};
+        const pid_t child = start_child([&] {
+            TlaUser user = test.mortal_user();
+            leave_postponed_rest(test, user);
+            raise(SIGKILL);
+            return false;
+        });
+        int status = 0;
+        ASSERT_EQ(waitpid(child, &status, 0), child);
+        ASSERT_TRUE(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
+        auto* dead = (ThreadLocalAllocator*)test.view.tlas().slot(0);
+        if (adopt) {
+            // does one part and leaves the rest to the heir
+            test.registry.cleanup();
+            ASSERT_EQ(ThreadLocalAllocatorView{dead}.state(), TlaState::Dead);
+        }
+        expect_rest_is_reclaimed(test, dead, adopt);
+    }
+}
+
 // Threads died without retire, new ones find their tlas when there are no other slots.
 TEST_P(TlaRegistry, OrphansAreFoundWhenSlotsAreExhausted) {
     TestAllocator test{options()};
@@ -272,7 +382,7 @@ TEST_P(TlaRegistry, AcquireWaitsForVisitors) {
         }};
         started.wait();
         std::this_thread::sleep_for(std::chrono::milliseconds{20});
-        test.registry.clean_(dead.tla, TlaMemoryView::no_limit);
+        test.registry.clean_(dead.tla, {});
         waiter.join();
     }
 }
@@ -300,7 +410,7 @@ TEST_P(TlaRegistry, VisitorIsNotTakenForDeadOwner) {
             }};
             started.wait();
             std::this_thread::sleep_for(std::chrono::milliseconds{20});
-            test.registry.clean_(dead.tla, TlaMemoryView::no_limit);
+            test.registry.clean_(dead.tla, {});
             waiter.join();
         }
     }
@@ -421,7 +531,7 @@ TEST_P(TlaRegistry, EveryDeadTlaIsCleaned) {
 
 TEST_P(TlaRegistry, Maintenance) {
     AllocatorOptions options = TlaRegistry::options();
-    options.reclaim = {.retired_period = 10, .dead_period = 25, .max_arenas_per_reclaim = 1};
+    options.reclaim = {.retired_period = 10, .dead_period = 25, .max_arenas_per_reclaim = 1, .max_allocations_per_reclaim = 1};
     TestAllocator test{options};
     TlaUser user = test.user();
     std::vector<void*> chunks{user.allocate(max_chunk), user.allocate(max_chunk), user.allocate(max_chunk)};

@@ -44,7 +44,8 @@ namespace {
         "[reclaim]\n"
         "retired_period = 8\n"
         "dead_period = 8\n"
-        "max_arenas_per_reclaim = 4\n";
+        "max_arenas_per_reclaim = 4\n"
+        "max_allocations_per_reclaim = 3\n";
 
     uint64 owned_chunks(const cuw4_allocator_stats_t& stats) {
         uint64 owned = stats.cached_chunks.count;

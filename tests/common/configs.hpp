@@ -31,7 +31,8 @@ inline void PrintTo(const TestConfig& config, std::ostream* out) {
     "[reclaim]\n" \
     "retired_period = 1\n" \
     "dead_period = 1\n" \
-    "max_arenas_per_reclaim = 1\n"
+    "max_arenas_per_reclaim = 1\n" \
+    "max_allocations_per_reclaim = 2\n"
 
 #define CUW4_TEST_DIAGNOSTICS \
     "[diagnostics]\n" \

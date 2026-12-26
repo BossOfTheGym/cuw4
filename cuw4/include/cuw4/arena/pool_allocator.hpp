@@ -46,6 +46,7 @@ namespace cuw4 {
         struct Reclaimed {
             SegmentPool* released{}; // not needed anymore, nullptr if it still is
             uint64 bytes{};          // chunks that were given back
+            bool finished{};         // false: the segment pool is still retired and has to be reclaimed again
         };
 
         static PoolAllocatorView create(Memory memory);
@@ -61,8 +62,9 @@ namespace cuw4 {
         // The segment pool must be a part of the allocator. Returns it if it is not needed anymore, otherwise nullptr.
         [[nodiscard]] SegmentPool* deallocate(SegmentPool* pool, void* chunk, uint64 size, PoolSize pool_size);
 
-        // Same for everything that other threads have retired, the segment pool must be popped from RetiredChunks.
-        [[nodiscard]] Reclaimed reclaim(SegmentPool* pool);
+        // Same for chunks that other threads have retired, the segment pool must be popped from RetiredChunks. The number of chunks is limited
+        // and subtracted from the limit.
+        [[nodiscard]] Reclaimed reclaim(SegmentPool* pool, uint64& max_chunks);
 
         // Gives up what is cached. Returns a segment pool that is not needed anymore, has to be repeated until there is none.
         [[nodiscard]] SegmentPool* take_idle();

@@ -43,6 +43,12 @@ namespace cuw4 {
             return chunk;
         }
 
+        // Puts back a chunk that is not reclaimed completely, its flag must be still raised.
+        void push(ChunkHandle* chunk) {
+            chunk->next_retired = head;
+            head = chunk;
+        }
+
         ChunkHandle* head{};
     };
 }

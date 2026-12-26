@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <iterator>
+#include <map>
 #include <ostream>
 #include <random>
 #include <set>
@@ -68,14 +70,29 @@ namespace {
             SegmentPoolRoot::retire(find(ptr)->view(), ptr, size, sizes.find(size, alignment));
         }
 
-        // returns bytes
-        uint64 reclaim() {
+        // Returns bytes. What exceeds the limit is left for the next call.
+        uint64 reclaim(uint64 max_chunks = ~uint64{}) {
+            uint64 bytes = reclaim_postponed(max_chunks);
+            if (!postponed.head) {
+                postponed = root.reclaim();
+                bytes += reclaim_postponed(max_chunks);
+            }
+            return bytes;
+        }
+
+        uint64 reclaim_postponed(uint64& max_chunks) {
             uint64 bytes = 0;
-            RetiredChunks pools = root.reclaim();
-            while (ChunkHandle* handle = pools.pop()) {
-                PoolAllocatorView::Reclaimed reclaimed = view.reclaim((SegmentPool*)handle);
+            while (max_chunks) {
+                ChunkHandle* handle = postponed.pop();
+                if (!handle) {
+                    break;
+                }
+                PoolAllocatorView::Reclaimed reclaimed = view.reclaim((SegmentPool*)handle, max_chunks);
                 CUW4_CHECK(!reclaimed.released || reclaimed.released == (SegmentPool*)handle, "another pool is released");
                 bytes += reclaimed.bytes;
+                if (!reclaimed.finished) {
+                    postponed.push(handle);
+                }
                 release(reclaimed.released);
             }
             return bytes;
@@ -116,6 +133,7 @@ namespace {
         PoolAllocator pools;
         PoolAllocatorView view = PoolAllocatorView::create(Memory::from(&pools));
         SegmentPoolRoot root;
+        RetiredChunks postponed;
         SegmentPoolChunkConfig config;
         uint32 max_chunks{};
         std::vector<SegmentPoolChunk*> chunks;
@@ -491,6 +509,100 @@ TEST(PoolAllocator, ReclaimOfManySegments) {
     }
 }
 
+// One list has chunks of several segments and sizes: of a full segment, of one that becomes empty in the middle of the list and of one that
+// becomes neither. The reclaim stops at every place of the list, everything must be in its place then.
+TEST(PoolAllocator, ReclaimInParts) {
+    // the first segment of 4 KiB is behind the handles, it gets all of 1 KiB
+    constexpr std::pair<uint64, uint32> num_allocated[] = {{1024, 3}, {2048, 2}, {512, 5}, {4096, 3}};
+    // rounds of frees by size, a segment of 2 KiB and one of 4 KiB become empty before the list is over
+    constexpr uint64 order[] = {512, 2048, 4096, 1024, 2048, 512, 4096, 1024, 512, 4096};
+    constexpr uint32 num_retired = std::size(order);
+    for (uint64 part = 1; part <= num_retired; part++) {
+        for (bool frees_meanwhile : {false, true}) {
+            SCOPED_TRACE(testing::Message() << part << " " << frees_meanwhile);
+            PoolUser user{small};
+            std::multimap<uint64, void*> live;
+            for (auto [size, count] : num_allocated) {
+                for (uint32 i = 0; i < count; i++) {
+                    live.insert({size, user.allocate(size)});
+                }
+            }
+            ASSERT_EQ(user.num_pools(), 1u);
+            SegmentChunkPoolView full{user.segment(live.find(1024)->second)};
+            SegmentChunkPoolView emptied{user.segment(live.find(2048)->second)};
+            ASSERT_TRUE(full.full() && emptied.full());
+            uint64 num_live = live.size();
+            uint64 bytes = 0;
+            auto retire = [&](uint64 size) {
+                auto found = live.find(size);
+                user.retire(found->second, size);
+                live.erase(found);
+                bytes += size;
+            };
+            for (uint64 size : order) {
+                retire(size);
+            }
+            uint64 num_left = num_retired;
+            uint64 num_parts = 0;
+            while (num_left) {
+                bytes -= user.reclaim(part);
+                const uint64 num_reclaimed = std::min(part, num_left);
+                num_left -= num_reclaimed;
+                num_live -= num_reclaimed;
+                ASSERT_NO_FATAL_FAILURE(check_state(user, num_live));
+                ASSERT_EQ(user.postponed.head != nullptr, num_left > 0);
+                ASSERT_EQ(user.chunks[0]->pool.chunk.retired.retired(), num_left > 0);
+                if (frees_meanwhile && num_parts++ < 2) {
+                    retire(512);
+                    num_left++;
+                }
+            }
+            EXPECT_EQ(bytes, 0u);
+            EXPECT_FALSE(full.full());
+            EXPECT_EQ(user.root.retired.raw, RetireReclaimPtr::retired_flag);
+            for (auto [size, ptr] : live) {
+                user.deallocate(ptr, size);
+            }
+            expect_everything_returned(user);
+        }
+    }
+}
+
+// The pool is released with the last chunk of the list, wherever the parts end.
+TEST(PoolAllocator, PoolBecomesEmptyInTheLastPart) {
+    for (uint64 part = 1; part <= 9; part++) {
+        SCOPED_TRACE(part);
+        PoolUser user{small};
+        // two full pools: 7 segments with one chunk of 4 KiB, 2 KiB fit behind the handles
+        std::vector<std::pair<void*, uint64>> allocated[2];
+        for (auto& objects : allocated) {
+            for (uint i = 0; i < 8; i++) {
+                const uint64 size = i < 7 ? 4096 : 2048;
+                objects.push_back({user.allocate(size), size});
+            }
+        }
+        ASSERT_EQ(user.num_pools(), 2u);
+        // the first one gives an empty segment of every size to the cache, so the segments of the second one go back to their pool
+        for (uint i : {0, 7}) {
+            user.retire(allocated[0][i].first, allocated[0][i].second);
+        }
+        user.reclaim();
+        std::rotate(allocated[1].begin(), allocated[1].begin() + part % 8, allocated[1].end());
+        for (auto [ptr, size] : allocated[1]) {
+            user.retire(ptr, size);
+        }
+        for (uint64 left = 8; left > 0;) {
+            ASSERT_EQ(user.num_pools(), 2u);
+            EXPECT_GT(user.reclaim(part), 0u);
+            left -= std::min(left, part);
+            ASSERT_NO_FATAL_FAILURE(check_state(user, 6 + left));
+        }
+        EXPECT_EQ(user.num_pools(), 1u);
+        EXPECT_EQ(user.postponed.head, nullptr);
+        EXPECT_EQ(user.reclaim(), 0u);
+    }
+}
+
 TEST(PoolAllocator, TakeIdle) {
     PoolUser user{small};
     std::vector<void*> allocated;
@@ -582,9 +694,13 @@ TEST_P(PoolAllocatorModel, RandomOperations) {
                 user.retire(object.ptr, object.size, object.alignment);
                 num_retired++;
             }
-        } else if (op < 99) {
+        } else if (op < 98) {
             user.reclaim();
             num_retired = 0;
+        } else if (op < 99) {
+            const uint64 max_chunks = random() % 16;
+            user.reclaim(max_chunks);
+            num_retired -= std::min(num_retired, max_chunks);
         } else {
             user.release_idle();
         }
@@ -670,7 +786,8 @@ namespace {
                     user.deallocate(old, old->size);
                 }
                 if (random() % 64 == 0) {
-                    user.reclaim();
+                    // all or a part
+                    random() % 2 ? user.reclaim() : user.reclaim(random() % 16);
                 }
             }
             done.store(true, std::memory_order_release);

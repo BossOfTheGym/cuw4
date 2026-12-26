@@ -24,7 +24,7 @@
 //
 // Process that ends while one of its threads is in the middle of an operation in a shared heap: the tla of the thread is corrupted, that
 // is what `busy` is for. It does not matter if the process is killed or exits, see tla_registry.hpp. Other tlas stay valid. If the thread
-// was freeing memory of another tla, that arena, segment or segment pool may never be reclaimed: its memory is lost and its tla never becomes
+// was freeing memory of another tla, that arena or segment pool may never be reclaimed: its memory is lost and its tla never becomes
 // empty, but the tla can still be used by others.
 
 #include "cuw4/alloc/allocator.hpp"
@@ -32,9 +32,19 @@
 #include "cuw4/atomic/counter.hpp"
 
 namespace cuw4 {
-    struct TlaMemoryView {
-        static constexpr uint64 no_limit = ~uint64{};
+    // How much one reclaim may do.
+    struct ReclaimLimit {
+        static constexpr uint64 none = ~uint64{};
 
+        static ReclaimLimit from(const ReclaimOptions& options) {
+            return {options.max_arenas_per_reclaim, options.max_allocations_per_reclaim};
+        }
+
+        uint64 arenas{none};      // arenas and segment pools
+        uint64 allocations{none}; // of segment pools, each of them is given back separately
+    };
+
+    struct TlaMemoryView {
         // nullptr if the request is out of limits or if there is no memory
         [[nodiscard]] void* allocate(ArenaCategory category, uint64 size, uint64 alignment);
 
@@ -46,9 +56,9 @@ namespace cuw4 {
         // Aborts if the pointer does not belong to the allocator, nullptr included.
         void deallocate(void* ptr, uint64 size, uint64 alignment);
 
-        // Takes back memory freed by other threads. Arenas and segment pools that exceed the limit are postponed until the next call.
-        // Returns the number of processed ones.
-        uint64 reclaim(uint64 max_arenas);
+        // Takes back memory freed by other threads. What exceeds the limit is postponed until the next call, a segment pool may be processed in
+        // several parts. Returns the number of arenas and segment pools that were processed at least partly.
+        uint64 reclaim(ReclaimLimit limit);
 
         // Returns chunks that are not in use to the rca.
         void release_idle();
@@ -87,10 +97,11 @@ namespace cuw4 {
         // the caller may have no tla
         static void deallocate_remote_(TlaMemoryView view, ChunkHandle* handle, void* ptr, uint64 size, uint64 alignment);
         static void ignore_abandoned_(Allocator* allocator, const void* ptr);
-        uint64 reclaim_postponed_(uint64 max_arenas);
-        // both return the number of bytes that other threads have freed
-        uint64 reclaim_arena_(FastArena* arena, ArenaType type);
-        uint64 reclaim_segment_pool_(SegmentPool* pool, ArenaType type);
+        // what was done is subtracted from the limit
+        uint64 reclaim_postponed_(ReclaimLimit& limit);
+        // Both count the bytes that other threads have freed. False if a part of them is left for later.
+        bool reclaim_arena_(FastArena* arena, ArenaType type);
+        bool reclaim_segment_pool_(SegmentPool* pool, ArenaType type, uint64& max_allocations);
 
         Chunk acquire_chunk_(ArenaCategory category, uint64 size);
         // empty if there are none

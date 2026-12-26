@@ -74,7 +74,7 @@ namespace cuw4 {
 
     template<class ArenasView, class Fit>
     void* TlaMemoryView::allocate_slow_(TlaMemoryView view, ArenasView arenas, ArenaType type, uint64 size, Fit fit) {
-        if (view.reclaim(view.allocator->options.reclaim.max_arenas_per_reclaim)) {
+        if (view.reclaim(ReclaimLimit::from(view.allocator->options.reclaim))) {
             if (void* ptr = arenas.allocate(size, fit)) {
                 return ptr;
             }
@@ -83,7 +83,7 @@ namespace cuw4 {
             return ptr;
         }
         // There are no chunks left. Collect everything the tla can give up, the other categories included.
-        view.reclaim(no_limit);
+        view.reclaim({});
         view.release_idle();
         if (void* ptr = arenas.allocate(size, fit)) {
             return ptr;
@@ -192,15 +192,15 @@ namespace cuw4 {
         shared_counter_add(allocator->abandoned_frees, 1);
     }
 
-    inline uint64 TlaMemoryView::reclaim(uint64 max_arenas) {
-        uint64 num_reclaimed = reclaim_postponed_(max_arenas);
+    inline uint64 TlaMemoryView::reclaim(ReclaimLimit limit) {
+        uint64 num_reclaimed = reclaim_postponed_(limit);
         RetireReclaimView retired = ThreadLocalAllocatorView{tla}.retired();
         if (tla->postponed.head || !retired.any_retired()) {
             return num_reclaimed;
         }
 
         tla->postponed = {retired.reclaim().ptr<ChunkHandle>()};
-        num_reclaimed += reclaim_postponed_(max_arenas - num_reclaimed);
+        num_reclaimed += reclaim_postponed_(limit);
         // every arena is counted at most once: the next list is taken only when this one is over
         for (ChunkHandle* chunk = tla->postponed.head; chunk; chunk = chunk->next_retired) {
             counter_add(tla->stats.memory.postponed_arenas, 1);
@@ -208,43 +208,51 @@ namespace cuw4 {
         return num_reclaimed;
     }
 
-    inline uint64 TlaMemoryView::reclaim_postponed_(uint64 max_arenas) {
+    inline uint64 TlaMemoryView::reclaim_postponed_(ReclaimLimit& limit) {
         uint64 num_reclaimed = 0;
-        while (num_reclaimed < max_arenas) {
+        // a list that has just been taken is not
+        const bool counted = tla->stats.memory.postponed_arenas;
+        while (limit.arenas && limit.allocations) {
             ChunkHandle* handle = tla->postponed.pop();
             if (!handle) {
                 break;
             }
             num_reclaimed++;
-            if (tla->stats.memory.postponed_arenas) {
-                counter_sub(tla->stats.memory.postponed_arenas, 1);
-            }
+            limit.arenas--;
 
             ArenaType type = ArenaType::from_raw(handle->header.type());
-            uint64 bytes = type.kind == ArenaKind::Pool
-                ? reclaim_segment_pool_((SegmentPool*)handle, type)
+            const bool finished = type.kind == ArenaKind::Pool
+                ? reclaim_segment_pool_((SegmentPool*)handle, type, limit.allocations)
                 : reclaim_arena_((FastArena*)handle, type);
-            add_amount_(tla->stats.operations.reclaimed, bytes);
+            if (!finished) {
+                tla->postponed.push(handle);
+                continue;
+            }
+            counter_add(tla->stats.operations.reclaimed.count, 1);
+            if (counted) {
+                counter_sub(tla->stats.memory.postponed_arenas, 1);
+            }
         }
         return num_reclaimed;
     }
 
-    inline uint64 TlaMemoryView::reclaim_arena_(FastArena* arena, ArenaType type) {
+    inline bool TlaMemoryView::reclaim_arena_(FastArena* arena, ArenaType type) {
         uint64 used = arena->top - arena->freed;
         FastArena* released = with_arenas_(type, [&](auto arenas) { return arenas.reclaim(arena); });
-        uint64 bytes = used - (arena->top - arena->freed);
+        counter_add(tla->stats.operations.reclaimed.bytes, used - (arena->top - arena->freed));
         if (released) {
             release_chunk_(*this, FastArenaView{released}.memory());
         }
-        return bytes;
+        return true;
     }
 
-    inline uint64 TlaMemoryView::reclaim_segment_pool_(SegmentPool* pool, ArenaType type) {
-        auto [released, bytes] = pools_(type.category).reclaim(pool);
+    inline bool TlaMemoryView::reclaim_segment_pool_(SegmentPool* pool, ArenaType type, uint64& max_allocations) {
+        auto [released, bytes, finished] = pools_(type.category).reclaim(pool, max_allocations);
+        counter_add(tla->stats.operations.reclaimed.bytes, bytes);
         if (released) {
             release_chunk_(*this, SegmentPoolView{released}.memory());
         }
-        return bytes;
+        return finished;
     }
 
     inline void TlaMemoryView::release_idle() {

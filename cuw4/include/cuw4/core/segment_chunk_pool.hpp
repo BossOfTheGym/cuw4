@@ -19,8 +19,7 @@
 // Two steps of a free are separate, so that a chunk can be kept somewhere else than in its segment, which considers it to be in use:
 //     allocate = take + begin_use         deallocate = end_use + put
 //
-// Threads: everything is called by the owner thread. Other threads read shared_range and use the fields for retirement, see
-// segment_retire.hpp.
+// Threads: everything is called by the owner thread. Other threads only read shared_range, see segment_retire.hpp.
 
 #include <type_traits>
 
@@ -29,7 +28,6 @@
 #include "cuw4/base/memory.hpp"
 #include "cuw4/core/alloc_shadow.hpp"
 #include "cuw4/core/pool_size.hpp"
-#include "cuw4/core/retire_reclaim.hpp"
 
 namespace cuw4 {
     // link between chunks that are not in use, it may be written over an object of the program of any type
@@ -58,9 +56,7 @@ namespace cuw4 {
     };
 
     struct alignas(conf_cacheline) SegmentChunkPool {
-        // Read-mostly, used by all threads.
-        RetireReclaimPtr retired{};        // atomic, list of chunks
-        SegmentChunkPool* next_retired{};  // belongs to whoever retires or reclaims the segment, protected by the retired flag
+        // Used by all threads, other threads only read it.
         SegmentRange shared_range{};
 
         // Volatile, used by the owner thread only. It has its own copy of the range as in FastArena.
@@ -93,8 +89,6 @@ namespace cuw4 {
         // nullptr if the segment is full, the content of the chunk must not be accessed yet
         [[nodiscard]] void* take();
         void put(void* chunk);
-        // A list that is already linked. There is nothing after the tail, whatever its link is.
-        void put_list(void* head, void* tail, uint32 count);
 
         void begin_use(void* chunk, uint64 size) const {
             segment->range.begin_use(chunk, size);

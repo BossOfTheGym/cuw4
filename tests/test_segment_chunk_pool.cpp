@@ -110,8 +110,6 @@ TEST(SegmentChunkPool, Create) {
     EXPECT_EQ(segment.view.num_used(), 0u);
     EXPECT_TRUE(segment.view.empty());
     EXPECT_FALSE(segment.view.full());
-    EXPECT_EQ(segment.handle.retired.raw, 0u);
-    EXPECT_EQ(segment.handle.next_retired, nullptr);
     EXPECT_EQ(segment.handle.list_entry.next, nullptr);
 }
 
@@ -186,7 +184,8 @@ TEST(SegmentChunkPool, Order) {
     EXPECT_EQ(segment.view.allocate(80), b);
 }
 
-TEST(SegmentChunkPool, PutList) {
+// Whatever is written in a chunk that is given back, only chunks of the segment are given out afterwards.
+TEST(SegmentChunkPool, Put) {
     TestSegment segment{size_64, 4096};
     void* chunks[5];
     for (void*& chunk : chunks) {
@@ -194,11 +193,11 @@ TEST(SegmentChunkPool, PutList) {
         segment.view.end_use(chunk, 64, size_64);
     }
     segment.view.put(chunks[4]);
-    store_chunk_link(chunks[0], chunks[1]);
-    store_chunk_link(chunks[1], chunks[2]);
-    store_chunk_link(chunks[2], chunks[3]); // does not belong to the list, the link of the tail does not matter
-    segment.view.put_list(chunks[0], chunks[2], 3);
-    EXPECT_EQ(segment.view.num_used(), 1u);
+    for (uint32 i : {2, 1, 0}) {
+        store_chunk_link(chunks[i], chunks[3]); // does not belong to the list
+        segment.view.put(chunks[i]);
+        EXPECT_EQ(segment.view.num_used(), i + 1u);
+    }
     for (uint32 i : {0, 1, 2, 4}) {
         EXPECT_EQ(segment.view.take(), chunks[i]);
     }
@@ -275,7 +274,8 @@ TEST(SegmentChunkPoolDeathTest, Misuse) {
     EXPECT_ASSERT((void)segment.view.allocate(0), "size does not fit");
     EXPECT_ASSERT((void)segment.view.allocate(97), "size does not fit");
     void* ptr = segment.view.allocate(96);
-    EXPECT_DEATH(segment.view.put_list(ptr, ptr, 2), "more chunks are freed than allocated");
+    segment.view.put(ptr);
+    EXPECT_DEATH(segment.view.put(ptr), "more chunks are freed than allocated");
 }
 
 TEST(SegmentChunkPoolDeathTest, UnusedMemoryIsPoisoned) {

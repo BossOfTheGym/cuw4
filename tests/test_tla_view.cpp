@@ -753,6 +753,89 @@ TEST_P(TlaViewPools, SingleChunkIsReused) {
     expect_everything_returned(test, {owner, other});
 }
 
+namespace {
+    // allocations of several segments and sizes that belong to one segment pool
+    std::vector<std::pair<void*, uint64>> allocate_from_one_pool(AllocatorView view, TlaUser& user) {
+        std::vector<std::pair<void*, uint64>> allocated;
+        for (uint64 size : {100, 1000, 100, 40, 1000, 100, 40, 100, 1000, 40}) {
+            allocated.push_back({user.allocate(size), size});
+            EXPECT_EQ(chunk_memory(view, allocated.back().first), chunk_memory(view, allocated.front().first));
+        }
+        return allocated;
+    }
+
+    AllocatorOptions options_without_maintenance(AllocatorOptions options) {
+        options.reclaim.retired_period = 1000000;
+        options.reclaim.dead_period = 1000000;
+        // a pool has several segments
+        options.rca.min_chunk_size_log2 = 16;
+        return options;
+    }
+}
+
+// The limit of allocations stops a reclaim in the middle of a segment pool. The rest is counted as postponed and is not lost.
+TEST(TlaViewReclaim, StopsInTheMiddleOfPool) {
+    TestAllocator test{options_without_maintenance(with_diagnostics(small_options()))};
+    TlaUser owner = test.user();
+    TlaUser other = test.user();
+    auto allocated = allocate_from_one_pool(test.view, owner);
+    void* arena = owner.allocate(max_chunk);
+    void* late = owner.allocate(100);
+    // the last one that is retired goes first
+    other.deallocate(arena, max_chunk);
+    uint64 bytes = 0;
+    for (auto [ptr, size] : allocated) {
+        other.deallocate(ptr, size);
+        bytes += size == 1000 ? 1024 : size == 100 ? 128 : 64;
+    }
+    const ThreadStats& stats = owner.view.tla->stats;
+    EXPECT_EQ(owner.reclaim(0, 100), 0u);
+    EXPECT_EQ(owner.reclaim(100, 0), 0u);
+    EXPECT_EQ(stats.memory.postponed_arenas, 2u);
+
+    EXPECT_EQ(owner.reclaim(100, 4), 1u);
+    EXPECT_EQ(stats.memory.postponed_arenas, 2u);
+    EXPECT_EQ(stats.operations.reclaimed.count, 0u);
+    EXPECT_GT(stats.operations.reclaimed.bytes, 0u);
+    // it waits for the end of the rest
+    other.deallocate(late, 100);
+    EXPECT_EQ(owner.reclaim(100, 4), 1u);
+    EXPECT_EQ(stats.memory.postponed_arenas, 2u);
+    EXPECT_LT(stats.operations.reclaimed.bytes, bytes);
+    // three of them are left, then the arena is processed
+    EXPECT_EQ(owner.reclaim(100, 4), 2u);
+    EXPECT_EQ(stats.memory.postponed_arenas, 0u);
+    EXPECT_EQ(stats.operations.reclaimed.count, 2u);
+    EXPECT_EQ(stats.operations.reclaimed.bytes, stats.operations.allocated.bytes);
+    EXPECT_EQ(owner.reclaim(), 0u);
+    expect_everything_returned(test, {owner, other});
+}
+
+// Without a limit nothing is left behind, whatever the previous reclaims have postponed.
+TEST(TlaViewReclaim, WithoutLimitTakesTheRest) {
+    for (uint64 first_part : {1, 9, 10}) {
+        for (bool exhausted : {false, true}) {
+            TestAllocator test{options_without_maintenance(small_options())};
+            TlaUser owner = test.user();
+            TlaUser other = test.user();
+            auto allocated = allocate_from_one_pool(test.view, owner);
+            for (auto [ptr, size] : allocated) {
+                other.deallocate(ptr, size);
+            }
+            EXPECT_EQ(owner.reclaim(1, first_part), 1u);
+            EXPECT_EQ(owner.view.stats().memory.postponed_arenas, first_part < 10 ? 1u : 0u);
+            if (exhausted) {
+                // the greatest chunks: the last reserve is taken only if nothing else is left
+                while (owner.allocate(max_chunk, 16, ShortTerm)) {}
+                EXPECT_EQ(owner.view.stats().memory.postponed_arenas, 0u);
+                EXPECT_EQ(chunks(owner.view.stats(), General).count, 0u);
+            } else {
+                expect_everything_returned(test, {owner, other});
+            }
+        }
+    }
+}
+
 // Random deaths do not make the owner take more memory: about as many chunks are enough as the live objects need.
 TEST_P(TlaViewPools, FootprintIsBounded) {
     TestAllocator test{small_options()};

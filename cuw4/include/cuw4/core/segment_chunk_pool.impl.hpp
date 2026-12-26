@@ -98,14 +98,10 @@ namespace cuw4 {
     }
 
     inline void SegmentChunkPoolView::put(void* chunk) {
-        put_list(chunk, chunk, 1);
-    }
-
-    inline void SegmentChunkPoolView::put_list(void* head, void* tail, uint32 count) {
-        CUW4_CHECK(count <= segment->num_used, "more chunks are freed than allocated");
-        store_chunk_link(tail, segment->free);
-        segment->free = head;
-        segment->num_used -= count;
+        CUW4_CHECK(segment->num_used, "more chunks are freed than allocated");
+        store_chunk_link(chunk, segment->free);
+        segment->free = chunk;
+        segment->num_used--;
     }
 
     inline void* SegmentChunkPoolView::allocate(uint64 size) {

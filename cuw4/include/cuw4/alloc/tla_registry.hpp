@@ -85,7 +85,7 @@ namespace cuw4 {
         static bool in_transition_(ThreadLocalAllocator* tla);
 
         // The caller owns the lock, these functions release it.
-        void clean_(ThreadLocalAllocator* tla, uint64 max_arenas);
+        void clean_(ThreadLocalAllocator* tla, ReclaimLimit limit);
         void bury_(ThreadLocalAllocator* tla);
 
         void promote_dying_();
