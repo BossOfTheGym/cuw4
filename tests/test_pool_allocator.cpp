@@ -25,7 +25,7 @@ namespace {
     constexpr SegmentPoolChunkConfig small{.chunk_size_log2 = 15, .segment_size_log2 = 12};
 
     // Does what the tla does: gives segment pools to the allocator and takes them back. Memory of a pool that was released is used for
-    // the next one.
+    // the next one. When there is no memory for a new one the allocator gives up what it keeps.
     struct PoolUser {
         explicit PoolUser(const SegmentPoolChunkConfig& config, uint32 max_chunks = 64) : config{config}, max_chunks{max_chunks} {
             EXPECT_TRUE(view);
@@ -45,10 +45,16 @@ namespace {
             if (void* ptr = view.allocate(size, pool_size)) {
                 return ptr;
             }
-            if (unused.empty()) {
-                if (chunks.size() == max_chunks) {
+            if (unused.empty() && chunks.size() == max_chunks) {
+                release_idle();
+                if (void* ptr = view.allocate(size, pool_size)) {
+                    return ptr;
+                }
+                if (unused.empty()) {
                     return nullptr;
                 }
+            }
+            if (unused.empty()) {
                 chunks.push_back(new SegmentPoolChunk{&root, config});
                 unused.push_back(chunks.back());
             }
@@ -136,27 +142,18 @@ namespace {
     void check_state(PoolUser& user, uint64 num_live) {
         PoolAllocator& pools = user.pools;
         std::set<SegmentPool*> open_pools = list_elements<SegmentPool>(&pools.pools);
-        std::set<SegmentChunkPool*> open[PoolSize::num_sizes];
-        std::set<SegmentChunkPool*> cached;
-        uint64 num_cached_chunks = 0;
+        std::set<SegmentChunkPool*> listed[PoolSize::num_sizes];
+        uint64 num_listed = 0;
         for (uint32 i = 0; i < PoolSize::num_sizes; i++) {
-            open[i] = list_elements<SegmentChunkPool>(&pools.segments[i]);
-            if (SegmentChunkPool* segment = pools.cached_segments[i].segment) {
-                cached.insert(segment);
+            listed[i] = list_elements<SegmentChunkPool>(&pools.segments[i]);
+            num_listed += listed[i].size();
+            if (SegmentChunkPool* segment = pools.idle_segments[i].segment) {
                 ASSERT_EQ(SegmentChunkPoolView{segment}.size().index, i);
-                ASSERT_EQ(&user.find(SegmentChunkPoolView{segment}.memory())->pool, pools.cached_segments[i].pool);
-            }
-            if (const CachedChunk& chunk = pools.cached_chunks[i]; chunk.chunk) {
-                num_cached_chunks++;
-                ASSERT_EQ(user.segment(chunk.chunk), chunk.segment);
-                ASSERT_EQ(&user.find(chunk.chunk)->pool, chunk.pool);
-                ASSERT_EQ(SegmentChunkPoolView{chunk.segment}.size().index, i);
+                ASSERT_EQ(&user.find(SegmentChunkPoolView{segment}.memory())->pool, pools.idle_segments[i].pool);
             }
         }
 
         uint64 num_chunks = 0;
-        uint64 num_open = 0;
-        uint64 num_cached = 0;
         uint64 num_open_pools = 0;
         for (SegmentPoolChunk* chunk : user.chunks) {
             if (std::find(user.unused.begin(), user.unused.end(), chunk) != user.unused.end()) {
@@ -175,20 +172,21 @@ namespace {
                 }
                 num_used++;
                 num_chunks += segment.num_used();
-                num_open += !segment.empty() && !segment.full();
-                num_cached += segment.empty();
-                ASSERT_EQ(open[segment.size().index].count(segment.segment), !segment.empty() && !segment.full());
-                ASSERT_EQ(cached.count(segment.segment), segment.empty());
+                const uint32 index = segment.size().index;
+                const bool in_list = listed[index].count(segment.segment);
+                num_listed -= in_list;
+                // a full one may still be there
+                ASSERT_TRUE(in_list || segment.full());
+                ASSERT_EQ(in_list, segment.segment->list_entry.next != nullptr);
+                if (segment.empty()) {
+                    ASSERT_EQ(pools.idle_segments[index].segment, segment.segment) << "more than one empty segment";
+                }
             }
             ASSERT_EQ(num_used, pool.num_used());
         }
-        ASSERT_EQ(num_chunks, num_live + num_cached_chunks);
-        ASSERT_EQ(num_cached, cached.size());
+        ASSERT_EQ(num_chunks, num_live);
+        ASSERT_EQ(num_listed, 0u) << "a segment that is not in use or has another size is in a list";
         ASSERT_EQ(num_open_pools, open_pools.size());
-        for (const std::set<SegmentChunkPool*>& segments : open) {
-            num_open -= segments.size();
-        }
-        ASSERT_EQ(num_open, 0u);
     }
 
     void expect_everything_returned(PoolUser& user) {
@@ -196,8 +194,8 @@ namespace {
         user.release_idle();
         check_state(user, 0);
         EXPECT_EQ(user.num_pools(), 0u);
-        for (const CachedChunk& cached : user.pools.cached_chunks) {
-            EXPECT_EQ(cached.chunk, nullptr);
+        for (const IdleSegment& idle : user.pools.idle_segments) {
+            EXPECT_FALSE(idle);
         }
     }
 
@@ -240,55 +238,93 @@ TEST(PoolAllocator, OwnerGetsItsChunkBack) {
         }
         user.deallocate(ptr, size);
     }
-    // the last chunks of all four segments are cached, so nothing was released in between
+    // the empty segments of all four sizes are kept, so nothing was released in between
     EXPECT_EQ(user.num_created, 1u);
     expect_everything_returned(user);
 }
 
 // The segment goes neither out of the list and back nor to its pool and back on the edges.
-TEST(PoolAllocator, CacheOfChunks) {
+TEST(PoolAllocator, NothingMovesOnTheEdges) {
     PoolUser user{small};
     std::vector<void*> allocated;
-    for (uint i = 0; i < 4; i++) {
-        allocated.push_back(user.allocate(1024)); // 3 chunks in the first segment, one in the second
+    for (uint i = 0; i < 3; i++) {
+        allocated.push_back(user.allocate(1024)); // all chunks of the first segment
     }
     SegmentChunkPoolView first{user.segment(allocated[0])};
-    SegmentChunkPoolView second{user.segment(allocated[3])};
+    ListEntry* list = &user.pools.segments[first.size().index];
     ASSERT_TRUE(first.full());
-    const CachedChunk& cached = user.pools.cached_chunks[first.size().index];
-
-    // the first free chunk of a full segment
-    user.deallocate(allocated[1], 1024);
-    EXPECT_EQ(cached.chunk, allocated[1]);
-    EXPECT_TRUE(first.full());
-    // the place is occupied, so the last chunk of the other segment makes it empty
-    user.deallocate(allocated[3], 1024);
-    EXPECT_EQ(cached.chunk, allocated[1]);
-    EXPECT_TRUE(second.empty());
-    EXPECT_EQ(user.pools.cached_segments[first.size().index].segment, second.segment);
-    // the next one goes to its segment, which is not full anymore
-    user.deallocate(allocated[0], 1024);
-    EXPECT_FALSE(first.full());
-    check_state(user, 1);
-
-    EXPECT_EQ(user.allocate(1024), allocated[1]);
-    EXPECT_EQ(user.allocate(1024), allocated[0]);
-    EXPECT_EQ(user.allocate(1024), allocated[3]);
-    check_state(user, 4);
-    for (void* ptr : allocated) {
-        user.deallocate(ptr, 1024);
+    // it is still in the list, and nothing changes there if a chunk is freed and allocated again
+    for (uint i = 0; i < 3; i++) {
+        ASSERT_EQ(list_head(list), &first.segment->list_entry);
+        user.deallocate(allocated[1], 1024);
+        ASSERT_EQ(list_head(list), &first.segment->list_entry);
+        ASSERT_EQ(user.allocate(1024), allocated[1]);
     }
+    // the next allocation removes it
+    allocated.push_back(user.allocate(1024));
+    SegmentChunkPoolView second{user.segment(allocated[3])};
+    ASSERT_NE(second.segment, first.segment);
+    EXPECT_EQ(first.segment->list_entry.next, nullptr);
+    EXPECT_EQ(list_elements<SegmentChunkPool>(list).size(), 1u);
+    check_state(user, 4);
+
+    // now a free brings it back, and it is the first one
+    user.deallocate(allocated[0], 1024);
+    EXPECT_EQ(list_head(list), &first.segment->list_entry);
+    EXPECT_EQ(list_elements<SegmentChunkPool>(list).size(), 2u);
+    ASSERT_EQ(user.allocate(1024), allocated[0]);
+
+    // An empty segment stays in the list too, behind the one that is in use.
+    user.deallocate(allocated[1], 1024);
+    user.deallocate(allocated[3], 1024);
+    EXPECT_TRUE(second.empty());
+    EXPECT_EQ(list_head(list), &first.segment->list_entry);
+    EXPECT_EQ(list->prev, &second.segment->list_entry);
+    EXPECT_EQ(user.pools.idle_segments[first.size().index].segment, second.segment);
+    check_state(user, 2);
+    // the other one becomes empty: only one is kept
+    EXPECT_EQ(user.chunks[0]->view().num_used(), 2u);
+    user.deallocate(allocated[0], 1024);
+    user.deallocate(allocated[2], 1024);
+    check_state(user, 0);
+    EXPECT_EQ(user.chunks[0]->view().num_used(), 1u);
+    EXPECT_EQ(list_elements<SegmentChunkPool>(list).size(), 1u);
     expect_everything_returned(user);
 }
 
-// What other threads have freed is not in the caches of the owner.
+// The segment that is remembered as the last empty one is in use again, so another one may take its place.
+TEST(PoolAllocator, IdleSegmentIsReplaced) {
+    PoolUser user{small};
+    const uint32 index = sizes.find(4096, 32).index;
+    void* a = user.allocate(4096);
+    void* b = user.allocate(4096);
+    void* c = user.allocate(4096);
+    user.deallocate(a, 4096);
+    EXPECT_EQ(user.pools.idle_segments[index].segment, user.segment(a));
+    EXPECT_EQ(user.allocate(4096), a);
+    EXPECT_FALSE(user.pools.idle_segments[index]);
+    user.deallocate(b, 4096);
+    EXPECT_EQ(user.pools.idle_segments[index].segment, user.segment(b));
+    check_state(user, 2);
+    // there is an empty one already
+    user.deallocate(a, 4096);
+    EXPECT_EQ(user.pools.idle_segments[index].segment, user.segment(b));
+    EXPECT_EQ(user.chunks[0]->view().num_used(), 2u);
+    check_state(user, 1);
+    user.deallocate(c, 4096);
+    check_state(user, 0);
+    expect_everything_returned(user);
+}
+
+// What other threads have freed goes to its segment.
 TEST(PoolAllocator, ReclaimedChunkIsNotCached) {
     PoolUser user{small};
     void* first = user.allocate(1000);
     void* second = user.allocate(1000);
     user.retire(first, 1000);
+    EXPECT_EQ(SegmentChunkPoolView{user.segment(first)}.num_used(), 2u);
     EXPECT_EQ(user.reclaim(), 1024u);
-    EXPECT_EQ(user.pools.cached_chunks[sizes.find(1000, 32).index].chunk, nullptr);
+    EXPECT_EQ(SegmentChunkPoolView{user.segment(first)}.num_used(), 1u);
     check_state(user, 1);
     EXPECT_EQ(user.allocate(1000), first);
     user.deallocate(first, 1000);
@@ -308,7 +344,6 @@ TEST_P(PoolAllocatorTest, FullSegmentComesBack) {
     EXPECT_TRUE(user.chunks[0]->view().full());
     std::minstd_rand random{42};
     for (uint i = 0; i < 1000; i++) {
-        // the second one takes the place that the first one leaves in the cache
         void* ptrs[2];
         for (void*& ptr : ptrs) {
             const uint64 index = random() % allocated.size();
@@ -346,17 +381,16 @@ TEST_P(PoolAllocatorTest, EmptySegmentIsKept) {
         free(user, allocated[i], 4096);
         check_state(user, 6 - i);
     }
-    // the cached chunk is there only if the owner frees
-    EXPECT_EQ(pool.num_used(), GetParam() ? 1u : 2u);
-    EXPECT_NE(user.pools.cached_segments[index].segment, nullptr);
+    EXPECT_EQ(pool.num_used(), 1u);
+    EXPECT_TRUE(user.pools.idle_segments[index]);
     // the empty segment is used again without the pool
     EXPECT_NE(user.allocate(4096), nullptr);
     EXPECT_NE(user.allocate(4096), nullptr);
     EXPECT_EQ(pool.num_used(), 2u);
-    EXPECT_EQ(user.pools.cached_segments[index].segment, nullptr);
+    EXPECT_FALSE(user.pools.idle_segments[index]);
 }
 
-// A segment of another size is taken before a new segment pool is needed.
+// If there is no memory for a new segment pool, an empty segment is used for another size.
 TEST_P(PoolAllocatorTest, KeptSegmentGetsAnotherSize) {
     PoolUser user{small, 1};
     std::vector<void*> allocated;
@@ -370,13 +404,15 @@ TEST_P(PoolAllocatorTest, KeptSegmentGetsAnotherSize) {
     free(user, allocated[1], 4096);
     check_state(user, 6);
 
-    // One of them is empty and kept. The other one is there as well, or its chunk is in the cache of the owner.
-    ASSERT_NE(user.allocate(3000), nullptr);
+    // the first one of them is kept
+    const IdleSegment& idle = user.pools.idle_segments[sizes.find(4096, 32).index];
+    ASSERT_EQ(idle.segment, user.segment(allocated[0]));
+    ASSERT_EQ(user.allocate(3000), allocated[1]);
     check_state(user, 7);
-    if (GetParam()) {
-        ASSERT_NE(user.allocate(3000), nullptr);
-        check_state(user, 8);
-    }
+    ASSERT_TRUE(idle);
+    ASSERT_EQ(user.allocate(3000), allocated[0]);
+    check_state(user, 8);
+    ASSERT_FALSE(idle);
     EXPECT_EQ(user.allocate(3000), nullptr);
     EXPECT_EQ(user.num_created, 1u);
 }
@@ -415,7 +451,7 @@ TEST(PoolAllocator, UnfitPoolDoesNotHideOthers) {
     check_state(user, 14);
     EXPECT_FALSE(user.chunks[0]->view().full());
     EXPECT_FALSE(user.chunks[1]->view().full());
-    // Two free segments in every pool, whichever is the first in the list. One segment of each pool is what the caches hold.
+    // Two free segments in every pool, whichever is the first in the list. One of the four is kept empty.
     for (uint i : {0, 7, 1, 8}) {
         user.deallocate(allocated[i], 4096);
     }
@@ -443,9 +479,8 @@ TEST_P(PoolAllocatorTest, EmptyPoolIsReleased) {
         free(user, allocated[i], 4096);
         check_state(user, 69 - i);
     }
-    // what is cached belongs to at most two pools
-    EXPECT_LE(user.num_pools(), 2u);
-    EXPECT_GE(user.num_pools(), 1u);
+    // the one with the empty segment that is kept
+    EXPECT_EQ(user.num_pools(), 1u);
     expect_everything_returned(user);
 }
 
@@ -506,7 +541,6 @@ TEST(PoolAllocator, TakeIdle) {
     void* last = user.allocate(500);
     EXPECT_GT(user.num_pools(), 0u);
     user.release_idle();
-    // the last chunk of the size is in its segment now, not in the cache
     check_state(user, 1);
     EXPECT_EQ(user.num_pools(), 1u);
     EXPECT_EQ(user.find(last)->view().num_used(), 1u);
@@ -701,7 +735,7 @@ TEST(PoolAllocator, MemoryPoisonedInAnotherProcess) {
         const uint64 size = sizes_of_requests[i % 5];
         allocated.push_back({user.allocate(size), size});
     }
-    // all lists and both caches have something
+    // all lists have something, empty segments included
     auto free_some = [&](uint first, bool retire) {
         for (uint64 i = first; i < allocated.size(); i += 7) {
             auto& [ptr, size] = allocated[i];
@@ -742,16 +776,16 @@ TEST(PoolAllocatorDeathTest, InvalidFree) {
     PoolUser user{{.chunk_size_log2 = 15, .segment_size_log2 = 12, .with_shadow = true}};
     char* ptr = (char*)user.allocate(100);
     void* freed = user.allocate(100);
-    void* cached = user.allocate(100);
+    void* last = user.allocate(100);
     user.deallocate(freed, 100);
     EXPECT_DEATH(user.deallocate(ptr + 32, 100), "there is no allocation of a pool at this address");
     EXPECT_DEATH(user.deallocate(ptr, 200), "another size or alignment");
     EXPECT_DEATH(user.deallocate(freed, 100), "double free");
     EXPECT_DEATH(user.retire(freed, 100), "double free");
-    // the last chunk of the segment stays in the cache, this is a free as well
-    user.deallocate(cached, 100);
+    // the segment is empty and kept
+    user.deallocate(last, 100);
     user.deallocate(ptr, 100);
-    ASSERT_EQ(user.pools.cached_chunks[sizes.find(100, 32).index].chunk, ptr);
+    ASSERT_TRUE(user.pools.idle_segments[sizes.find(100, 32).index]);
     EXPECT_DEATH(user.deallocate(ptr, 100), "double free");
     EXPECT_DEATH(user.retire(ptr, 100), "double free");
 }

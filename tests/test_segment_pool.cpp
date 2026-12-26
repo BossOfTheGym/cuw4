@@ -150,8 +150,8 @@ TEST(SegmentPool, Full) {
     EXPECT_TRUE(view.full());
 }
 
-// An empty segment that its user has kept gets another size as if it was released and acquired again.
-TEST(SegmentPool, ChangeSize) {
+// Nothing is left of the previous size.
+TEST(SegmentPool, AnotherSize) {
     constexpr PoolSize size_4096 = PoolSize::create(12, false);
     for (bool shadow : {false, true}) {
         SegmentPoolRoot root;
@@ -169,12 +169,11 @@ TEST(SegmentPool, ChangeSize) {
             }
         }
 
-        // handles are in the first one
-        EXPECT_FALSE(view.change_size(first, size_4096));
-        EXPECT_EQ(SegmentChunkPoolView{first}.size(), size_32);
-        EXPECT_TRUE(SegmentChunkPoolView{first}.allocate(32));
-        EXPECT_TRUE(view.change_size(second, size_4096));
-        EXPECT_EQ(view.num_used(), 2u);
+        // handles are in the first one, so it is skipped although it was released later
+        view.release(second);
+        view.release(first);
+        ASSERT_EQ(view.acquire(size_4096), second);
+        EXPECT_EQ(view.num_used(), 1u);
 
         SegmentChunkPoolView segment{second};
         EXPECT_EQ(segment.size(), size_4096);
@@ -183,17 +182,12 @@ TEST(SegmentPool, ChangeSize) {
         EXPECT_EQ(ptr, chunk.memory + 4096);
         EXPECT_TRUE(segment.full());
         segment.deallocate(ptr, 4000, size_4096);
-        EXPECT_TRUE(view.change_size(second, size_1024));
+        view.release(second);
+        ASSERT_EQ(view.acquire(size_1024), second);
         EXPECT_EQ(segment.allocate(1024), chunk.memory + 4096);
+        ASSERT_EQ(view.acquire(size_32), first);
+        EXPECT_TRUE(SegmentChunkPoolView{first}.allocate(32));
     }
-}
-
-TEST(SegmentPoolDeathTest, ChangeSizeOfUsedSegment) {
-    SegmentPoolRoot root;
-    SegmentPoolChunk chunk{&root, small};
-    SegmentChunkPool* segment = chunk.view().acquire(size_32);
-    ASSERT_TRUE(SegmentChunkPoolView{segment}.allocate(32));
-    EXPECT_DEATH((void)chunk.view().change_size(segment, size_96), "segment that is in use cannot get another size");
 }
 
 // Handles take 1 KiB of the first segment of 4 KiB, so there is no place for 4 KiB, but there is one for smaller sizes.

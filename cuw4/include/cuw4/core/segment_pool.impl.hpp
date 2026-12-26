@@ -84,15 +84,6 @@ namespace cuw4 {
         return segment;
     }
 
-    inline bool SegmentPoolView::change_size(SegmentChunkPool* segment, PoolSize size) {
-        CUW4_CHECK(SegmentChunkPoolView{segment}.empty(), "segment that is in use cannot get another size");
-        if (!pool->layout.fits(index_(segment), size)) {
-            return false;
-        }
-        start_(segment, size);
-        return true;
-    }
-
     inline void SegmentPoolView::start_(SegmentChunkPool* segment, PoolSize size) {
         const SegmentLayout& layout = pool->layout;
         const uint32 index = index_(segment);

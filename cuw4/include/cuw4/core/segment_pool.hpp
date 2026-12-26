@@ -63,8 +63,6 @@ namespace cuw4 {
         [[nodiscard]] SegmentChunkPool* acquire(PoolSize size);
         // the segment must be empty
         void release(SegmentChunkPool* segment);
-        // Same as release and acquire, but the caller keeps this very segment. False if the size does not fit into it, nothing changes then.
-        [[nodiscard]] bool change_size(SegmentChunkPool* segment, PoolSize size);
 
         // Handle of the segment that contains the pointer, the pointer must belong to the chunk of the rca.
         SegmentChunkPool* segment(const void* ptr) const {
