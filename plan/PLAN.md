@@ -242,6 +242,12 @@ After it the pools are merged if the owner agrees, docs are updated and final nu
 - `retired_period` is 256 instead of 64 in the tuned branch, for arenas too. `master` is measured with 64 above. The owner has to agree.
 - `max_size_log2` 12 against 14: with 12 objects above 4 KiB stay on arenas, they have 80 % of the bytes of `moderate-random`.
 - The number that shows if pools work: lines from memory per object of `small-random` with 12 threads, 4.6 now, 0.1 in glibc.
+- `experiment/pools`, by the coordinator, with checks (the default), ns, master / pools / glibc: 1 thread `small-random` 22.9 / 25.4 / 23.0, `small-lifo` 16.8 / 17.2 / 25.4,
+  `moderate-random` 71 / 82 / 140; 12 threads `small-random` 209 / 28.7 / 26.7, `moderate-random` 3873 / 132 / 185, `thread-churn` 377 / 276 / 418, `small-exchange` 179 / 170 / 122;
+  `small-fan-out` 2 / 4 / 12 threads 24.0 / 35.4 / 275, 41.2 / 44.9 / 556, 131 / 189 / 4041; `small-pipe` with a half-empty queue 13.3 / 25.4, 14.6 / 28.1. Peak of memory, MiB, 64 live:
+  `small-replacement` 794 / 82 / 70, `moderate-replacement` 512 / 86 / 67, `mixed-replacement` 328 / 296 / 82; `shrink` 96 after trim 72 / 28 / 46.
+- `CUW4_ENABLE_CHECKS` must be the same in everything that is compared. Agents measured pools with `OFF`, the default is `ON`: `small-pipe` 21.2 -> 25.8 with pools, `small-random` 25.0 -> 26.5
+  with one thread. Arenas lose only in `small-pair`, 17.8 -> 19.9.
 - `moderate-random` is at the edge of L3, so anything else that runs on the machine changes it up to 5 times. 4 threads on one L3 and on two are different experiments:
   name the cpus in the description.
 - `small-fan-out` is not comparable with `small-pipe`: it sums the time of both sides. With a model allocator one word per 2 MiB was only 15 - 25 % slower
@@ -277,5 +283,5 @@ After it the pools are merged if the owner agrees, docs are updated and final nu
 | 17-pools-limit | done, not merged: `experiment/pools-limit`, the limit is 16 KiB; 256 KiB is a question for the owner |
 | 17-pools-split-retire | done, not merged: `experiment/pools-split-retire`; one word per segment stays, but apart from what every free reads: `small-fan-out` 272 -> 202 ns with 12 threads, 54 -> 46 with 4. Several words (slots) are in the history: 161 with 12, everything else 1 - 5 % slower |
 | 18-arena-retire-line | done, merged: the retire word of an arena in its own cacheline, a handle takes 192 bytes; `small-fan-out` 58 -> 40 ns with 4 threads, 196 -> 129 with 12, `small-exchange` 217 -> 168; one thread and a single freeing thread are the same |
-| 19-pools | in progress: `experiment/pools`, tuning + limit + word of a segment + `master`; the branch for 16-pools-comparison |
+| 19-pools | done, not merged: `experiment/pools`, tuning + limit + word of a segment + `master`, all 8 configs pass; the branch for 16-pools-comparison |
 | 16-pools-comparison | not started, after 19 |
