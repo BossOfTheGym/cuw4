@@ -427,6 +427,25 @@ Why the caches are like this, ns per object, medians of 3 - 5 rounds:
 - One cached empty segment for all sizes, as it was designed: `small-pipe` 72 with 12 threads instead of 47. What other threads free comes back in portions, a whole segment at a time
   becomes empty, and with 14 sizes most of them went through their pool: a segment gave out 2.5 chunks between two such trips.
 
+First measurement, 2026-12-26: ns per object, before (`master`) / with pools / pools turned off / glibc, medians of 9 runs over 3 copies of the library, default config,
+checks off. The full comparison is stage 16.
+
+| scenario | 1 thread (2 for the last two) | 12 threads |
+| --- | --- | --- |
+| small-random | 23.6 / 34.5 / 22.6 / 22.8 | 203 / 37.6 / 204 / 25.6 |
+| small-lifo | 16.6 / 23.1 / 16.9 / 25.7 | 18.4 / 25.4 / 18.7 / 29.3 |
+| small-fifo | 16.6 / 23.1 / 16.9 / 25.7 | 18.4 / 25.3 / 18.7 / 29.4 |
+| small-pair | 17.4 / 22.2 / 17.6 / 12.1 | 19.1 / 24.2 / 19.3 / 13.2 |
+| small-pipe | 37.5 / 42.1 / 41.6 / 281 | 46.0 / 45.6 / 48.0 / 303 |
+| small-fan-out | 24.1 / 53.4 / 24.7 / 268 | 373 / 263 / 369 / 4023 |
+
+- `small-random` with 12 threads: 4.62 / 0.105 / 4.59 / 0.15 lines from memory per object.
+- With one thread pools take 5 - 11 ns more: 348 instructions per object instead of 262, `find` in both operations and a handle per segment that is
+  not always in L1.
+- `small-fan-out` with 2 threads: more than a half of the time of the allocating thread is the walk over the lists of retired chunks, they are in the cache of
+  the other core. Arenas get only a number of bytes.
+- Peak of memory in MiB: `small-replacement` 824 / 80 / 824 / 69, `mixed-replacement` 328 / 320 / 328 / 82. In the latter almost all bytes are in objects above 4 KiB.
+
 ## alloc
 
 ### options, `alloc/options.hpp`, `alloc/config_parser.hpp`
