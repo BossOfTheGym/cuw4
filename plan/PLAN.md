@@ -275,6 +275,7 @@ After it the pools are merged if the owner agrees, docs are updated and final nu
 | 16-pools-tuning | done, not merged: `experiment/pools-tuning`; faster than `simple` everywhere except `small-pipe` and `small-fan-out` with 12 threads |
 | 17-arena-fetch-add | done, merged: `small-fan-out` 107 -> 58 ns with 4 threads on one L3, 108 -> 89 on two, 362 -> 196 with 12; one thread is the same |
 | 17-pools-limit | done, not merged: `experiment/pools-limit`, the limit is 16 KiB; 256 KiB is a question for the owner |
-| 17-pools-split-retire | in progress |
+| 17-pools-split-retire | done, not merged: `experiment/pools-split-retire`; one word per segment stays, but apart from what every free reads: `small-fan-out` 272 -> 202 ns with 12 threads, 54 -> 46 with 4. Several words (slots) are in the history: 161 with 12, everything else 1 - 5 % slower |
 | 18-arena-retire-line | done, merged: the retire word of an arena in its own cacheline, a handle takes 192 bytes; `small-fan-out` 58 -> 40 ns with 4 threads, 196 -> 129 with 12, `small-exchange` 217 -> 168; one thread and a single freeing thread are the same |
-| 16-pools-comparison | not started, after 17 |
+| 19-pools | in progress: `experiment/pools`, tuning + limit + word of a segment + `master`; the branch for 16-pools-comparison |
+| 16-pools-comparison | not started, after 19 |
