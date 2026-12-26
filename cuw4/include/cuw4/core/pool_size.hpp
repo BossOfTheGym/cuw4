@@ -116,16 +116,28 @@ namespace cuw4 {
     // * size zero, alignment zero, alignment above the limit;
     // * requests that are too big for the table or for the pools, and those where the size and the alignment together do not tell the answer.
     // An alignment that is not a power of two is not noticed.
+    // A request for exactly 8 KiB shares its entry with an alignment of 8 KiB, which may be above the limit. Such entries are marked, only they
+    // need a look at the alignment, so other sizes do not pay for it.
     struct PoolSizeTable {
-        static constexpr uint64 max_size_log2 = 12;
+        static constexpr uint64 max_size_log2 = 14;
 
         static constexpr PoolSizeTable create(const PoolConfig& config, uint64 max_alignment);
 
         constexpr PoolSize find(uint64 size, uint64 alignment) const {
             const uint64 index = ((size - 1) | (alignment - 1)) >> PoolSize::min_shift;
-            return index < std::size(sizes) ? sizes[index] : PoolSize{};
+            if (index >= std::size(sizes)) [[unlikely]] {
+                return {};
+            }
+            const PoolSize found = sizes[index];
+            if (found) [[likely]] {
+                return found;
+            }
+            return found.index >= mark && alignment <= max_alignment ? PoolSize{(uint8)(found.index - mark)} : PoolSize{};
         }
 
+        static constexpr uint8 mark = 2 * PoolSize::num_sizes; // added to the index of a size, no size has such an index
+
+        uint64 max_alignment{};
         PoolSize sizes[1 << (max_size_log2 - PoolSize::min_shift)]{};
     };
 
@@ -155,13 +167,15 @@ namespace cuw4 {
 
     constexpr PoolSizeTable PoolSizeTable::create(const PoolConfig& config, uint64 max_alignment) {
         PoolSizeTable table;
+        table.max_alignment = max_alignment;
         for (uint64 i = 0; i < std::size(table.sizes); i++) {
             // the greatest size of the entry and the greatest alignment that leads to it
             const uint64 size = (i + 1) << PoolSize::min_shift;
             const uint64 alignment = uint64{1} << std::countr_one(size - 1);
+            const bool allowed = alignment <= max_alignment;
             const PoolSize found = config.find(size, 1);
-            if (alignment <= max_alignment && found == config.find(size, alignment)) {
-                table.sizes[i] = found;
+            if (found && found == config.find(size, allowed ? alignment : max_alignment)) {
+                table.sizes[i] = allowed ? found : PoolSize{(uint8)(found.index + mark)};
             }
         }
         return table;

@@ -140,9 +140,9 @@ TEST(PoolSize, Table) {
                     if (found) {
                         ASSERT_LE(alignment, max_alignment) << size;
                         ASSERT_EQ(found.index, search(config, size, alignment).index) << "size " << size << ", alignment " << alignment;
-                    } else if (config.max_size_log2 && size <= 4096 && size <= intpow2(config.max_size_log2) && alignment <= 32) {
-                        // a size that needs more alignment than the limit may be missing
-                        ASSERT_GT(uint64{1} << std::countr_one((size - 1) | 31), max_alignment) << size;
+                    } else if (alignment <= 32 && size <= intpow2(PoolSizeTable::max_size_log2)) {
+                        // the alignment is not a restriction, so only what pools do not have is missing
+                        ASSERT_FALSE(config.max_size_log2 && size <= intpow2(config.max_size_log2)) << size;
                     }
                 }
                 EXPECT_FALSE(table.find(0, alignment));
@@ -155,14 +155,18 @@ TEST(PoolSize, Table) {
     }
 }
 
-// The hot path of the default config: every request that pools have a size for.
+// The hot path of the default config: every request that pools have a size for. The alignment has a limit that is less than the sizes.
 TEST(PoolSize, TableIsComplete) {
-    const PoolConfig config{12, 12, 18};
-    const PoolSizeTable table = PoolSizeTable::create(config, 4096);
-    for (uint64 alignment = 1; alignment <= 4096; alignment *= 2) {
-        for (uint64 size = 1; size <= 4096; size++) {
-            ASSERT_EQ(table.find(size, alignment).index, config.find(size, alignment).index) << size << ' ' << alignment;
-            ASSERT_TRUE(table.find(size, alignment));
+    for (const PoolConfig& config : {PoolConfig{12, 12, 18}, {14, 14, 18}}) {
+        const PoolSizeTable table = PoolSizeTable::create(config, 4096);
+        for (uint64 alignment = 1; alignment <= 4096; alignment *= 2) {
+            for (uint64 size = 1; size <= intpow2(config.max_size_log2); size++) {
+                ASSERT_EQ(table.find(size, alignment).index, config.find(size, alignment).index) << size << ' ' << alignment;
+                ASSERT_TRUE(table.find(size, alignment));
+            }
+        }
+        for (uint64 size = 1; size <= intpow2(config.max_size_log2); size++) {
+            ASSERT_FALSE(table.find(size, 8192)) << size;
         }
     }
 }
