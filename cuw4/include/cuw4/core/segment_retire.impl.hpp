@@ -9,14 +9,14 @@
 #include "cuw4/core/segment_retire.hpp"
 
 namespace cuw4 {
-    inline SegmentChunkPool* RetiredSegments::pop() {
-        SegmentChunkPool* segment = head;
-        if (segment) {
-            unpoison_memory(segment, sizeof(SegmentChunkPool));
-            head = segment->next_retired;
-            segment->next_retired = nullptr;
+    inline RetireSlot* RetiredSlots::pop() {
+        RetireSlot* slot = head;
+        if (slot) {
+            unpoison_memory(slot, sizeof(RetireSlot));
+            head = slot->next_retired;
+            slot->next_retired = nullptr;
         }
-        return segment;
+        return slot;
     }
 
     // Marks of a link between retired chunks. The last one has both and points to itself. So every marked link points into the segment, any
@@ -74,7 +74,8 @@ namespace cuw4 {
 
         const uint32 number = range.number(chunk);
         const bool suspected = mark_retired_(range, chunk);
-        RetireReclaimPtr previous = RetireReclaimView{&segment->retired}.retire_update(NoBackoff{}, [&](uint64 data) {
+        RetireSlot* slot = SegmentChunkPoolView{segment}.slot(number);
+        RetireReclaimPtr previous = RetireReclaimView{&slot->retired}.retire_update(NoBackoff{}, [&](uint64 data) {
             const auto list = RetiredChunkList::from_data(data);
             const uint64 link = list.empty
                 ? (uint64)chunk | retired_end_marks_
@@ -85,11 +86,11 @@ namespace cuw4 {
         if (previous.retired()) {
             return previous;
         }
-        return RetireReclaimView{&pool.pool->chunk.retired}.retire_ptr(segment, NoBackoff{}, SegmentRetireOps{});
+        return RetireReclaimView{&pool.pool->retired}.retire_ptr(slot, NoBackoff{}, SlotRetireOps{});
     }
 
-    inline RetiredSegments reclaim_segments(SegmentPoolView pool) {
-        return {RetireReclaimView{&pool.pool->chunk.retired}.reclaim_reset().ptr<SegmentChunkPool>()};
+    inline RetiredSlots reclaim_slots(SegmentPoolView pool) {
+        return {RetireReclaimView{&pool.pool->retired}.reclaim_reset().ptr<RetireSlot>()};
     }
 
     // finds the tail and the count
@@ -115,8 +116,8 @@ namespace cuw4 {
         return list;
     }
 
-    inline uint32 reclaim_chunks(SegmentChunkPoolView segment) {
-        auto list = RetiredChunkList::from_data(RetireReclaimView{&segment.segment->retired}.reclaim_reset().data());
+    inline uint32 reclaim_chunks(SegmentChunkPoolView segment, RetireSlot* slot) {
+        auto list = RetiredChunkList::from_data(RetireReclaimView{&slot->retired}.reclaim_reset().data());
         CUW4_ASSERT(!list.empty, "nothing is retired");
         if (!list.counted) [[unlikely]] {
             list = count_retired_(segment, list);

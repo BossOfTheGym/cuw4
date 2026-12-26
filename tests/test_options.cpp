@@ -380,11 +380,11 @@ TEST(Options, LimitsAreInclusive) {
         "cache_size_log2 = 0\nmax_cached_chunk_size_log2 = 0\n"
         "[rca]\nregion_size_log2 = " + to_text(conf_max_region_size_log2) + "\nmin_chunk_size_log2 = "
             + to_text(conf_min_chunk_size_log2) + "\nmax_chunk_size_log2 = 21\nsplits_log2 = 0\nretain = off\n"
-        "[pool]\nmax_size_log2 = 5\nmax_half_size_log2 = 7\nsegment_size_log2 = 8\n",
+        "[pool]\nmax_size_log2 = 5\nmax_half_size_log2 = 7\nsegment_size_log2 = 9\n",
         [](AllocatorOptions& options) {
             options.allocator = {HeapSharing::Private, 1, 5, 5, 0, 0};
             options.rca = {conf_max_region_size_log2, conf_min_chunk_size_log2, 21, 0, 12, false};
-            options.pool = {5, 7, 8};
+            options.pool = {5, 7, 9}; // a segment has to be bigger than its handle
         }
     );
 }

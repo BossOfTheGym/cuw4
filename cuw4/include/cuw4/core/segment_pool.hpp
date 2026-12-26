@@ -28,14 +28,17 @@
 
 namespace cuw4 {
     struct alignas(conf_cacheline) SegmentPool {
-        // Read-mostly, used by all threads. Everything except for the beginning is immutable.
-        ChunkHandle chunk{}; // the list of segments is retired
+        // Read-mostly, every free of any thread reads it. Everything except for the link of the beginning is immutable.
+        ChunkHandle chunk{};
         void* memory{};
         AllocRecord* records{}; // nullptr if diagnostics are off
         SegmentLayout layout{};
 
-        // Volatile, used by the owner thread only.
-        alignas(conf_cacheline) ListEntry list_entry{}; // for whoever keeps the pool
+        // Changes when a slot is retired, much more often than the owner thread needs the fields that follow.
+        alignas(conf_cacheline) RetireReclaimPtr retired{}; // atomic, the list of slots
+
+        // Used by the owner thread only, when a whole segment is given out or released.
+        ListEntry list_entry{};                         // for whoever keeps the pool
         ListEntry free{};                               // list of segments
         uint32 top{};                                   // the first segment that was never used
         uint32 num_used{};
@@ -67,6 +70,13 @@ namespace cuw4 {
         // Handle of the segment that contains the pointer, the pointer must belong to the chunk of the rca.
         SegmentChunkPool* segment(const void* ptr) const {
             SegmentChunkPool* segment = segment_(divpow2((uint64)subptr(ptr, pool->memory), pool->layout.segment_size_log2));
+            unpoison_memory(segment, sizeof(SegmentChunkPool));
+            return segment;
+        }
+
+        // the segment that a retired slot belongs to
+        SegmentChunkPool* segment_of(const RetireSlot* slot) const {
+            SegmentChunkPool* segment = segment_((uint64)subptr(slot, pool->memory) / sizeof(SegmentChunkPool));
             unpoison_memory(segment, sizeof(SegmentChunkPool));
             return segment;
         }

@@ -35,7 +35,7 @@ namespace cuw4 {
         }
 
         constexpr uint64 handles_size() const {
-            return num_segments() * conf_handle_size;
+            return num_segments() * conf_segment_handle_size;
         }
 
         constexpr uint64 taken_size() const {

@@ -125,11 +125,12 @@ namespace cuw4 {
 
     inline PoolAllocatorView::Reclaimed PoolAllocatorView::reclaim(SegmentPool* pool) {
         Reclaimed result;
-        RetiredSegments retired = reclaim_segments({pool});
-        while (SegmentChunkPool* segment = retired.pop()) {
-            CUW4_ASSERT(!result.released, "a segment pool with retired segments is not in use");
+        RetiredSlots retired = reclaim_slots({pool});
+        while (RetireSlot* slot = retired.pop()) {
+            CUW4_ASSERT(!result.released, "a segment pool with retired chunks is not in use");
+            SegmentChunkPool* segment = SegmentPoolView{pool}.segment_of(slot);
             SegmentChunkPoolView view{segment};
-            result.bytes += view.size().size() * reclaim_chunks(view);
+            result.bytes += view.size().size() * reclaim_chunks(view, slot);
             result.released = place_segment_(pools, pool, segment);
         }
         return result;

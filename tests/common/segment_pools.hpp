@@ -144,10 +144,11 @@ namespace cuw4 {
             RetiredChunks pools = root.reclaim();
             while (ChunkHandle* handle = pools.pop()) {
                 auto* chunk = (SegmentPoolChunk*)handle;
-                RetiredSegments retired = reclaim_segments(chunk->view());
-                while (SegmentChunkPool* segment = retired.pop()) {
+                RetiredSlots retired = reclaim_slots(chunk->view());
+                while (RetireSlot* slot = retired.pop()) {
+                    SegmentChunkPool* segment = chunk->view().segment_of(slot);
                     const bool was_full = SegmentChunkPoolView{segment}.full();
-                    num_reclaimed += reclaim_chunks({segment});
+                    num_reclaimed += reclaim_chunks({segment}, slot);
                     place(chunk, {segment}, was_full);
                 }
             }

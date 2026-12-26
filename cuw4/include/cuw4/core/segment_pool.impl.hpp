@@ -102,7 +102,9 @@ namespace cuw4 {
 
     inline void SegmentPoolView::release(SegmentChunkPool* segment) {
         CUW4_CHECK(SegmentChunkPoolView{segment}.empty(), "release of a segment that is in use");
-        CUW4_ASSERT(!RetireReclaimView{&segment->retired}.any_retired(), "more chunks are freed than allocated");
+        for (RetireSlot& slot : segment->slots) {
+            CUW4_ASSERT(!RetireReclaimView{&slot.retired}.any_retired(), "more chunks are freed than allocated");
+        }
         CUW4_ASSERT(pool->num_used, "the segment is already released");
         *segment = {};
         list_push_head(&pool->free, &segment->list_entry);

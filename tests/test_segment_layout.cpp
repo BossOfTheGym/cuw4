@@ -28,12 +28,12 @@ namespace {
 TEST(SegmentLayout, Valid) {
     uint64 num_valid = 0;
     for_all_layouts([&](const SegmentLayout& layout) {
-        const uint64 taken = (uint64)layout.chunk_size / layout.segment_size() * 128 + layout.reserved_size;
+        const uint64 taken = (uint64)layout.chunk_size / layout.segment_size() * conf_segment_handle_size + layout.reserved_size;
         ASSERT_EQ(layout.taken_size(), taken);
         ASSERT_EQ(layout.valid(), taken < layout.chunk_size) << layout.chunk_size << " " << layout.segment_size_log2;
         num_valid += layout.valid();
     });
-    EXPECT_GT(num_valid, 1000u);
+    EXPECT_GT(num_valid, 900u);
 
     EXPECT_TRUE((SegmentLayout{3 << 18, 18, 0}.valid())); // any number of segments
     EXPECT_FALSE((SegmentLayout{0, 18, 0}.valid()));
@@ -42,8 +42,8 @@ TEST(SegmentLayout, Valid) {
     EXPECT_FALSE((SegmentLayout{1 << 18, 4, 0}.valid()));
     EXPECT_FALSE((SegmentLayout{1u << 31, 18, 0}.valid()));
     EXPECT_FALSE((SegmentLayout{1u << 31, 31, 0}.valid()));
-    EXPECT_FALSE((SegmentLayout{1 << 18, 18, (1 << 18) - 128}.valid()));
-    EXPECT_TRUE((SegmentLayout{1 << 18, 18, (1 << 18) - 129}.valid()));
+    EXPECT_FALSE((SegmentLayout{1 << 18, 18, (1 << 18) - conf_segment_handle_size}.valid()));
+    EXPECT_TRUE((SegmentLayout{1 << 18, 18, (1 << 18) - conf_segment_handle_size - 1}.valid()));
 }
 
 // Chunks of every size: they do not overlap what is taken, stay inside of the segment, are aligned, and none is forgotten.

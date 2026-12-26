@@ -7,6 +7,7 @@
 //         (void)root.retire_ptr(chunk, SimpleBackoff{}, ChunkRetireOps{});
 //     }
 //
+// The retire word is not a part of the beginning: what is retired depends on the kind of the handle, and so does the best place for the word.
 // See retire_reclaim.hpp for the rules, chunk_header.hpp for the header.
 
 #include <type_traits>
@@ -18,7 +19,6 @@ namespace cuw4 {
     // the first field of every handle
     struct ChunkHandle {
         ChunkHeader header{};
-        RetireReclaimPtr retired{};  // atomic, what is retired depends on the kind of the handle
         ChunkHandle* next_retired{}; // belongs to whoever retires or reclaims the chunk, protected by the retired flag
     };
 

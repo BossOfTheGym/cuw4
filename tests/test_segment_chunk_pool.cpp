@@ -110,27 +110,29 @@ TEST(SegmentChunkPool, Create) {
     EXPECT_EQ(segment.view.num_used(), 0u);
     EXPECT_TRUE(segment.view.empty());
     EXPECT_FALSE(segment.view.full());
-    EXPECT_EQ(segment.handle.retired.raw, 0u);
-    EXPECT_EQ(segment.handle.next_retired, nullptr);
+    for (const RetireSlot& slot : segment.handle.slots) {
+        EXPECT_EQ(slot.retired.raw, 0u);
+        EXPECT_EQ(slot.next_retired, nullptr);
+    }
     EXPECT_EQ(segment.handle.list_entry.next, nullptr);
 }
 
 TEST(SegmentChunkPool, CreateFailure) {
     alignas(4096) static char memory[4096];
-    alignas(conf_cacheline) char handle[192];
+    alignas(SegmentChunkPool) char handle[conf_segment_handle_size + 64];
     AllocRecord records[128];
     const SegmentChunkPoolConfig valid{.memory = memory, .size = size_96, .first = 1, .end = 42};
     auto create = [&](auto&& change) {
         SegmentChunkPoolConfig config = valid;
         change(config);
-        bool created = !!SegmentChunkPoolView::create({handle, 128}, config);
+        bool created = !!SegmentChunkPoolView::create({handle, conf_segment_handle_size}, config);
         unpoison_memory(memory, sizeof(memory));
         return created;
     };
     EXPECT_TRUE(create([](SegmentChunkPoolConfig&) {}));
     EXPECT_FALSE(SegmentChunkPoolView::create({}, valid));
     EXPECT_FALSE(SegmentChunkPoolView::create({handle, 127}, valid));
-    EXPECT_FALSE(SegmentChunkPoolView::create({handle + 32, 128}, valid));
+    EXPECT_FALSE(SegmentChunkPoolView::create({handle + 32, conf_segment_handle_size}, valid));
     EXPECT_FALSE(create([](SegmentChunkPoolConfig& config) { config.memory = nullptr; }));
     EXPECT_FALSE(create([](SegmentChunkPoolConfig& config) { config.memory = memory + 16; }));
     EXPECT_TRUE(create([](SegmentChunkPoolConfig& config) { config.memory = memory + 32; config.end = 41; }));
