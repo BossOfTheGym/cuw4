@@ -116,6 +116,28 @@ TEST_P(TlaView, OutOfLimits) {
     EXPECT_EQ(user.view.stats().operations.allocated.count, 0u);
 }
 
+// Sizes of pools go beyond the limit of the alignment.
+TEST_P(TlaView, LowMaxAlignment) {
+    AllocatorOptions limited = options();
+    limited.allocator.max_alignment_log2 = 8;
+    TestAllocator test{limited};
+    TlaUser user = test.user();
+    for (ArenaCategory category : {General, ShortTerm, LongTerm}) {
+        for (uint64 size : {0ul, 1ul, 200ul, 256ul, 300ul, 512ul, 4096ul, 5000ul}) {
+            for (uint64 alignment = 1; alignment <= 256; alignment *= 2) {
+                void* ptr = user.allocate(size, alignment, category);
+                ASSERT_NE(ptr, nullptr) << size << " " << alignment;
+                ASSERT_TRUE(is_aligned(ptr, alignment < 32 ? 32 : alignment));
+                user.deallocate(ptr, size, alignment);
+            }
+            for (uint64 alignment : {0, 48, 255, 257, 512, 1024, 4096}) {
+                EXPECT_EQ(user.allocate(size, alignment, category), nullptr) << size << " " << alignment;
+            }
+        }
+    }
+    expect_everything_returned(test, {user});
+}
+
 namespace {
     uint64 batch_stride(uint64 size, uint64 alignment) {
         return align(std::max<uint64>(size, 1), std::max<uint64>(alignment, 32));

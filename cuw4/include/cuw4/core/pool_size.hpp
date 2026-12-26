@@ -8,6 +8,10 @@
 // The shift is at least 5 in both, so a chunk is aligned to 1 << shift if it lies at a multiple of its size from an aligned address.
 // There is no size 48: its alignment would be less than the minimum.
 
+#include <array>
+#include <bit>
+#include <iterator>
+
 #include "cuw4/base/bits.hpp"
 #include "cuw4/base/conf.hpp"
 
@@ -38,12 +42,22 @@ namespace cuw4 {
         }
 
         constexpr uint64 size() const {
-            return (uint64)(half() ? 3 : 1) << shift();
+            return sizes_[index];
         }
 
         constexpr uint64 alignment() const {
             return uint64{1} << shift();
         }
+
+        // a load is shorter than the computation, every operation counts bytes
+        static constexpr std::array<uint32, num_sizes> sizes_ = [] {
+            std::array<uint32, num_sizes> sizes{};
+            for (uint32 i = 0; i < num_shifts; i++) {
+                sizes[i] = uint32{1} << (min_shift + i);
+                sizes[num_shifts + i] = uint32{3} << (min_shift + i);
+            }
+            return sizes;
+        }();
 
         uint8 index{num_sizes}; // powers of two first, then half-steps. num_sizes means no size
     };
@@ -90,6 +104,24 @@ namespace cuw4 {
         return nullptr;
     }
 
+    // Answers of PoolConfig::find for small requests, computed in advance: the hot path of every operation. Everything that is not usual
+    // gives an empty size, then the request has to be looked at in detail:
+    // * size zero, alignment zero, alignment above the limit;
+    // * requests that are too big for the table or for the pools, and those where the size and the alignment together do not tell the answer.
+    // An alignment that is not a power of two is not noticed.
+    struct PoolSizeTable {
+        static constexpr uint64 max_size_log2 = 12;
+
+        static constexpr PoolSizeTable create(const PoolConfig& config, uint64 max_alignment);
+
+        constexpr PoolSize find(uint64 size, uint64 alignment) const {
+            const uint64 index = ((size - 1) | (alignment - 1)) >> PoolSize::min_shift;
+            return index < std::size(sizes) ? sizes[index] : PoolSize{};
+        }
+
+        PoolSize sizes[1 << (max_size_log2 - PoolSize::min_shift)]{};
+    };
+
     // numbers in the messages above
     static_assert(PoolSize::min_shift == 5 && PoolSize::max_shift == 20 && conf_max_chunk_size_log2 == 30);
 
@@ -112,5 +144,19 @@ namespace cuw4 {
         }
         const uint64 shift = k > PoolSize::min_shift && alignment <= uint64{1} << (k - 1) ? k - 1 : k;
         return shift + 2 <= max_half_size_log2 ? PoolSize::create((uint32)shift, true) : PoolSize{};
+    }
+
+    constexpr PoolSizeTable PoolSizeTable::create(const PoolConfig& config, uint64 max_alignment) {
+        PoolSizeTable table;
+        for (uint64 i = 0; i < std::size(table.sizes); i++) {
+            // the greatest size of the entry and the greatest alignment that leads to it
+            const uint64 size = (i + 1) << PoolSize::min_shift;
+            const uint64 alignment = uint64{1} << std::countr_one(size - 1);
+            const PoolSize found = config.find(size, 1);
+            if (alignment <= max_alignment && found == config.find(size, alignment)) {
+                table.sizes[i] = found;
+            }
+        }
+        return table;
     }
 }

@@ -1,5 +1,6 @@
 #include "cuw4/core/pool_size.hpp"
 
+#include <bit>
 #include <set>
 
 #include "common/checks.hpp"
@@ -103,6 +104,45 @@ TEST(PoolSize, FindEverySize) {
             for (uint64 size = 1; size <= (1 << 14) + 1; size++) {
                 ASSERT_NO_FATAL_FAILURE(expect_same(config, size, intpow2<uint64>(alignment_log2)));
             }
+        }
+    }
+}
+
+// The table never disagrees with the definition. What it does not know is only what it is not supposed to know.
+TEST(PoolSize, Table) {
+    for (const PoolConfig& config : {PoolConfig{12, 12, 18}, {14, 14, 18}, {12, 0, 18}, {0, 12, 18}, {10, 14, 18}, {14, 10, 18}, {5, 7, 18}, {}}) {
+        for (uint64 max_alignment : {32, 256, 4096, 8192}) {
+            const PoolSizeTable table = PoolSizeTable::create(config, max_alignment);
+            for (uint32 alignment_log2 = 0; alignment_log2 <= 15; alignment_log2++) {
+                const uint64 alignment = intpow2<uint64>(alignment_log2);
+                for (uint64 size = 1; size <= (1 << 14) + 1; size++) {
+                    const PoolSize found = table.find(size, alignment);
+                    if (found) {
+                        ASSERT_LE(alignment, max_alignment) << size;
+                        ASSERT_EQ(found.index, search(config, size, alignment).index) << "size " << size << ", alignment " << alignment;
+                    } else if (config.max_size_log2 && size <= 4096 && size <= intpow2(config.max_size_log2) && alignment <= 32) {
+                        // a size that needs more alignment than the limit may be missing
+                        ASSERT_GT(uint64{1} << std::countr_one((size - 1) | 31), max_alignment) << size;
+                    }
+                }
+                EXPECT_FALSE(table.find(0, alignment));
+            }
+            EXPECT_FALSE(table.find(~uint64{}, 32));
+            EXPECT_FALSE(table.find(32, 0));
+            EXPECT_FALSE(table.find(0, 0));
+            EXPECT_FALSE(table.find(32, uint64{1} << 63));
+        }
+    }
+}
+
+// The hot path of the default config: every request that pools have a size for.
+TEST(PoolSize, TableIsComplete) {
+    const PoolConfig config{12, 12, 18};
+    const PoolSizeTable table = PoolSizeTable::create(config, 4096);
+    for (uint64 alignment = 1; alignment <= 4096; alignment *= 2) {
+        for (uint64 size = 1; size <= 4096; size++) {
+            ASSERT_EQ(table.find(size, alignment).index, config.find(size, alignment).index) << size << ' ' << alignment;
+            ASSERT_TRUE(table.find(size, alignment));
         }
     }
 }

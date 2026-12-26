@@ -55,6 +55,8 @@ namespace cuw4 {
         bool allow(ArenaCategory category, uint64 size, uint64 alignment) const;
         // The size of pools the request goes to, empty if it goes to arenas. The size must not be zero.
         PoolSize pool_size(ArenaCategory category, uint64 size, uint64 alignment) const;
+        // Same if the category is known to use pools, for a request that is known to be allowed.
+        PoolSize pool_size(uint64 size, uint64 alignment) const;
         // Same as allow for a batch, falsy if it is not allowed. A batch is allocated from one chunk. Size zero is treated as 1.
         BatchLayout batch_layout(ArenaCategory category, uint64 count, uint64 size, uint64 alignment) const;
 
@@ -62,6 +64,7 @@ namespace cuw4 {
         uint64 max_alignment{};
         uint64 max_alloc_size[num_arena_categories]{}; // zero if the rca is disabled
         PoolConfig pool{};
+        PoolSizeTable pool_sizes{};
     };
 
     struct Allocator {

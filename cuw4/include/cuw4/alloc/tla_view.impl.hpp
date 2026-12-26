@@ -38,6 +38,12 @@ namespace cuw4 {
 
     inline void* TlaMemoryView::allocate(ArenaCategory category, uint64 size, uint64 alignment) {
         const AllocatorLimits& limits = allocator->limits;
+        // Most of the requests. What the table knows is within the limits, except for an alignment that is not a power of two.
+        if (uses_pools(category) && is_alignment(alignment)) [[likely]] {
+            if (PoolSize pool_size = limits.pool_sizes.find(size, alignment)) [[likely]] {
+                return allocate_from_pools_(category, size, pool_size);
+            }
+        }
         size = size ? size : 1;
         if (!limits.allow(category, size, alignment)) [[unlikely]] {
             return nullptr;
@@ -145,7 +151,7 @@ namespace cuw4 {
     inline void TlaMemoryView::deallocate_own_(ChunkHandle* handle, void* ptr, uint64 size, uint64 alignment) {
         ArenaType type = ArenaType::from_raw(handle->header.type());
         if (type.kind == ArenaKind::Pool) {
-            const PoolSize pool_size = allocator->limits.pool.find(size, alignment);
+            const PoolSize pool_size = allocator->limits.pool_size(size, alignment);
             SegmentPool* released = pools_(type.category).deallocate((SegmentPool*)handle, ptr, size, pool_size);
             if (released) [[unlikely]] {
                 release_chunk_(*this, SegmentPoolView{released}.memory());
@@ -172,7 +178,7 @@ namespace cuw4 {
         RetireReclaimPtr previous;
         uint64 bytes;
         if (ArenaType::from_raw(header.type()).kind == ArenaKind::Pool) {
-            const PoolSize pool_size = view.allocator->limits.pool.find(size, alignment);
+            const PoolSize pool_size = view.allocator->limits.pool_size(size, alignment);
             previous = retire_chunk({(SegmentPool*)handle}, ptr, size, pool_size);
             bytes = pool_size.size();
         } else {
