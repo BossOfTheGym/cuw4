@@ -63,6 +63,37 @@ An experiment on top of the variant "simple", independent of the choice between 
 Expected gain: one atomic operation less for the first free into a segment, less code, no writes of other threads to handles of segments.
 Expected loss: all threads that free into one chunk of the rca compete for one word instead of one per segment. The bigger the chunk, the worse.
 
+**Built in this branch**, details are in `plan/DESIGN.md`, "Direct retire". Measured against `simple` with a default build without checks, 2 MiB chunks, medians of
+9 runs (3 copies of the library), ns of the time of a thread per object. Cpus 0-5 and 6-11 have different L3.
+
+| scenario | threads | cpus | simple | direct | ratio |
+|---|---|---|---|---|---|
+| `small-fan-out` | 2 | 0,1 | 53.3 | 52.9 | 0.99 |
+| `small-fan-out` | 2 | 0,6 | 174 | 174 | 1.00 |
+| `small-fan-out` | 4 | 0-3 | 67.7 | 163 | 2.41 |
+| `small-fan-out` | 4 | 0,1,6,7 | 171 | 203 | 1.19 |
+| `small-fan-out` | 12 | 0-11 | 263 | 731 | 2.78 |
+| `small-exchange` | 2 | 0,1 | 68.4 | 70.8 | 1.03 |
+| `small-exchange` | 4 | 0-3 | 91.0 | 96.5 | 1.06 |
+| `small-exchange` | 4 | 0,1,6,7 | 242 | 255 | 1.05 |
+| `small-exchange` | 12 | 0-11 | 284 | 303 | 1.07 |
+| `small-pipe` | 2 | 0,1 | 42.1 | 40.3 | 0.96 |
+| `small-pipe` | 2 | 0,6 | 132 | 133 | 1.01 |
+| `small-pipe` | 4 | 0-3 | 42.8 | 41.1 | 0.96 |
+| `small-pipe` | 12 | 0-11 | 45.7 | 44.2 | 0.97 |
+| `thread-churn` | 1 / 4 / 12 | 0 / 0-3 / 0-11 | 64.0 / 103 / 342 | 64.6 / 107 / 369 | 1.01 / 1.03 / 1.08 |
+| `small-random` | 1 / 12 | 0 / 0-11 | 34.8 / 37.9 | 34.6 / 38.1 | 1.00 / 1.01 |
+| `small-lifo` | 1 / 12 | 0 / 0-11 | 22.9 / 25.3 | 23.4 / 25.4 | 1.02 / 1.01 |
+
+- The expected loss is there and is big: as soon as several threads free into one pool they compete for one word. Most of it is on their side: 36 -> 120 ns per free with
+  4 threads on 0-3, 182 -> 645 with 12. The allocating thread also gets slower, 38 -> 52 and 91 -> 114, so the whole pipeline gives 26% and 20% fewer objects per second.
+- The expected gain is small: 3 - 4% where one thread frees and shares the L3 with the owner, nothing if it does not.
+- Total time of reclaiming is not better: 10 - 14 ns per chunk of 32 bytes instead of 6 - 15 in the same L3, 36 instead of 34 from another one.
+- The longest pause is much better, but because of the limit and not because of the direct retire: 60000 chunks of 32 bytes 372 -> 128 us in the same L3, 2056 -> 205 from
+  another one; a million of them 11.1 ms -> 31 us and 33.7 ms -> 98 us; a million of mixed sizes 39 -> 0.15 ms and 42 -> 0.16 ms (one run each). In `simple` a segment is
+  reclaimed as a whole, the same limit with a rest per segment pool could be tried there.
+- Peak memory is the same with the limit: 309 MiB if another thread frees a million objects between bursts, 20 times.
+
 ### Risks to check
 
 - Handles have the same offset in every chunk, so with many chunks they compete for the same sets of the cache. Look at `small-random-big-heap`. If it is
