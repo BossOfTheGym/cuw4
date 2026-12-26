@@ -438,7 +438,7 @@ Why the caches are like this, ns per object, medians of 3 - 5 rounds:
 - One cached empty segment for all sizes, as it was designed: `small-pipe` 72 with 12 threads instead of 47. What other threads free comes back in portions, a whole segment at a time
   becomes empty, and with 14 sizes most of them went through their pool: a segment gave out 2.5 chunks between two such trips.
 
-First measurement, 2026-12-26: ns per object, before (`master`) / with pools / pools turned off / glibc, medians of 9 runs over 3 copies of the library, default config,
+First measurement of the variant "simple", 2026-12-26: ns per object, before (`master`) / with pools / pools turned off / glibc, medians of 9 runs over 3 copies of the library, default config,
 checks off. The full comparison is stage 16.
 
 | scenario | 1 thread (2 for the last two) | 12 threads |
@@ -456,6 +456,36 @@ checks off. The full comparison is stage 16.
 - `small-fan-out` with 2 threads: more than a half of the time of the allocating thread is the walk over the lists of retired chunks, they are in the cache of
   the other core. Arenas get only a number of bytes.
 - Peak of memory in MiB: `small-replacement` 824 / 80 / 824 / 69, `mixed-replacement` 328 / 320 / 328 / 82. In the latter almost all bytes are in objects above 4 KiB.
+
+"Grouped" against "simple", 2026-12-26. Speed: ns per object, simple / grouped, medians of 12 runs over 3 copies of each library, default config, checks off.
+
+| scenario | 1 thread (2 for pipe and fan-out) | 12 threads |
+| --- | --- | --- |
+| small-random | 34.7 / 35.3 | 38.0 / 38.4 |
+| small-lifo | 22.9 / 23.0 | 25.4 / 25.4 |
+| small-pair | 22.2 / 22.1 | 24.4 / 24.4 |
+| small-lifetimes | 24.5 / 24.6 | 29.1 / 28.9 |
+| small-pipe | 42.1 / 42.8 | 45.9 / 47.1 |
+| small-fan-out | 53.0 / 53.1 | 263 / 264 |
+| thread-churn | 88.4 / 88.0 | 391 / 387 |
+
+Memory: the aim is not reached, "simple" gives back more. Scenario `shrink`: 90 % of small objects die in random order, the rest are replaced. MiB after trim, by the size of the
+live set before that:
+
+| variant | 48 | 64 | 80 | 96 | 128 | 160 | 192 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| peak, the same for all | 62 | 80 | 100 | 118 | 158 | 196 | 236 |
+| simple | 50 | 48 | 44 | 44 | 44 | 52 | 52 |
+| **grouped** | 48 | 58 | 72 | 68 | 96 | 102 | 80 |
+| hot is only the first pool of the list of pools | 62 | 80 | 100 | 118 | 158 | 196 | 236 |
+| hot is only a pool without free segments | 50 | 66 | 74 | 80 | 106 | 150 | 156 |
+| every new range goes to the head | 48 | 48 | 44 | 42 | 44 | 46 | 54 |
+
+- A probable reason: most frees hit segments that have many live objects. In "simple" such a segment goes to the head and is filled again at once, segments with few
+  live objects fall behind and become empty. A new range at the tail breaks this, allocations go around over all segment pools.
+- With every new range at the head the result is that of "simple", so the ranges themselves gain nothing here.
+- In the other memory scenarios the peak is the same. After trim `waves` has 148 / 148 MiB, `mixed-replacement` 292 / 292, and what is left in `remote-free` and `dead-threads`
+  differs less than between runs.
 
 ## alloc
 

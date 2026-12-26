@@ -7,9 +7,9 @@
 // * A segment pool is in the list of pools while it has free segments, a full one is in no list as well.
 // * The first element of a list is taken. The first segment pool may have no place for the size, see SegmentPoolView::acquire, then the next ones
 //   are tried. A segment pool that comes back goes to the head.
-// * The list of a size consists of ranges, a range is all segments of one segment pool in this list. So allocations use few segment pools at a
-//   time, the others become empty and give their chunks of the rca back. The segment pool keeps the head and the tail of its range for every
-//   size behind the handles of its segments.
+// * The list of a size consists of ranges, a range is all segments of one segment pool in this list. The aim is that allocations use few
+//   segment pools at a time, so that the others become empty and give their chunks of the rca back. The segment pool keeps the head and the
+//   tail of its range for every size behind the handles of its segments.
 //
 //       segments of a size:   [ 5 2 7 ] [ 1 ] [ 4 0 ]
 //                               pool A    B      C

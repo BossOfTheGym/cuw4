@@ -110,7 +110,7 @@ With pools steps 3 and 4 are different. A chunk of the rca is divided into segme
 
 3. The first segment in the list of the size gives its last freed piece, or the next one that was never used. A segment that has nothing
    left leaves the list and comes back after the first free.
-   Segments of one pool are next to each other in the list, so allocations use few pools at a time and the others have a chance to become empty.
+   Segments of one pool are next to each other in the list, so that allocations use few pools at a time.
 4. If the list is empty, a segment that is not in use gets the size, from any pool of the category.
 
 ## Batch
