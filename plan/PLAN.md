@@ -176,8 +176,15 @@ is compared. Not merged.
 `experiment/pools-direct-retire`: Section "Direct retire" of `DESIGN_POOLS.md`. Tests: chunks of different segments and sizes
 in one list, a reclaim that stops in the middle of a list, a segment that becomes empty there. Full test matrix. Not merged.
 
+### 16-pools-tuning
+Branch `experiment/pools-tuning` from `experiment/pools-simple`, before the comparison. Only the part that all variants share:
+- the hot path: 348 instructions per object of `small-random` instead of 262 in arenas;
+- the first write to a freed chunk before the read of the retire word, found in 15-pools-direct-retire (`small-fan-out` 950 -> 730 ns there), `simple` does not have it;
+- a limit of chunks per reclaim: the longest pause of `simple` is 38 ms for a million chunks, 0.15 ms with the limit in 15-pools-direct-retire;
+- `small-fan-out` with 2 threads, `small-exchange` and `thread-churn` with 12: find the causes of the loss to `master`.
+
 ### 16-pools-comparison
-Runs alone on the machine. `master`, all three branches, glibc, tcmalloc, tbbmalloc: all scenarios, the new ones included; powers of two alone against both sets;
+After 16-pools-tuning. Runs alone on the machine. `master`, all three branches, glibc, tcmalloc, tbbmalloc: all scenarios, the new ones included; powers of two alone against both sets;
 risks from `DESIGN_POOLS.md`. Direct retire against `simple`: `small-pipe`,
 `small-exchange`, `small-fan-out`, the longest pause of a reclaim. If it wins it is moved to the chosen variant.
 Profile as in 10-perf: which of the problems found there are gone, are there new ones.
@@ -193,6 +200,8 @@ final numbers are measured.
 - `grouped` against `simple`, scenario `shrink` of `benchmarks/memory.cpp` in the branch `experiment/pools-grouped` (90 % of small objects die, the rest are replaced), repeated by the
   coordinator with 5 seeds, MiB after trim, `simple` / `grouped` / glibc: 64 MiB live before the deaths 48-60 / 50-72 / 31-32, 96: 40-52 / 56-102 / 46-47, 128: 33-48 / 76-121 / 61-62,
   192: 47-62 / 72-160 / 90-92. Speed is the same within 1 - 3 %. Take the scenario into the final benchmarks, with several seeds.
+- Direct retire against `simple`, repeated by the coordinator, ns: `small-fan-out` 2 / 4 / 12 threads 55 / 69 / 264 -> 54 / 168 / 736, `small-pipe` 42 / 46 (2 / 12) -> 41 / 44,
+  `small-exchange` 12 threads 288 -> 307, `thread-churn` 12 threads 343 -> 368. The short pause of a reclaim there comes from its limit, not from the shorter chain.
 - Not verified yet: `small-random-big-heap` (handles that compete for the same sets of the cache), `[pool]` limits of 14, long stress runs (`CUW4_TEST_SCALE`).
 - `max_size_log2` 12 against 14: with 12 objects above 4 KiB stay on arenas, they have 80 % of the bytes of `moderate-random`.
 - The number that shows if pools work: lines from memory per object of `small-random` with 12 threads, 4.6 now, 0.1 in glibc.
@@ -225,5 +234,6 @@ final numbers are measured.
 | 13-pools | done, not merged: `stage/13-pools` |
 | 14-pools-simple | done, not merged: `experiment/pools-simple` |
 | 15-pools-grouped | done, not merged: `experiment/pools-grouped`; gives back less memory than `simple`, same speed |
-| 15-pools-direct-retire | in progress |
+| 15-pools-direct-retire | done, not merged: `experiment/pools-direct-retire`; much slower if several threads free into one chunk |
+| 16-pools-tuning | in progress |
 | 16-pools-comparison | not started |
