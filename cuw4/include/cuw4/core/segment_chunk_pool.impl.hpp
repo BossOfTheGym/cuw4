@@ -94,6 +94,8 @@ namespace cuw4 {
         void* chunk = segment->free;
         if (chunk) [[likely]] {
             segment->free = load_chunk_link(chunk);
+            // the next allocation reads its link and the program writes to it, often it is still in the cache of the thread that has freed it
+            __builtin_prefetch(segment->free, 1);
             // the program may leave the memory as it is, then the mark of a retired chunk would still be there when it is freed again
             store_chunk_link(chunk, nullptr);
         } else if (segment->top < segment->range.end) {
