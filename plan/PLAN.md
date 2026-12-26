@@ -190,6 +190,9 @@ final numbers are measured.
   199 / 27, but one thread is slower: `small-random` 23 / 35, `small-lifo` 17 / 23. An object takes 348 instructions instead of 262: look for what can be removed.
 - Also slower with `simple`, causes not known: `small-exchange` 233 / 284 and `thread-churn` 336 / 391 with 12 threads. `small-fan-out` with 2 threads 24 / 54:
   the reclaim walks over retired chunks.
+- `grouped` against `simple`, scenario `shrink` of `benchmarks/memory.cpp` in the branch `experiment/pools-grouped` (90 % of small objects die, the rest are replaced), repeated by the
+  coordinator with 5 seeds, MiB after trim, `simple` / `grouped` / glibc: 64 MiB live before the deaths 48-60 / 50-72 / 31-32, 96: 40-52 / 56-102 / 46-47, 128: 33-48 / 76-121 / 61-62,
+  192: 47-62 / 72-160 / 90-92. Speed is the same within 1 - 3 %. Take the scenario into the final benchmarks, with several seeds.
 - Not verified yet: `small-random-big-heap` (handles that compete for the same sets of the cache), `[pool]` limits of 14, long stress runs (`CUW4_TEST_SCALE`).
 - `max_size_log2` 12 against 14: with 12 objects above 4 KiB stay on arenas, they have 80 % of the bytes of `moderate-random`.
 - The number that shows if pools work: lines from memory per object of `small-random` with 12 threads, 4.6 now, 0.1 in glibc.
@@ -221,5 +224,6 @@ final numbers are measured.
 | 12-chunk-order | done, not merged: no gain, `experiment/chunk-order` |
 | 13-pools | done, not merged: `stage/13-pools` |
 | 14-pools-simple | done, not merged: `experiment/pools-simple` |
-| 15-pools-grouped, 15-pools-direct-retire | in progress |
+| 15-pools-grouped | done, not merged: `experiment/pools-grouped`; gives back less memory than `simple`, same speed |
+| 15-pools-direct-retire | in progress |
 | 16-pools-comparison | not started |
