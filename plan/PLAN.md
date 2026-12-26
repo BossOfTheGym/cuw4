@@ -273,7 +273,8 @@ After it the pools are merged if the owner agrees, docs are updated and final nu
 | 15-pools-grouped | done, not merged: `experiment/pools-grouped`; gives back less memory than `simple`, same speed |
 | 15-pools-direct-retire | done, not merged: `experiment/pools-direct-retire`; much slower if several threads free into one chunk |
 | 16-pools-tuning | done, not merged: `experiment/pools-tuning`; faster than `simple` everywhere except `small-pipe` and `small-fan-out` with 12 threads |
-| 17-arena-fetch-add | in progress |
-| 17-pools-limit | in progress |
+| 17-arena-fetch-add | done, merged: `small-fan-out` 107 -> 58 ns with 4 threads on one L3, 108 -> 89 on two, 362 -> 196 with 12; one thread is the same |
+| 17-pools-limit | done, not merged: `experiment/pools-limit`, the limit is 16 KiB; 256 KiB is a question for the owner |
 | 17-pools-split-retire | in progress |
+| 18-arena-retire-line | in progress: `experiment/arena-retire-line`, the retire word of an arena in its own cacheline |
 | 16-pools-comparison | not started, after 17 |
