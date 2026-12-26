@@ -49,6 +49,7 @@ cuw4: warning: options: section [allocator] is replaced by its defaults: max_thr
 | less memory kept by threads | `[allocator] cache_size_log2`, zero turns the cache off, see [benchmarks](benchmarks.md) for the price |
 | big chunks not kept by threads | `[allocator] max_cached_chunk_size_log2` |
 | memory freed by other threads comes back sooner | `[reclaim] retired_period` |
+| shorter pauses when others free a lot at once | `[reclaim] max_allocations_per_reclaim`, a chunk of 2 MiB may have 65536 of them |
 | objects up to 16 KiB with random lifetimes | `[pool] max_size_log2 = 14`, `max_half_size_log2 = 14` |
 | no pools, everything is in arenas | `[pool] max_size_log2 = 0`, `max_half_size_log2 = 0` |
 | find an error in the program | `[diagnostics]`, see [diagnostics](diagnostics.md) |

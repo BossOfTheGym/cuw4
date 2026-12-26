@@ -15,7 +15,9 @@ any settings:
 - more memory is freed in an arena than was allocated;
 - the memory is from a pool, and nothing that the pool gives out begins at the address, or the size and the alignment lead to another
   size of pools;
-- more pieces of a segment of a pool are freed than are in use.
+- more pieces of a segment of a pool are freed than are in use;
+- another thread frees a piece of a pool that it has already freed, and the owner has not taken it back in between, or writes to it after
+  that. The owner finds this out when it reclaims the memory, so the abort happens there.
 
 This is cheap and incomplete. In particular a double free usually goes unnoticed at first, in arenas a wrong size as well. Then the
 arena is reset too early, or the pool gives the same piece out twice, and memory that is still in use is given to somebody else.
@@ -70,7 +72,7 @@ when a chunk is taken or released.
 - `committed` greater than `used` in a region: chunks are retained by the rca.
 - `cached_chunks`: memory that threads keep for themselves.
 - `postponed_arenas` that stays above zero: a thread does not keep up with what others free for it,
-  `max_arenas_per_reclaim` may be too small.
+  `max_arenas_per_reclaim` or `max_allocations_per_reclaim` may be too small.
 - `tlas_corrupted`: see [processes that end](threads-and-fork.md#processes-that-end).
 
 ## Sanitizers

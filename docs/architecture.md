@@ -152,8 +152,9 @@ A batch has to fit into one chunk. Without diagnostics its price does not depend
     thread A    takes the whole list, adds retired bytes of every arena to its counter
 ```
 
-A pool has one level more: a piece is linked into the list of its segment, the segment into the list of the pool, and the pool into the list of
-the tla. Every step is done only by whoever finds the previous list empty. The owner walks over all the pieces when it takes them back.
+In a pool the piece itself is linked into the list of the pool, whatever its segment and size are, and the pool into the list of the tla, only if
+the pool is not there yet. The owner walks over all the pieces when it takes them back, and finds the segment and the size of each one by its
+address. This may take long, so one reclaim takes at most 1024 pieces (`max_allocations_per_reclaim`), the next one continues from there.
 
 A thread reclaims every 64 of its operations (`retired_period`) and when it needs a new arena. Every 1024 operations
 (`dead_period`) it does a small part of the cleaning up after dead threads.
@@ -165,5 +166,6 @@ A thread reclaims every 64 of its operations (`retired_period`) and when it need
 - Pools reuse every piece, but round sizes up, by 18 % on average. An allocation from a pool costs more instructions than one from an arena.
   One live allocation keeps its segment for one size and keeps the chunk from the system.
 - What other threads free into pools is linked through the freed memory itself, so the owner has to read all of it.
+- All threads that free into one pool write to one word. This is slow if several of them do it at the same time all the time.
 - A thread that uses several categories, or small, large and pool sizes, has at least one chunk for each combination.
   Pages that were never touched take no memory.

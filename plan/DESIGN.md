@@ -143,7 +143,7 @@ while it is live, so reads are not atomic. Keep this contract in the comment.
 
 `ChunkHandle {header, retired, next_retired}` is the first field of every handle, now of `FastArena` and `SegmentPool`. So the tla has one list of retired
 chunks of all kinds, the type in the header tells what a chunk is. `ChunkRetireOps` links them in `retire_ptr`, `RetiredChunks { ChunkHandle* head; pop(); }`
-is the list taken from the root. What the word of the handle itself holds is up to the kind.
+is the list taken from the root, `push` puts back a chunk that is reclaimed only partly. What the word of the handle itself holds is up to the kind.
 
 ### retire-reclaim, `core/retire_reclaim.hpp`
 
@@ -224,7 +224,7 @@ Memory of a single allocation is reused. Which segment gives out a chunk is deci
 | `SegmentPool` | handle of a chunk of the rca, 128 bytes, in the usual place outside of the chunk |
 | `SegmentChunkPool` | handle of a segment, 128 bytes, at the beginning of the chunk of the rca |
 
-    root (tla) <- segment pool <- segment <- chunk
+    root (tla) <- segment pool <- chunk
 
 **Sizes, `core/pool_size.hpp`.** Two sets with separate limits, up to 16 sizes in each:
 
@@ -251,7 +251,7 @@ Memory of a single allocation is reused. Which segment gives out a chunk is deci
 
 **Segment, `core/segment_chunk_pool.hpp`.** Gives out chunks, knows nothing about other threads.
 
-- Shared line: retire word (list of chunks), next retired, range. Private line: list entry, free chunks, `top`, number of used chunks, a copy of the range.
+- Shared line: range, other threads only read it. Private line: list entry, free chunks, `top`, number of used chunks, a copy of the range.
 - `SegmentRange`: memory, records of the shadow, first and end number, inverse of the odd factor of the size, shift, size. It changes only while the
   segment is empty.
 - Free chunks are linked through their own memory, 8 bytes at the beginning. Under asan the link is readable, the rest is poisoned.
@@ -264,19 +264,36 @@ Memory of a single allocation is reused. Which segment gives out a chunk is deci
 
 **Segment pool, `core/segment_pool.hpp`.** Gives out segments: `acquire(PoolSize)`, `release(segment)`, `segment(ptr)`.
 
-- Shared line: common beginning, memory, records of the shadow, layout. Private line: list entry, free segments, the first segment that was never used, number of used ones.
+- Shared line: common beginning, memory, records of the shadow, layout. Private line: list entry, free segments, the first segment that was never used, number of used ones,
+  the rest of the retired chunks.
 - Segments that were used before go first, the last released one is the first of them.
 - Handles of segments that nobody uses are zeroed: all of them when the pool is created, one when it is released. So they have no chunks and any free into them
   is rejected, by any thread, without knowing what is in use.
 - `change_size(segment, size)`: an empty segment that its user has kept gets another size without a way through the pool, false if it has no place for it.
 - `full()`: all segments are in use. A pool that is not full may still have no segment for a size.
-- asan: the handles are in memory that another process may have used as a part of an arena, and poisoning is local to a process. So `segment(ptr)` and
-  `RetiredSegments::pop` unpoison the handle, access to a link of a chunk unpoisons the link, and whoever claims a tla of a dead thread calls
+- asan: the handles are in memory that another process may have used as a part of an arena, and poisoning is local to a process. So `segment(ptr)`
+  unpoisons the handle, access to a link of a chunk unpoisons the link, and whoever claims a tla of a dead thread calls
   `PoolAllocatorView::unpoison_handles`.
 
-**Three levels, `core/segment_retire.hpp`.** `retire_chunk` retires a chunk to its segment and, if the segment was not retired, the segment to the pool. If its result is
-not `retired()` the caller retires the pool to the tla, exactly as an arena. `reclaim_segments(pool)` takes the list of segments, `reclaim_chunks(segment)` gives the chunks
-back and returns their number. The list of chunks is walked: the owner needs their number and the last one, it writes only the last one.
+**Direct retire, `core/segment_retire.hpp`.** Two levels, the same as with arenas: segments do not take part.
+
+- `retire_chunk` retires a chunk to the word of the segment pool. If its result is not `retired()` the caller retires the pool to the tla, exactly as an arena.
+- `reclaim_chunks(pool, max_chunks, give_back)`: for every chunk of the list the owner reads the link to the next one, finds the segment by the address, the size in its
+  handle, and gives the chunk to `give_back(segment, chunk)`, which puts it into the segment. The size cannot change meanwhile: a retired chunk counts as used.
+- The limit is needed because the list has up to 65536 chunks in 2 MiB, two millions in 64 MiB, 6 - 80 ns each. The rest stays in `SegmentPool::postponed`, the flag stays
+  raised, so nobody else retires the pool, and new chunks wait in the word. The tla puts the pool back to the head of its postponed list. The flag is reset with `try_reset`
+  when nothing is left: one atomic operation more for the owner than `reclaim_reset`, but only once per reclaim of a pool.
+- A pool becomes empty only with its last chunk, then nobody can retire to it and the reclaim is finished. So a pool with a rest is never released (critical check).
+- `[reclaim] max_allocations_per_reclaim` is an option because it trades the pause of a thread for the time until the memory is back. There is no limit when the memory is
+  over, when a thread retires its tla, in `cuw4_reclaim` and in `cleanup_all`. `cleanup` does one part and leaves the rest to the next one or to the heir.
+- **Double free without the shadow.** A chunk that is retired twice makes a circle, and giving chunks back changes their links, so counting is not enough as it was with a list per
+  segment. Links of retired chunks have the lowest bit set, links of free chunks do not: a chunk that is met for the second time is already in its segment and its link is not tagged.
+  This works across parts too. Compared with `simple`:
+  - missed: the chunk was given out again between two parts and the program has written to its beginning an odd number that looks like an address inside of the same chunk of the rca;
+  - found, but was not in `simple`: the second free comes while the first one waits in the rest or is given back by the same reclaim;
+  - the abort may come later, in another reclaim, and other chunks may have been given out meanwhile.
+- The thread that frees writes the link with a locked operation before it reads the word. Otherwise the CAS waits for the cache miss of this write, and under contention the word has
+  always changed meanwhile: `small-fan-out` 220 instead of 162 with 4 threads, 944 instead of 730 with 12.
 
 ### rca, `core/region_specs.hpp`, `core/region_pools.hpp`, `core/region_chunk_allocator.hpp`, `core/chunk_shadow.hpp`
 
@@ -406,7 +423,7 @@ the alignment, and the caller does `find` once per operation. The order of segme
 void* allocate(uint64 size, PoolSize pool_size);                          // nullptr: a new segment pool is needed
 void* allocate_from(SegmentPool* pool, uint64 size, PoolSize pool_size);  // new segment pool, becomes a part of the allocator
 SegmentPool* deallocate(SegmentPool* pool, void* chunk, uint64 size, PoolSize pool_size); // returns the pool if it is not needed anymore
-Reclaimed reclaim(SegmentPool* pool);                                     // same for retired chunks, {released, bytes}
+Reclaimed reclaim(SegmentPool* pool, uint64& max_chunks);                 // same for retired chunks, {released, bytes, finished}
 SegmentPool* take_idle();                                                 // gives up the caches, to be repeated until nullptr
 ```
 
@@ -417,7 +434,7 @@ SegmentPool* take_idle();                                                 // giv
 - Free by the owner: a chunk of a segment that is neither full nor about to become empty goes to its segment. Only on these two edges the cache is used: if it has no
   chunk of this size, the chunk stays there and the segment does not change its state.
 - An empty segment is cached if there is none of its size, otherwise it returns to its pool.
-- Reclaimed chunks go to their segments, never to the cache of chunks. A reclaim works on one segment pool and releases it at most once, after its last segment.
+- Reclaimed chunks go to their segments one by one, never to the cache of chunks. A reclaim works on one segment pool and releases it at most once, with its last chunk.
 - A cached chunk counts as used in its segment, a cached segment counts as used in its pool. So the caches hold at most two chunks of the rca per size until `take_idle`.
 
 Why the caches are like this, ns per object, medians of 3 - 5 rounds:
@@ -461,7 +478,7 @@ the smallest chunk size of the enabled rcas.
 | section | keys (default) |
 | --- | --- |
 | `[allocator]` | `heap_sharing` (private), `max_threads` (1024), `size_cutoff_log2` (14), `max_alignment_log2` (12), `cache_size_log2` (26), `max_cached_chunk_size_log2` (30, no limit) |
-| `[reclaim]` | `retired_period` (64), `dead_period` (1024), `max_arenas_per_reclaim` (64) |
+| `[reclaim]` | `retired_period` (64), `dead_period` (1024), `max_arenas_per_reclaim` (64), `max_allocations_per_reclaim` (1024) |
 | `[rca]` | `region_size_log2` (36), `min_chunk_size_log2` (21), `max_chunk_size_log2` (26), `splits_log2` (4), `retain` (off) |
 | `[rca_huge]` | `enabled` (off), `page_size_log2` (30), `region_size_log2` (36), `min_chunk_size_log2` (30), `max_chunk_size_log2` (30), `splits_log2` (0), `retain` (on) |
 | `[pool]` | `max_size_log2` (12), `max_half_size_log2` (12), `segment_size_log2` (18) |
@@ -508,7 +525,7 @@ sum over the slots, there are no shared counters for it: they would become wrong
 ### glue
 
 - `alloc/tla_view.hpp`, `TlaMemoryView { Allocator*, ThreadLocalAllocator* }`: `allocate(category, size, alignment)`,
-  `allocate_batch(category, count, size, alignment)`, `deallocate(ptr, size, alignment)`, `reclaim(max_arenas)`, `release_idle()`, `stats()`.
+  `allocate_batch(category, count, size, alignment)`, `deallocate(ptr, size, alignment)`, `reclaim(ReclaimLimit {arenas, allocations})`, `release_idle()`, `stats()`.
   - Validation: size <= max allocation, alignment is a power of two and <= max alignment. Size 0 is treated as 1. An alignment less
     than the minimum is allowed.
   - A request that `pool_size` has a size for goes to the pools of the category. If there is no chunk for them the request
