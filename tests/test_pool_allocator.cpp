@@ -246,9 +246,10 @@ TEST(PoolAllocator, OwnerGetsItsChunkBack) {
 // The segment goes neither out of the list and back nor to its pool and back on the edges.
 TEST(PoolAllocator, NothingMovesOnTheEdges) {
     PoolUser user{small};
+    void* other = user.allocate(32); // takes the first segment, a part of it belongs to handles
     std::vector<void*> allocated;
-    for (uint i = 0; i < 3; i++) {
-        allocated.push_back(user.allocate(1024)); // all chunks of the first segment
+    for (uint i = 0; i < 4; i++) {
+        allocated.push_back(user.allocate(1024)); // all chunks of a segment
     }
     SegmentChunkPoolView first{user.segment(allocated[0])};
     ListEntry* list = &user.pools.segments[first.size().index];
@@ -262,11 +263,11 @@ TEST(PoolAllocator, NothingMovesOnTheEdges) {
     }
     // the next allocation removes it
     allocated.push_back(user.allocate(1024));
-    SegmentChunkPoolView second{user.segment(allocated[3])};
+    SegmentChunkPoolView second{user.segment(allocated[4])};
     ASSERT_NE(second.segment, first.segment);
     EXPECT_EQ(first.segment->list_entry.next, nullptr);
     EXPECT_EQ(list_elements<SegmentChunkPool>(list).size(), 1u);
-    check_state(user, 4);
+    check_state(user, 6);
 
     // now a free brings it back, and it is the first one
     user.deallocate(allocated[0], 1024);
@@ -276,19 +277,21 @@ TEST(PoolAllocator, NothingMovesOnTheEdges) {
 
     // An empty segment stays in the list too, behind the one that is in use.
     user.deallocate(allocated[1], 1024);
-    user.deallocate(allocated[3], 1024);
+    user.deallocate(allocated[4], 1024);
     EXPECT_TRUE(second.empty());
     EXPECT_EQ(list_head(list), &first.segment->list_entry);
     EXPECT_EQ(list->prev, &second.segment->list_entry);
     EXPECT_EQ(user.pools.idle_segments[first.size().index].segment, second.segment);
-    check_state(user, 2);
+    check_state(user, 4);
     // the other one becomes empty: only one is kept
-    EXPECT_EQ(user.chunks[0]->view().num_used(), 2u);
+    EXPECT_EQ(user.chunks[0]->view().num_used(), 3u);
     user.deallocate(allocated[0], 1024);
     user.deallocate(allocated[2], 1024);
-    check_state(user, 0);
-    EXPECT_EQ(user.chunks[0]->view().num_used(), 1u);
+    user.deallocate(allocated[3], 1024);
+    check_state(user, 1);
+    EXPECT_EQ(user.chunks[0]->view().num_used(), 2u);
     EXPECT_EQ(list_elements<SegmentChunkPool>(list).size(), 1u);
+    user.deallocate(other, 32);
     expect_everything_returned(user);
 }
 
@@ -335,8 +338,8 @@ TEST(PoolAllocator, ReclaimedChunkIsNotCached) {
 TEST_P(PoolAllocatorTest, FullSegmentComesBack) {
     PoolUser user{small};
     std::vector<void*> allocated;
-    // the first pool: 24 + 7 * 32 chunks
-    for (uint i = 0; i < 24 + 7 * 32; i++) {
+    // the first pool: 16 + 7 * 32 chunks
+    for (uint i = 0; i < 16 + 7 * 32; i++) {
         allocated.push_back(user.allocate(128));
     }
     ASSERT_EQ(user.num_pools(), 1u);

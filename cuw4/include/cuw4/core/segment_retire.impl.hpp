@@ -85,11 +85,11 @@ namespace cuw4 {
         if (previous.retired()) {
             return previous;
         }
-        return RetireReclaimView{&pool.pool->chunk.retired}.retire_ptr(segment, NoBackoff{}, SegmentRetireOps{});
+        return RetireReclaimView{&pool.pool->retired}.retire_ptr(segment, NoBackoff{}, SegmentRetireOps{});
     }
 
     inline RetiredSegments reclaim_segments(SegmentPoolView pool) {
-        return {RetireReclaimView{&pool.pool->chunk.retired}.reclaim_reset().ptr<SegmentChunkPool>()};
+        return {RetireReclaimView{&pool.pool->retired}.reclaim_reset().ptr<SegmentChunkPool>()};
     }
 
     // finds the tail and the count

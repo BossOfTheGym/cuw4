@@ -20,7 +20,7 @@
 //     allocate = take + begin_use         deallocate = end_use + put
 //
 // Threads: everything is called by the owner thread. Other threads read shared_range and use the fields for retirement, see
-// segment_retire.hpp.
+// segment_retire.hpp. Every free of another thread reads the range and writes to the word, so they are far from each other.
 
 #include <type_traits>
 
@@ -60,21 +60,23 @@ namespace cuw4 {
         PoolSize size{};
     };
 
-    struct alignas(conf_cacheline) SegmentChunkPool {
-        // Read-mostly, used by all threads.
-        RetireReclaimPtr retired{};        // atomic, see RetiredChunkList
-        SegmentChunkPool* next_retired{};  // belongs to whoever retires or reclaims the segment, protected by the retired flag
-        SegmentRange shared_range{};
-
+    struct alignas(conf_cacheline_pair) SegmentChunkPool {
         // Volatile, used by the owner thread only. It has its own copy of the range as in FastArena.
-        alignas(conf_cacheline) ListEntry list_entry{}; // for whoever keeps the segment
-        void* free{};                                   // list of chunks
+        ListEntry list_entry{}; // for whoever keeps the segment
+        void* free{};           // list of chunks
         uint32 top{};
         uint32 num_used{};
         SegmentRange range{};
+
+        // Immutable, read by all threads.
+        alignas(conf_cacheline) SegmentRange shared_range{};
+
+        // Written by all threads.
+        alignas(conf_cacheline_pair) RetireReclaimPtr retired{}; // atomic, see RetiredChunkList
+        SegmentChunkPool* next_retired{}; // belongs to whoever retires or reclaims the segment, protected by the retired flag
     };
 
-    static_assert(sizeof(SegmentChunkPool) == conf_handle_size && std::is_trivially_copyable_v<SegmentChunkPool>);
+    static_assert(sizeof(SegmentChunkPool) == conf_segment_handle_size && std::is_trivially_copyable_v<SegmentChunkPool>);
 
     struct SegmentChunkPoolConfig {
         void* memory{};    // the whole segment, aligned to the alignment of a chunk

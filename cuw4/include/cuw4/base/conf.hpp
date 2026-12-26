@@ -16,6 +16,8 @@ namespace cuw4 {
     inline constexpr bool conf_checks_enabled = CUW4_ENABLE_CHECKS;
 
     inline constexpr uint64 conf_cacheline = 64;
+    // Cpus prefetch lines in pairs. Data that different threads write at the same time should not be in one pair.
+    inline constexpr uint64 conf_cacheline_pair = 2 * conf_cacheline;
 
     inline constexpr uint64 conf_min_alloc_size = 32;
     inline constexpr uint64 conf_min_alignment = 32;
@@ -23,6 +25,9 @@ namespace cuw4 {
     // chunk handles are cells of this size, a handle has the same index as its chunk
     inline constexpr uint64 conf_handle_size = 128;
     static_assert(conf_handle_size % conf_cacheline == 0);
+
+    // of a segment of a pool, see segment_chunk_pool.hpp
+    inline constexpr uint64 conf_segment_handle_size = 2 * conf_cacheline_pair;
 
     // low bits of a pointer to a chunk owner are used to store data
     inline constexpr uint64 conf_owner_alignment = 64;

@@ -119,16 +119,16 @@ namespace cuw4 {
     inline RetireReclaimPtr FastArenaView::retire(void* ptr, uint64 size) {
         const FastArenaRange& range = arena->shared_range;
         uint64 amount = release_(range, range.size, ptr, size);
-        return RetireReclaimView{&arena->chunk.retired}.retire_data(amount, SimpleBackoff{});
+        return RetireReclaimView{&arena->retired}.retire_data(amount, SimpleBackoff{});
     }
 
     inline void FastArenaView::reclaim() {
-        add_freed_(RetireReclaimView{&arena->chunk.retired}.reclaim_reset().data());
+        add_freed_(RetireReclaimView{&arena->retired}.reclaim_reset().data());
     }
 
     inline void FastArenaView::reset() {
         CUW4_CHECK(resettable(), "reset of an arena that is in use");
-        CUW4_ASSERT(!RetireReclaimView{&arena->chunk.retired}.any_retired(), "more memory is freed than allocated");
+        CUW4_ASSERT(!RetireReclaimView{&arena->retired}.any_retired(), "more memory is freed than allocated");
 
         arena->top = 0;
         arena->freed = 0;

@@ -28,14 +28,17 @@
 
 namespace cuw4 {
     struct alignas(conf_cacheline) SegmentPool {
-        // Read-mostly, used by all threads. Everything except for the beginning is immutable.
-        ChunkHandle chunk{}; // the list of segments is retired
+        // Read-mostly, every free of any thread reads it. Everything except for the link of the beginning is immutable.
+        ChunkHandle chunk{};
         void* memory{};
         AllocRecord* records{}; // nullptr if diagnostics are off
         SegmentLayout layout{};
 
-        // Volatile, used by the owner thread only.
-        alignas(conf_cacheline) ListEntry list_entry{}; // for whoever keeps the pool
+        // Changes when a segment is retired, much more often than the owner thread needs the fields that follow.
+        alignas(conf_cacheline) RetireReclaimPtr retired{}; // atomic, the list of segments
+
+        // Used by the owner thread only, when a whole segment is given out or released.
+        ListEntry list_entry{};                         // for whoever keeps the pool
         ListEntry free{};                               // list of segments
         uint32 top{};                                   // the first segment that was never used
         uint32 num_used{};

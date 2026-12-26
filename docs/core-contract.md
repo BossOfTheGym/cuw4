@@ -9,8 +9,8 @@ These rules hold for any allocator built from the core. The terms are explained 
 **A pointer is enough to find the metadata.** Any address inside of a chunk gives the chunk handle with a few shifts
 (`RegionChunkAllocatorView::locate`). `owns` tells if the address belongs to the rca, it must be checked first.
 
-**All chunk handles have a common beginning.** `ChunkHandle`: a header, the retire word and the link to the next retired
-chunk. So an owner has one list of retired chunks, whatever they are divided into. `ChunkHeader` contains the address of the owner and a small number, the type.
+**All chunk handles have a common beginning.** `ChunkHandle`: a header and the link to the next retired
+chunk. The retire word is not there: every kind of a handle has its own. So an owner has one list of retired chunks, whatever they are divided into. `ChunkHeader` contains the address of the owner and a small number, the type.
 The owner is aligned to 64 bytes, its low 6 bits store the type, so there are at most 64 types. What the type means is
 up to the allocator.
 
