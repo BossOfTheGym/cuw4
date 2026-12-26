@@ -8,6 +8,7 @@
 #include "cuw4/alloc/options.hpp"
 #include "cuw4/base/assert.hpp"
 #include "cuw4/base/raw_io.hpp"
+#include "cuw4/core/segment_layout.hpp"
 #include "cuw4/sys/file.hpp"
 
 namespace cuw4 {
@@ -37,6 +38,10 @@ namespace cuw4 {
         visit("rca_huge", "max_chunk_size_log2", options.rca_huge.config.max_chunk_size_log2);
         visit("rca_huge", "splits_log2", options.rca_huge.config.splits_log2);
         visit("rca_huge", "retain", options.rca_huge.config.retain);
+
+        visit("pool", "max_size_log2", options.pool.max_size_log2);
+        visit("pool", "max_half_size_log2", options.pool.max_half_size_log2);
+        visit("pool", "segment_size_log2", options.pool.segment_size_log2);
 
         visit("diagnostics", "alloc_shadow", options.diagnostics.alloc_shadow);
         visit("diagnostics", "chunk_shadow", options.diagnostics.chunk_shadow);
@@ -120,6 +125,30 @@ namespace cuw4 {
         return nullptr;
     }
 
+    // The other sections are valid.
+    constexpr const char* pool_options_error_(const PoolConfig& pool, const CommonOptions& common, const RcaConfig& rca) {
+        if (!pool.enabled()) {
+            return nullptr;
+        }
+        if (const char* error = pool_config_error(pool)) {
+            return error;
+        }
+        if (pool.segment_size_log2 < common.max_alignment_log2) {
+            return "segment_size_log2 is less than max_alignment_log2 of [allocator]";
+        }
+        if (pool.segment_size_log2 > rca.min_chunk_size_log2) {
+            return "segment_size_log2 is greater than min_chunk_size_log2 of [rca]";
+        }
+        const SegmentLayout layout{
+            .chunk_size = (uint32)intpow2(rca.min_chunk_size_log2),
+            .segment_size_log2 = (uint32)pool.segment_size_log2,
+        };
+        if (!layout.valid() || !layout.fits_all(pool)) {
+            return "the smallest chunk of [rca] has no room for the greatest size of [pool] behind the handles of segments";
+        }
+        return nullptr;
+    }
+
     // the least size in the limits above
     static_assert(conf_min_alloc_size == 1 << 5 && conf_min_alignment == 1 << 5);
 
@@ -132,6 +161,11 @@ namespace cuw4 {
         !common_options_error_(CommonOptions{}, conf_min_chunk_size_log2),
         "invalid build-time defaults of [allocator], CUW4_ALLOCATOR_*, size_cutoff_log2 and max_alignment_log2 must not exceed "
         "CUW4_MIN_CHUNK_SIZE_LOG2"
+    );
+    // The defaults of [pool] do not have to fit any valid rca, only the default one.
+    static_assert(
+        !pool_options_error_(AllocatorOptions{}.pool, CommonOptions{}, AllocatorOptions{}.rca),
+        "invalid build-time defaults of [pool], CUW4_POOL_*, they must fit the defaults of [rca] and [allocator]"
     );
 
     template<class Section>
@@ -146,7 +180,7 @@ namespace cuw4 {
 
     inline void validate_options(AllocatorOptions& options) {
         const AllocatorOptions defaults;
-        auto& [allocator, reclaim, rca, rca_huge, diagnostics] = options; // [diagnostics] has only switches
+        auto& [allocator, reclaim, rca, rca_huge, pool, diagnostics] = options; // [diagnostics] has only switches
         validate_section_("reclaim", reclaim_options_error_(reclaim), reclaim, defaults.reclaim);
         validate_section_("rca", rca_options_error_(rca), rca, defaults.rca);
         validate_section_("rca_huge", rca_options_error_(rca_huge.config), rca_huge, defaults.rca_huge);
@@ -157,6 +191,16 @@ namespace cuw4 {
             min_chunk_size_log2 = rca_huge.config.min_chunk_size_log2;
         }
         validate_section_("allocator", common_options_error_(allocator, min_chunk_size_log2), allocator, defaults.allocator);
+
+        const char* pool_error = pool_options_error_(pool, allocator, rca);
+        if (pool_error && pool_options_error_(defaults.pool, allocator, rca)) {
+            RawMessage message;
+            message.append("options: pools are turned off: ").append(pool_error);
+            warn(message.text());
+            pool = {};
+        } else {
+            validate_section_("pool", pool_error, pool, defaults.pool);
+        }
     }
 
     inline AllocatorOptions parse_options(std::string_view text, const char* source) {

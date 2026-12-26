@@ -68,6 +68,10 @@ inline constexpr TestConfig test_configs[] = {
         "min_chunk_size_log2 = 14\n"
         "max_chunk_size_log2 = 21\n"
         "splits_log2 = 3\n"
+        "[pool]\n"
+        "max_size_log2 = 12\n"
+        "max_half_size_log2 = 12\n"
+        "segment_size_log2 = 14\n"
         CUW4_TEST_SMALL_HUGE CUW4_TEST_FREQUENT_RECLAIM,
         1 << 5,
     },
@@ -83,6 +87,8 @@ inline constexpr TestConfig test_configs[] = {
         "max_chunk_size_log2 = 24\n"
         "splits_log2 = 0\n"
         "retain = on\n"
+        "[pool]\n"
+        "segment_size_log2 = 21\n"
         CUW4_TEST_SMALL_HUGE,
         1 << 21,
         true,

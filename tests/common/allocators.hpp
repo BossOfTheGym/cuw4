@@ -38,6 +38,7 @@ namespace cuw4 {
                 .retain = true,
             },
         };
+        options.pool = {.max_size_log2 = 12, .max_half_size_log2 = 12, .segment_size_log2 = 13};
         options.diagnostics = {.alloc_shadow = false, .chunk_shadow = false};
         return options;
     }

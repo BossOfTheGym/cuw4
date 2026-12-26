@@ -69,6 +69,10 @@ rejected "defaults of [reclaim]" RECLAIM_RETIRED_PERIOD=0
 rejected "defaults of [rca]" RCA_SPLITS_LOG2=5
 rejected "defaults of [rca]" RCA_REGION_SIZE_LOG2=9999999999999999999
 rejected "defaults of [rca_huge]" RCA_HUGE_PAGE_SIZE_LOG2=31
+rejected "defaults of [pool]" POOL_MAX_SIZE_LOG2=4
+rejected "defaults of [pool]" POOL_MAX_HALF_SIZE_LOG2=6
+rejected "defaults of [pool]" POOL_SEGMENT_SIZE_LOG2=11
+rejected "defaults of [pool]" RCA_MIN_CHUNK_SIZE_LOG2=16 RCA_MAX_CHUNK_SIZE_LOG2=21
 rejected "CUW4_MIN_CHUNK_SIZE_LOG2 is less than 14" MIN_CHUNK_SIZE_LOG2=13
 rejected "CUW4_MIN_CHUNK_SIZE_LOG2 is greater than 30" MIN_CHUNK_SIZE_LOG2=31
 rejected "defaults of [rca]" MIN_CHUNK_SIZE_LOG2=22
@@ -81,6 +85,9 @@ rejected "CUW4_GRAVEYARD_SLOTS is not in" GRAVEYARD_SLOTS=4294967297
 
 # the defaults of [allocator] may be greater if the least chunk is greater too
 accepted MIN_CHUNK_SIZE_LOG2=16 ALLOCATOR_SIZE_CUTOFF_LOG2=16 ALLOCATOR_MAX_ALIGNMENT_LOG2=16
+# the defaults of [pool] depend on the ones of [rca]
+accepted RCA_MIN_CHUNK_SIZE_LOG2=16 RCA_MAX_CHUNK_SIZE_LOG2=21 POOL_SEGMENT_SIZE_LOG2=16
+accepted RCA_MIN_CHUNK_SIZE_LOG2=16 RCA_MAX_CHUNK_SIZE_LOG2=21 POOL_MAX_SIZE_LOG2=0 POOL_MAX_HALF_SIZE_LOG2=0
 # an empty value is the standard one
 accepted ALLOCATOR_MAX_THREADS=
 diff "$root/cuw4.conf" "$build/cuw4/cuw4.conf" || fail "the installed config is not the standard one"
