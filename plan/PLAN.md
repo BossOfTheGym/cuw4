@@ -19,6 +19,8 @@ The coordinator is the session the owner talks to. It keeps its context small an
   (copy it from the build directory of the agent or `git clone --depth 1 --branch v1.17.0 https://github.com/google/googletest.git $BUILD_ROOT/googletest-v1.17.0`; configs that start together would
   clone it at the same time and fail), then run three chains in parallel: `tsan, clang`, `asan, nochecks`, `debug, static, release, custom`, each chain in its own
   cgroup.
+- Agents that work at the same time and both measure share a lock: `flock -s /home/pingas/Desktop/cuw4-worktrees/.machine.lock` around builds and tests, `flock -x`
+  around benchmarks, no command holds it for more than about 5 minutes.
 - Benchmarks run alone on the machine, in a cgroup with `-p OOMPolicy=continue`, otherwise one failed scenario ends the whole run. Tell the owner
   before a long run.
 - The machine has 31 GB of memory and no swap. It ran out of memory twice while tests were running, a program of the owner was killed.
@@ -184,6 +186,11 @@ final numbers are measured.
 - `scripts/compare/` in the branch `experiment/chunk-order`: alternating runs of several builds, ns, cycles and instructions per object, memory.
 - One library file can be 5 % slower than its own copy in every run, probably because of its physical pages: compare medians over several copies of every library,
   `speed.py` uses one file per build.
+- Pools solve the main problem, repeated by the coordinator, master / simple / glibc, ns: `small-random` 12 threads 204 / 38 / 27, `small-lifetimes` 12 threads
+  199 / 27, but one thread is slower: `small-random` 23 / 35, `small-lifo` 17 / 23. An object takes 348 instructions instead of 262: look for what can be removed.
+- Also slower with `simple`, causes not known: `small-exchange` 233 / 284 and `thread-churn` 336 / 391 with 12 threads. `small-fan-out` with 2 threads 24 / 54:
+  the reclaim walks over retired chunks.
+- Not verified yet: `small-random-big-heap` (handles that compete for the same sets of the cache), `[pool]` limits of 14, long stress runs (`CUW4_TEST_SCALE`).
 - `max_size_log2` 12 against 14: with 12 objects above 4 KiB stay on arenas, they have 80 % of the bytes of `moderate-random`.
 - The number that shows if pools work: lines from memory per object of `small-random` with 12 threads, 4.6 now, 0.1 in glibc.
 - `moderate-random` is at the edge of L3, so anything else that runs on the machine changes it up to 5 times. 4 threads on one L3 and on two are different experiments:
@@ -213,6 +220,6 @@ final numbers are measured.
 | 12-batch | done |
 | 12-chunk-order | done, not merged: no gain, `experiment/chunk-order` |
 | 13-pools | done, not merged: `stage/13-pools` |
-| 14-pools-simple | in progress |
-| 15-pools-grouped, 15-pools-direct-retire | not started |
+| 14-pools-simple | done, not merged: `experiment/pools-simple` |
+| 15-pools-grouped, 15-pools-direct-retire | in progress |
 | 16-pools-comparison | not started |
