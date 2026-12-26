@@ -270,6 +270,152 @@ TEST(SegmentPool, RetireAndReclaim) {
     EXPECT_FALSE(retire_chunk(view, a1, 96, size_96).retired());
 }
 
+TEST(SegmentPool, RetiredChunkList) {
+    constexpr uint32 max = RetiredChunkList::max_number;
+    auto expect_equal = [](const RetiredChunkList& a, const RetiredChunkList& b) {
+        EXPECT_EQ(a.empty, b.empty);
+        EXPECT_EQ(a.counted, b.counted);
+        EXPECT_EQ(a.head, b.head);
+        EXPECT_EQ(a.tail, b.tail);
+        EXPECT_EQ(a.count, b.count);
+    };
+    auto push = [&](RetiredChunkList list, uint32 number, bool suspected = false) {
+        const RetiredChunkList result = list.push(number, suspected);
+        EXPECT_NE(result.data(), 0u);
+        EXPECT_LE(result.data(), ~uint64{} >> 1); // the flag has to fit
+        expect_equal(RetiredChunkList::from_data(result.data()), result);
+        return result;
+    };
+    const auto empty = RetiredChunkList::from_data(0);
+    EXPECT_TRUE(empty.empty);
+    EXPECT_EQ(empty.data(), 0u);
+
+    for (uint32 number : {0u, 1u, 77u, max}) {
+        const RetiredChunkList one = push(empty, number);
+        expect_equal(one, {.empty = false, .counted = true, .head = number, .tail = number, .count = 1});
+        expect_equal(push(one, 5), {.empty = false, .counted = true, .head = 5, .tail = number, .count = 2});
+        expect_equal(push(push(one, 5), max), {.empty = false, .counted = true, .head = max, .tail = number, .count = 3});
+        // once the count is lost it does not come back
+        const RetiredChunkList not_counted{.empty = false, .head = number};
+        expect_equal(push(empty, number, true), not_counted);
+        expect_equal(push(push(empty, 5), number, true), not_counted);
+        expect_equal(push(push(empty, 5, true), number), not_counted);
+    }
+
+    // numbers that do not fit
+    const RetiredChunkList full{.empty = false, .counted = true, .head = 1, .tail = max, .count = max};
+    expect_equal(RetiredChunkList::from_data(full.data()), full);
+    expect_equal(push(full, 0), {.empty = false, .head = 0});
+    for (uint32 number : {max + 1, uint32{1} << 25}) {
+        expect_equal(push(empty, number), {.empty = false, .head = number});
+        expect_equal(push(push(empty, number), 3), {.empty = false, .head = 3});
+    }
+}
+
+// The time of a reclaim does not depend on the number of chunks: only the first and the last one are used.
+TEST(SegmentPool, ReclaimDoesNotReadChunks) {
+    SegmentPoolRoot root;
+    SegmentPoolChunk chunk{&root, small};
+    SegmentPoolView view = chunk.view();
+    SegmentChunkPoolView segment{view.acquire(size_96)};
+    std::vector<void*> ptrs;
+    for (uint32 i = 0; i < 10; i++) {
+        ptrs.push_back(segment.allocate(96));
+        std::memset(ptrs.back(), 0xff, 96);
+    }
+    segment.deallocate(ptrs[9], 96, size_96);
+    for (uint32 i = 0; i < 9; i++) {
+        (void)retire_chunk(view, ptrs[i], 96, size_96);
+    }
+    // a list that is not whole is noticed only by someone who walks through it
+    void* link = load_chunk_link(ptrs[4]);
+    store_chunk_link(ptrs[4], nullptr);
+    ASSERT_EQ(reclaim_segments(view).pop(), segment.segment);
+    EXPECT_EQ(reclaim_chunks(segment), 9u);
+    EXPECT_TRUE(segment.empty());
+    store_chunk_link(ptrs[4], link);
+    for (uint32 i = 9; i-- > 0;) {
+        ASSERT_EQ(segment.allocate(96), ptrs[i]);
+    }
+    EXPECT_EQ(segment.allocate(96), ptrs[9]);
+    EXPECT_TRUE(segment.segment->free == nullptr);
+}
+
+// The program leaves anything it wants in the memory it frees.
+TEST(SegmentPool, RetiredChunkWithAnyContent) {
+    SegmentPoolRoot root;
+    SegmentPoolChunk chunk{&root, small};
+    SegmentPoolView view = chunk.view();
+    SegmentChunkPoolView segment{view.acquire(size_96)};
+    std::vector<void*> ptrs;
+    for (uint32 i = 0; i < 8; i++) {
+        ptrs.push_back(segment.allocate(96));
+    }
+    auto retire_all = [&](auto&& content) {
+        for (void* ptr : ptrs) {
+            const uint64 value = content(ptr);
+            if (value) {
+                std::memcpy(ptr, &value, sizeof(value));
+            }
+            (void)retire_chunk(view, ptr, 96, size_96);
+        }
+        const bool counted = RetiredChunkList::from_data(segment.segment->retired.data()).counted;
+        EXPECT_EQ(reclaim_segments(view).pop(), segment.segment);
+        EXPECT_EQ(reclaim_chunks(segment), 8u);
+        EXPECT_TRUE(segment.empty());
+        std::vector<void*> allocated;
+        for (uint32 i = 0; i < 8; i++) {
+            allocated.push_back(segment.allocate(96));
+        }
+        std::sort(allocated.begin(), allocated.end());
+        EXPECT_EQ(allocated, ptrs);
+        return counted;
+    };
+    const auto memory = (uint64)segment.memory();
+    for (uint32 i = 0; i < 3; i++) {
+        EXPECT_TRUE(retire_all([](void*) { return 0; })) << "a mark is left in a chunk that was allocated again";
+    }
+    EXPECT_TRUE(retire_all([](void*) { return 1; }));
+    EXPECT_TRUE(retire_all([](void*) { return ~uint64{}; }));
+    EXPECT_TRUE(retire_all([](void* ptr) { return (uint64)ptr; }));
+    EXPECT_TRUE(retire_all([&](void*) { return memory - 1; }));
+    EXPECT_TRUE(retire_all([&](void*) { return (memory + 4096) | 1; }));
+    // it looks like a mark, so the chunks are counted by the owner
+    EXPECT_FALSE(retire_all([&](void*) { return memory | 1; }));
+    EXPECT_FALSE(retire_all([](void* ptr) { return (uint64)ptr | 3; }));
+    EXPECT_FALSE(retire_all([&](void* ptr) { return ptr == ptrs[3] ? (uint64)ptrs[5] | 1 : 7; }));
+    EXPECT_TRUE(retire_all([](void*) { return 0; }));
+}
+
+// Numbers of chunks do not fit into the word.
+TEST(SegmentPool, RetireInBigSegment) {
+    SegmentPoolRoot root;
+    SegmentPoolChunk chunk{&root, {.chunk_size_log2 = 27, .segment_size_log2 = 27}};
+    SegmentPoolView view = chunk.view();
+    SegmentChunkPoolView segment{view.acquire(size_32)};
+    void* first = segment.allocate(32);
+    // as if all the others were given out
+    const uint32 num_skipped = RetiredChunkList::max_number - 1 - segment.segment->top;
+    segment.segment->top += num_skipped;
+    segment.segment->num_used += num_skipped;
+    std::vector<void*> ptrs;
+    for (uint32 i = 0; i < 6; i++) {
+        ptrs.push_back(segment.allocate(32));
+    }
+    for (std::vector<uint32> order : {std::vector<uint32>{0, 1}, {0, 1, 2, 3}, {5, 4, 0}, {2}}) {
+        for (uint32 i : order) {
+            (void)retire_chunk(view, ptrs[i], 32, size_32);
+        }
+        (void)retire_chunk(view, first, 32, size_32);
+        EXPECT_EQ(reclaim_segments(view).pop(), segment.segment);
+        EXPECT_EQ(reclaim_chunks(segment), order.size() + 1);
+        EXPECT_EQ(segment.allocate(32), first);
+        for (uint32 i = order.size(); i-- > 0;) {
+            EXPECT_EQ(segment.allocate(32), ptrs[order[i]]);
+        }
+    }
+}
+
 // Reference: which allocations are alive. Segments are used again and again for other sizes, chunks of the rca start over.
 static void test_random_operations(const PoolConfig& sizes, const SegmentPoolChunkConfig& config, uint32 num_chunks, uint64 max_size) {
     std::minstd_rand random{42};
@@ -417,6 +563,50 @@ TEST(SegmentPoolDeathTest, DoubleRetireWithoutShadow) {
         }
         user.retire(ptrs[0], 96, 32);
         EXPECT_DEATH(user.reclaim(), "more chunks are freed than allocated") << num_between;
+    }
+}
+
+// Two threads free the same chunk at once: at least one of them sees that it was freed already.
+TEST(SegmentPool, DoubleRetireAtOnce) {
+    alignas(32) uint64 memory[8]{};
+    const SegmentRange range{.memory = memory, .end = 2, .inverse = 1, .size = size_32};
+    constexpr uint32 num_rounds = 20000;
+    std::atomic<uint32> num_ready{};
+    std::atomic<uint32> num_marked{};
+    uint32 num_undetected = 0;
+    run_threads(2, [&](uint32 index) {
+        for (uint32 round = 0; round < num_rounds; round++) {
+            if (index == 0) {
+                std::atomic_ref{memory[0]}.store(round, std::memory_order_relaxed);
+                num_marked = 0;
+            }
+            num_ready++;
+            while (num_ready < 4 * round + 2) {
+            }
+            num_marked += mark_retired_(range, memory);
+            num_ready++;
+            while (num_ready < 4 * round + 4) {
+            }
+            if (index == 0) {
+                num_undetected += num_marked == 0;
+            }
+        }
+    });
+    EXPECT_EQ(num_undetected, 0u);
+}
+
+TEST(SegmentPoolDeathTest, WriteAfterRetire) {
+    SegmentPoolUser user{{12, 12, 12}, 1, small};
+    std::vector<void*> ptrs;
+    for (uint32 i = 0; i < 10; i++) {
+        ptrs.push_back(user.allocate(96, 32));
+    }
+    user.retire(ptrs[0], 96, 32);
+    user.retire(ptrs[1], 96, 32);
+    user.retire(ptrs[1], 96, 32); // now the list is not trusted
+    for (void* link : {(void*)nullptr, ptrs[0], (void*)((uint64)&user | 1)}) {
+        store_chunk_link(ptrs[1], link);
+        EXPECT_DEATH(user.reclaim(), "retired chunk was written to after its free");
     }
 }
 

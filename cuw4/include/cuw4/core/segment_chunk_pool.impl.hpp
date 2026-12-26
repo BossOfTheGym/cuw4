@@ -11,13 +11,16 @@
 #include "cuw4/core/segment_chunk_pool.hpp"
 
 namespace cuw4 {
+    // chunks are aligned at least to conf_min_alignment, so the lowest bits of a link are free, see segment_retire.hpp
+    inline constexpr uint64 chunk_link_marks_ = 3;
+
     // memcpy: accesses of the program to the same memory have other types, the compiler must not reorder them with these ones
 
     inline void* load_chunk_link(const void* chunk) {
         void* next;
         unpoison_memory((void*)chunk, sizeof(next));
         std::memcpy(&next, chunk, sizeof(next));
-        return next;
+        return (void*)((uint64)next & ~chunk_link_marks_);
     }
 
     inline void store_chunk_link(void* chunk, void* next) {
@@ -30,6 +33,10 @@ namespace cuw4 {
     // a greater number. A segment has less than 2^32 bytes, so it is greater than the number of any chunk.
     inline uint32 SegmentRange::number(const void* ptr) const {
         return std::rotr((uint32)subptr(ptr, memory) * inverse, shift);
+    }
+
+    inline void* SegmentRange::chunk(uint32 number) const {
+        return advance_ptr(memory, number * size.size());
     }
 
     inline void SegmentRange::begin_use(void* chunk, uint64 requested_size) const {
@@ -87,8 +94,10 @@ namespace cuw4 {
         void* chunk = segment->free;
         if (chunk) [[likely]] {
             segment->free = load_chunk_link(chunk);
+            // the program may leave the memory as it is, then the mark of a retired chunk would still be there when it is freed again
+            store_chunk_link(chunk, nullptr);
         } else if (segment->top < segment->range.end) {
-            chunk = advance_ptr(segment->range.memory, segment->top * segment->range.size.size());
+            chunk = segment->range.chunk(segment->top);
             segment->top++;
         } else {
             return nullptr;

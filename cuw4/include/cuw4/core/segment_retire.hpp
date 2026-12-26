@@ -20,17 +20,34 @@
 //
 // * The list of segments is processed completely before the pool is released. Its segments are in use until their chunks are reclaimed, so
 //   the pool cannot become empty earlier.
-// * The time of a reclaim is proportional to the number of chunks: the owner counts them and needs the last one. It only reads them.
+// * The word of a segment holds not only the first chunk of the list but also the last one and their number, so the owner puts the whole
+//   list before the free chunks of the segment and does not walk through it. The time of a reclaim is proportional to the number of segments.
+// * A chunk that is retired twice makes a circle, then the number is wrong. So links of retired chunks are marked, and an allocation removes the
+//   mark. If a thread finds it where the program should have its data nobody relies on the number anymore: the owner walks through the list,
+//   which has an end or too many chunks. Data of the program that looks like a mark just takes the time of a walk.
 
 #include "cuw4/core/retire_reclaim.hpp"
 #include "cuw4/core/segment_pool.hpp"
 
 namespace cuw4 {
-    // for RetireReclaimView::retire_ptr of a segment
-    struct ChunkLinkOps {
-        void set_next(void* chunk, void* next) const {
-            store_chunk_link(chunk, next);
-        }
+    // Retired chunks of a segment, they are the data of its word. Chunks are numbers, see SegmentRange.
+    struct RetiredChunkList {
+        // Enough for segments of 64 MiB. In bigger ones the owner may have to walk through the list.
+        static constexpr uint64 number_bits = 21;
+        static constexpr uint32 max_number = (1 << number_bits) - 1;
+
+        static RetiredChunkList from_data(uint64 data);
+        uint64 data() const;
+
+        // The list with one more chunk at the head. It is not counted anymore if the chunk is suspected to be there already or if a number
+        // does not fit.
+        RetiredChunkList push(uint32 number, bool suspected) const;
+
+        bool empty{true};
+        bool counted{};  // are the tail and the count known
+        uint32 head{};
+        uint32 tail{};
+        uint32 count{};
     };
 
     // for RetireReclaimView::retire_ptr of a segment pool

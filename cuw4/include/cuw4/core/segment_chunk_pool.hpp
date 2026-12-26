@@ -32,7 +32,8 @@
 #include "cuw4/core/retire_reclaim.hpp"
 
 namespace cuw4 {
-    // link between chunks that are not in use, it may be written over an object of the program of any type
+    // Link between chunks that are not in use, it may be written over an object of the program of any type. Marks of retired chunks are
+    // removed, see segment_retire.hpp.
     void* load_chunk_link(const void* chunk);
     void store_chunk_link(void* chunk, void* next);
 
@@ -41,6 +42,8 @@ namespace cuw4 {
         // Number of the chunk at this address, the address must be inside of the segment. If no chunk begins there the number is not less
         // than `end`.
         uint32 number(const void* ptr) const;
+
+        void* chunk(uint32 number) const;
 
         // The memory is given to the program. The size is the one that was requested.
         void begin_use(void* chunk, uint64 size) const;
@@ -59,7 +62,7 @@ namespace cuw4 {
 
     struct alignas(conf_cacheline) SegmentChunkPool {
         // Read-mostly, used by all threads.
-        RetireReclaimPtr retired{};        // atomic, list of chunks
+        RetireReclaimPtr retired{};        // atomic, see RetiredChunkList
         SegmentChunkPool* next_retired{};  // belongs to whoever retires or reclaims the segment, protected by the retired flag
         SegmentRange shared_range{};
 

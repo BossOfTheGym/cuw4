@@ -13,6 +13,7 @@
 // Every parent has a RetireReclaimPtr, an atomic word that holds the retired flag and the retired content:
 // * the head of the list of retired children (chunks of a root, segments, allocations of a segment), or
 // * the amount of retired data, if there is no need to tell children apart (bytes of an arena).
+// A parent that knows its children by numbers may pack a list of them into the data, see segment_retire.hpp.
 //
 // Retire, any thread:
 // 1. Add the child to the word of its parent and raise the flag. The previous value of the word is returned.
@@ -93,6 +94,10 @@ namespace cuw4 {
 
         template<class Backoff>
         [[nodiscard]] RetireReclaimPtr retire_data(uint64 amount, Backoff&& backoff);
+
+        // Same for any other data: uint64 update(uint64 data) returns what the word has to hold instead, it may be called several times.
+        template<class Backoff, class Update>
+        [[nodiscard]] RetireReclaimPtr retire_update(Backoff&& backoff, Update&& update);
 
         // Is there any content. Only a hint: may be called by any thread, does not synchronize with anything.
         bool any_retired() const;

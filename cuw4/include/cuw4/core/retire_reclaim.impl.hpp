@@ -59,10 +59,15 @@ namespace cuw4 {
 
     template<class Backoff>
     RetireReclaimPtr RetireReclaimView::retire_data(uint64 amount, Backoff&& backoff) {
+        return retire_update(backoff, [&](uint64 data) { return data + amount; });
+    }
+
+    template<class Backoff, class Update>
+    RetireReclaimPtr RetireReclaimView::retire_update(Backoff&& backoff, Update&& update) {
         std::atomic_ref ref{*entry};
         auto old_value = ref.load(std::memory_order_relaxed);
         while (true) {
-            auto new_value = RetireReclaimPtr::from_data(old_value.data() + amount, true);
+            auto new_value = RetireReclaimPtr::from_data(update(old_value.data()), true);
             if (ref.compare_exchange_weak(old_value, new_value, std::memory_order_acq_rel, std::memory_order_relaxed)) {
                 return old_value;
             }
