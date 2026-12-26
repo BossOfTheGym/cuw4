@@ -21,7 +21,7 @@ namespace cuw4 {
     inline constexpr uint64 conf_min_alignment = 32;
 
     // chunk handles are cells of this size, a handle has the same index as its chunk
-    inline constexpr uint64 conf_handle_size = 128;
+    inline constexpr uint64 conf_handle_size = 192;
     static_assert(conf_handle_size % conf_cacheline == 0);
 
     // low bits of a pointer to a chunk owner are used to store data

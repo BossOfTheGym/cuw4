@@ -14,7 +14,7 @@ written for the first time.
 ```
 
 - **allocator**: options, limits, state of both rcas, the graveyard.
-- **handles, links**: a handle of 128 bytes and a link of 4 bytes for every chunk that can ever exist, also links of
+- **handles, links**: a handle of 192 bytes and a link of 4 bytes for every chunk that can ever exist, also links of
   tlas. If the chunk shadow is on, there is also an owner pointer per chunk.
 - **tlas**: a slot per possible thread, `max_threads` in total.
 - **alloc shadows**: records of allocations, a quarter of the size of the regions, only if `alloc_shadow` is on. See [diagnostics](diagnostics.md).
@@ -55,8 +55,8 @@ All sizes are powers of two, so this is a subtraction and a few shifts:
     handle = first handle of the region + chunk
 ```
 
-The chunk handle is a `FastArena`. It has two cachelines: the first one is used by all threads, the second one only by
-the owner. See [fast_arena.hpp](../cuw4/include/cuw4/core/fast_arena.hpp).
+The chunk handle is a `FastArena`. It has three cachelines: the first one is only read, by all threads, the second one is
+used only by the owner, the third one is written by threads that free memory of others. See [fast_arena.hpp](../cuw4/include/cuw4/core/fast_arena.hpp).
 
 A pointer belongs to an rca if the offset is less than the size of all its regions. Both rcas are checked, the main one
 first.

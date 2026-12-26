@@ -39,7 +39,7 @@ Only the api layer has global state and `.cpp` files. Everything else is header-
 - `typedefs.hpp`: `uint8..uint64`, `int8..int64`, `uint`, `uintptr`, `ptrdiff`, concepts `Integer`, `UnsignedInteger`.
 - `config.hpp`: generated from `config.hpp.in`. `CUW4_VERSION*`, `CUW4_ENABLE_CHECKS` (0/1), `CUW4_BUILD_TYPE` and the build-time config.
 - `conf.hpp`: compile-time constants, all in one place.
-  - Fixed: `conf_cacheline = 64`, `conf_min_alloc_size = 32`, `conf_min_alignment = 32`, `conf_handle_size = 128`, `conf_max_regions = 8`,
+  - Fixed: `conf_cacheline = 64`, `conf_min_alloc_size = 32`, `conf_min_alignment = 32`, `conf_handle_size = 192`, `conf_max_regions = 8`,
     `conf_max_splits_log2 = 4`, `conf_owner_alignment = 64`, `conf_max_chunk_size_log2 = 30`, `conf_checks_enabled`.
   - Tunable: `conf_config_variable`, `conf_min_chunk_size_log2`, `conf_max_region_size_log2`, `conf_arena_list_probes`,
     `conf_chunk_share_log2`, `conf_graveyard_slots`. Constants that follow from an algorithm or a format stay in their components.
@@ -160,8 +160,13 @@ Rewrite the explanation from cuw3: short, structured, complete.
 
 ### fast arena, `core/fast_arena.hpp`
 
-`FastArena` is 128 bytes and lives in the chunk handle. Read-mostly cacheline: header, retire word, next retired, range.
-Volatile cacheline: list entry, `top`, `freed`, range. The range (memory, size, records of the shadow, nullptr when diagnostics are off) is
+`FastArena` is 192 bytes and lives in the chunk handle. Three cachelines:
+1. header, range: immutable, read by all threads;
+2. list entry, `top`, `freed`, range: only for the owner;
+3. retire word, next retired: written by all threads that retire memory. It was in the first one before, but every retire reads the owner from the
+   header, so threads that retire into one arena missed twice.
+
+The range (memory, size, records of the shadow, nullptr when diagnostics are off) is
 immutable and stored twice, so the owner and the threads that retire memory do not share a cacheline.
 
 ```cpp
@@ -245,7 +250,7 @@ RcaStats stats() const;
 ```
 
 - One region per chunk size, all regions have equal size, so everything is found with shifts.
-- A chunk is aligned to its size. A handle is a 128-byte cell with the same index as the chunk.
+- A chunk is aligned to its size. A handle is a 192-byte cell with the same index as the chunk.
 - Splits are internal. `hint` (tla id) selects where to start. The split of a chunk is computed from its index.
 - Free chunks of a split are in one of three places: list of committed chunks, list of decommitted chunks, fresh ones that were never
   used. Committed chunks of all splits are tried first, so they are found even if nothing else can be committed (empty hugetlb pool).
