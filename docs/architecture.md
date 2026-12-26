@@ -55,7 +55,7 @@ the contract, `file.impl.hpp` contains definitions.
 | how memory returns to its owner | [retire_reclaim.hpp](../cuw4/include/cuw4/core/retire_reclaim.hpp) |
 | how chunks are given out | [region_chunk_allocator.hpp](../cuw4/include/cuw4/core/region_chunk_allocator.hpp) |
 | how an arena is selected | [arena_store.hpp](../cuw4/include/cuw4/arena/arena_store.hpp), [arena_list.hpp](../cuw4/include/cuw4/arena/arena_list.hpp), [step_split_bins.hpp](../cuw4/include/cuw4/arena/step_split_bins.hpp) |
-| how a segment is selected | [pool_allocator.hpp](../cuw4/include/cuw4/arena/pool_allocator.hpp) |
+| how a segment is selected | [pool_allocator.hpp](../cuw4/include/cuw4/arena/pool_allocator.hpp), [list_internal.hpp](../cuw4/include/cuw4/base/list_internal.hpp) |
 | how allocation and free are put together | [tla_view.hpp](../cuw4/include/cuw4/alloc/tla_view.hpp) |
 | what happens after the death of a thread | [tla_registry.hpp](../cuw4/include/cuw4/alloc/tla_registry.hpp), [graveyard.hpp](../cuw4/include/cuw4/core/graveyard.hpp) |
 | what happens on fork | [process.hpp](../cuw4/src/process.hpp) |
@@ -110,6 +110,7 @@ With pools steps 3 and 4 are different. A chunk of the rca is divided into segme
 
 3. The first segment in the list of the size gives its last freed piece, or the next one that was never used. A segment that has nothing
    left leaves the list and comes back after the first free.
+   Segments of one pool are next to each other in the list, so allocations use few pools at a time and the others have a chance to become empty.
 4. If the list is empty, a segment that is not in use gets the size, from any pool of the category.
 
 ## Batch

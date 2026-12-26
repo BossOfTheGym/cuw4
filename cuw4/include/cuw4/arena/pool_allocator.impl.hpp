@@ -22,6 +22,32 @@ namespace cuw4 {
         return {pools};
     }
 
+    inline ListRange& PoolAllocatorView::range_(SegmentChunkPool* segment) {
+        auto* ranges = (SegmentRanges*)SegmentPoolView{segment->pool}.reserved();
+        return ranges->ranges[segment->range.size.index];
+    }
+
+    inline bool PoolAllocatorView::hot_(PoolAllocator* pools, SegmentPool* pool) {
+        return SegmentPoolView{pool}.full() || list_head(&pools->pools) == &pool->list_entry;
+    }
+
+    inline void PoolAllocatorView::insert_segment_(PoolAllocator* pools, SegmentChunkPool* segment) {
+        ListRange& range = range_(segment);
+        ListEntry* entry = &segment->list_entry;
+        if (!range.empty()) {
+            range = list_range_add_before(range, range.head, entry);
+            return;
+        }
+        ListEntry* list = &pools->segments[segment->range.size.index];
+        (hot_(pools, segment->pool) ? list_push_head : list_push_tail)(list, entry);
+        range = {entry, entry};
+    }
+
+    [[gnu::noinline]] inline void PoolAllocatorView::erase_segment_(SegmentChunkPool* segment) {
+        ListRange& range = range_(segment);
+        range = list_range_erase(range, &segment->list_entry);
+    }
+
     // always_inline: this is the hot path, as in ArenaAllocatorView
     [[gnu::always_inline]] inline void* PoolAllocatorView::allocate(uint64 size, PoolSize pool_size) {
         CachedChunk& cached = pools->cached_chunks[pool_size.index];
@@ -42,12 +68,15 @@ namespace cuw4 {
         void* chunk = view.allocate(size);
         CUW4_ASSERT(chunk, "a full segment is in a list");
         if (view.full()) [[unlikely]] {
-            list_erase(&segment->list_entry);
+            erase_segment_(segment);
         }
         return chunk;
     }
 
     inline void* PoolAllocatorView::allocate_from(SegmentPool* pool, uint64 size, PoolSize pool_size) {
+        SegmentPoolView view{pool};
+        CUW4_CHECK(view.layout().reserved_size >= sizeof(SegmentRanges), "segment pool has no place for ranges");
+        new (view.reserved()) SegmentRanges{};
         list_push_head(&pools->pools, &pool->list_entry);
         void* chunk = allocate(size, pool_size);
         CUW4_CHECK(chunk, "segment pool cannot serve the request it was chosen for");
@@ -72,7 +101,7 @@ namespace cuw4 {
             }
         }
         if (segment) {
-            list_push_head(&pools->segments[pool_size.index], &segment->list_entry);
+            insert_segment_(pools, segment);
         }
         return segment;
     }
@@ -108,10 +137,10 @@ namespace cuw4 {
     ) {
         SegmentChunkPoolView view{segment};
         if (was_full && !view.empty()) {
-            list_push_head(&pools->segments[view.size().index], &segment->list_entry);
+            insert_segment_(pools, segment);
         }
         if (!was_full && view.empty()) {
-            list_erase(&segment->list_entry);
+            erase_segment_(segment);
         }
         if (!view.empty()) {
             return nullptr;

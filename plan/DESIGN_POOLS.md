@@ -1,6 +1,6 @@
 # cuw4: design of the second iteration
 
-Pools. Agreed with the owner on 2026-12-26. What is built has moved to `DESIGN.md`: the allocation shadow, batches, pools without order of segments.
+Pools. Agreed with the owner on 2026-12-26. What is built has moved to `DESIGN.md`: the allocation shadow, batches, pools of the variant "grouped".
 Requirements are in `TASK.md`, stages in `PLAN.md`.
 
 **(c)** marks a decision of the coordinator that the owner has not confirmed explicitly. It may be changed if there is a reason, with a note
@@ -20,7 +20,7 @@ Built and measured on 2026-12-26, **not merged**: branch `experiment/chunk-order
 
 ## Pools
 
-Built, the variant "simple": see "segment pools", "pool allocator", "tla" and "glue" in `DESIGN.md`. Two things differ from what was designed here, both were slower
+Built, here the variant "grouped": see "segment pools", "pool allocator", "tla" and "glue" in `DESIGN.md`. Two things differ from what was designed here, both were slower
 as designed, the numbers are in "pool allocator":
 
 - the cache of chunks is used only when a segment is full or about to become empty, not for every free;
@@ -32,14 +32,16 @@ Two parts are left to try, each is an experiment on top of what is built.
 
 ### Variants
 
-Both have the same common part, only `PoolAllocator` and the ranges differ. The places where a segment gets into a list are `add_segment_` and `place_segment_`.
+Both have the same common part, only `PoolAllocator` and the ranges differ. The handle of a segment has also got a pointer to its segment
+pool, `SegmentPoolView` gives access to the reserved place.
 
-1. **simple**, built: segments of a size are in one list in any order. New segments come from the first segment pool that has a free one.
-2. **grouped**: a list of a size consists of ranges, a range is all segments of one segment pool in this list. A segment is always put next to the others of its
+1. **simple**, built in `experiment/pools-simple`: segments of a size are in one list in any order. New segments come from the first segment pool that has a free one.
+2. **grouped**, built in this branch, see "pool allocator" in `DESIGN.md` for the details: a list of a size consists of ranges, a range is all segments of one segment pool in this list. A segment is always put next to the others of its
    segment pool, wherever its range is. The segment pool knows the head and the tail of each of its ranges (null if there is none).
    - `list_internal`, operations on a range: add before, add after, erase, previous, next (nullptr if the neighbour is not in the range). The
      changing ones return the new head and tail. The range needs no predicate, the head and the tail are enough.
-   - (c) A new range is put at the head if its segment pool is the hot one, otherwise at the tail. Ranges do not move afterwards.
+   - (c) A new range is put at the head if its segment pool is the hot one, otherwise at the tail. Ranges do not move afterwards. Hot is a pool
+     that has no free segments or is the first one in the list of pools.
 
 ### Direct retire
 

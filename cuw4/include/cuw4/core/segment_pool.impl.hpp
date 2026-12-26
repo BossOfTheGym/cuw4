@@ -107,6 +107,7 @@ namespace cuw4 {
             .end = layout.end_chunk(size),
         });
         CUW4_CHECK(view, "cannot use a segment");
+        segment->pool = pool;
     }
 
     inline void SegmentPoolView::release(SegmentChunkPool* segment) {

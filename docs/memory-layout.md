@@ -74,11 +74,12 @@ The chunk of an arena contains only allocations, there are no headers between th
 Sizes are rounded up to 32 bytes. Padding appears only where an alignment requires it.
 
 The chunk of a pool is divided into segments, `segment_size_log2`, 256 KiB by default. Their handles are at the beginning, 128 bytes
-each, 1 KiB in a chunk of 2 MiB:
+each, 1 KiB in a chunk of 2 MiB. 512 bytes behind them describe which of the segments are next to each other in the lists of the
+owner, two pointers for every size:
 
 ```
-    | handles | segment 0 (the rest of it) | segment 1            | ... | segment 7            |
-    0                                      256 KiB                                             2 MiB
+    | handles | ranges | segment 0 (the rest of it) | segment 1            | ... | segment 7            |
+    0                                               256 KiB                                             2 MiB
 
     segment = offset in the chunk >> segment_size_log2
     piece   = offset in the segment / size

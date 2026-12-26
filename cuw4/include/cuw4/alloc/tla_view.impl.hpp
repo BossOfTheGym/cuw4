@@ -355,6 +355,7 @@ namespace cuw4 {
             .memory = chunk.memory,
             .memory_size = chunk.size,
             .segment_size_log2 = allocator->limits.pool.segment_size_log2,
+            .reserved_size = sizeof(SegmentRanges),
             .shadow = chunk.shadow,
         });
         CUW4_CHECK(pool, "cannot create a segment pool in a chunk");

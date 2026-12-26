@@ -5,8 +5,18 @@
 //
 // * A segment is in the list of its size while something in it is free. A full one is in no list, a free brings it back.
 // * A segment pool is in the list of pools while it has free segments, a full one is in no list as well.
-// * This variant does not sort anything: whatever comes back goes to the head, the first element is taken. The first segment pool may have no
-//   place for the size, see SegmentPoolView::acquire, then the next ones are tried.
+// * The first element of a list is taken. The first segment pool may have no place for the size, see SegmentPoolView::acquire, then the next ones
+//   are tried. A segment pool that comes back goes to the head.
+// * The list of a size consists of ranges, a range is all segments of one segment pool in this list. So allocations use few segment pools at a
+//   time, the others become empty and give their chunks of the rca back. The segment pool keeps the head and the tail of its range for every
+//   size behind the handles of its segments.
+//
+//       segments of a size:   [ 5 2 7 ] [ 1 ] [ 4 0 ]
+//                               pool A    B      C
+//
+//   A segment that comes back goes to the head of its range, wherever the range is. A new range goes to the head of the list if its segment pool
+//   is hot, otherwise to the tail, and stays there. A segment pool is hot if it is not going to become empty soon: all of its segments are in use, or
+//   it is the first one in the list of pools, so new segments are taken from it. The others have already lost a segment, they have to wait.
 // * Cache: one chunk and one empty segment of every size. So neither segments nor segment pools go back and forth if a thread allocates and
 //   frees by turns, or allocates what other threads free.
 //   The chunk is freed for the allocation shadow, but its segment counts it as used. Only the owner thread puts chunks there, and only if the
@@ -18,12 +28,18 @@
 // The lists contain terminators, so the allocator must not be moved.
 
 #include "cuw4/base/list.hpp"
+#include "cuw4/base/list_internal.hpp"
 #include "cuw4/base/memory.hpp"
 #include "cuw4/base/typedefs.hpp"
 #include "cuw4/core/pool_size.hpp"
 #include "cuw4/core/segment_pool.hpp"
 
 namespace cuw4 {
+    // Is in the reserved place of every segment pool of the allocator, used by the owner thread only.
+    struct SegmentRanges {
+        ListRange ranges[PoolSize::num_sizes]{};
+    };
+
     struct CachedChunk {
         void* chunk{}; // nullptr if there is none
         SegmentChunkPool* segment{};
@@ -55,7 +71,8 @@ namespace cuw4 {
         // nullptr if a new segment pool is needed
         [[nodiscard]] void* allocate(uint64 size, PoolSize pool_size);
 
-        // The segment pool is new, it becomes a part of the allocator. It must have a segment for the size (critical check).
+        // The segment pool is new, it becomes a part of the allocator. It must have a segment for the size and a reserved place for
+        // SegmentRanges (critical checks).
         [[nodiscard]] void* allocate_from(SegmentPool* pool, uint64 size, PoolSize pool_size);
 
         // The segment pool must be a part of the allocator. Returns it if it is not needed anymore, otherwise nullptr.
@@ -73,6 +90,14 @@ namespace cuw4 {
         explicit operator bool() const {
             return pools;
         }
+
+        // range of the segment pool in the list of the size of the segment, the one that the segment is or has to be in
+        static ListRange& range_(SegmentChunkPool* segment);
+        // Puts the segment into the list of its size, next to others of its segment pool.
+        static void insert_segment_(PoolAllocator* pools, SegmentChunkPool* segment);
+        // see the top of the file
+        static bool hot_(PoolAllocator* pools, SegmentPool* pool);
+        static void erase_segment_(SegmentChunkPool* segment);
 
         // Static for the same reason as ArenaAllocatorView::allocate_slow_.
         // Puts a segment for the size into its list, nullptr if there is none.

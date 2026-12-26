@@ -6,6 +6,7 @@
 
 #include "cuw4/alloc/config_parser.hpp"
 #include "cuw4/alloc/options.hpp"
+#include "cuw4/arena/pool_allocator.hpp"
 #include "cuw4/base/assert.hpp"
 #include "cuw4/base/raw_io.hpp"
 #include "cuw4/core/segment_layout.hpp"
@@ -142,6 +143,7 @@ namespace cuw4 {
         const SegmentLayout layout{
             .chunk_size = (uint32)intpow2(rca.min_chunk_size_log2),
             .segment_size_log2 = (uint32)pool.segment_size_log2,
+            .reserved_size = sizeof(SegmentRanges),
         };
         if (!layout.valid() || !layout.fits_all(pool)) {
             return "the smallest chunk of [rca] has no room for the greatest size of [pool] behind the handles of segments";

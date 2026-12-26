@@ -21,8 +21,11 @@ namespace {
     // powers of two up to 4 KiB and half-steps up to 3 KiB
     constexpr PoolConfig sizes{.max_size_log2 = 12, .max_half_size_log2 = 12, .segment_size_log2 = 12};
 
-    // 8 segments of 4 KiB, handles take 1 KiB of the first one
-    constexpr SegmentPoolChunkConfig small{.chunk_size_log2 = 15, .segment_size_log2 = 12};
+    constexpr uint64 ranges_size = sizeof(SegmentRanges);
+    static_assert(ranges_size == 512);
+
+    // 8 segments of 4 KiB, handles and ranges take 1.5 KiB of the first one
+    constexpr SegmentPoolChunkConfig small{.chunk_size_log2 = 15, .segment_size_log2 = 12, .reserved_size = ranges_size};
 
     // Does what the tla does: gives segment pools to the allocator and takes them back. Memory of a pool that was released is used for
     // the next one.
@@ -92,6 +95,11 @@ namespace {
                 return;
             }
             CUW4_CHECK(SegmentPoolView{pool}.empty(), "segment pool that is in use is released");
+            for (ListRange range : ((SegmentRanges*)SegmentPoolView{pool}.reserved())->ranges) {
+                CUW4_CHECK(!range.head && !range.tail, "segment pool that has segments in lists is released");
+            }
+            // the next user of the chunk writes over it
+            std::memset(SegmentPoolView{pool}.reserved(), 0xff, ranges_size);
             unused.push_back(find(SegmentPoolView{pool}.memory()));
         }
 
@@ -130,6 +138,34 @@ namespace {
             EXPECT_TRUE(elements.insert(cuw4_field_to_obj(entry, T, list_entry)).second) << "the list is broken";
         }
         return elements;
+    }
+
+    // The list of every size consists of ranges, one per segment pool, and the pools know them.
+    void check_ranges(PoolUser& user) {
+        for (uint32 i = 0; i < PoolSize::num_sizes; i++) {
+            ListEntry* list = &user.pools.segments[i];
+            std::set<SegmentPool*> finished;
+            for (ListEntry* entry = list_head(list); entry;) {
+                auto* segment = cuw4_field_to_obj(entry, SegmentChunkPool, list_entry);
+                SegmentPoolChunk* chunk = user.find(segment);
+                ASSERT_TRUE(finished.insert(&chunk->pool).second) << "segments of a pool are not next to each other";
+                const ListRange range = PoolAllocatorView::range_(segment);
+                ASSERT_EQ(range.head, entry);
+                ListEntry* last = nullptr;
+                for (; entry && chunk->contains(entry); entry = list_next(list, entry)) {
+                    last = entry;
+                }
+                ASSERT_EQ(range.tail, last);
+            }
+            for (SegmentPoolChunk* chunk : user.chunks) {
+                if (std::find(user.unused.begin(), user.unused.end(), chunk) != user.unused.end()) {
+                    continue;
+                }
+                const ListRange range = ((SegmentRanges*)chunk->view().reserved())->ranges[i];
+                ASSERT_EQ(!range.empty(), finished.count(&chunk->pool)) << "size " << PoolSize{(uint8)i}.size();
+                ASSERT_EQ(!range.head, !range.tail);
+            }
+        }
     }
 
     // Every segment and every segment pool is exactly where its state tells, everything is counted.
@@ -174,6 +210,7 @@ namespace {
                     continue;
                 }
                 num_used++;
+                ASSERT_EQ(segment.segment->pool, &chunk->pool);
                 num_chunks += segment.num_used();
                 num_open += !segment.empty() && !segment.full();
                 num_cached += segment.empty();
@@ -189,6 +226,7 @@ namespace {
             num_open -= segments.size();
         }
         ASSERT_EQ(num_open, 0u);
+        check_ranges(user);
     }
 
     void expect_everything_returned(PoolUser& user) {
@@ -245,9 +283,118 @@ TEST(PoolAllocator, OwnerGetsItsChunkBack) {
     expect_everything_returned(user);
 }
 
+// Nothing is given out from the handles and from the ranges, the rest is used completely.
+TEST(PoolAllocator, Layout) {
+    PoolUser user{small, 1};
+    std::vector<char*> allocated;
+    while (void* ptr = user.allocate(32)) {
+        allocated.push_back((char*)ptr);
+    }
+    SegmentPoolView pool = user.chunks[0]->view();
+    EXPECT_EQ((char*)pool.reserved(), user.chunks[0]->memory + 8 * conf_handle_size);
+    EXPECT_EQ(std::ranges::min(allocated), (char*)pool.reserved() + ranges_size);
+    EXPECT_EQ(allocated.size(), (pool.layout().chunk_size - pool.layout().taken_size()) / 32);
+    check_state(user, allocated.size());
+}
+
+namespace {
+    // Segment pools that have only full segments of 1 KiB chunks: the first one has 2 of them, the others 4.
+    struct FullPools {
+        static constexpr uint chunks_per_pool = 2 + 7 * 4;
+
+        FullPools(uint num_pools) {
+            for (uint i = 0; i < num_pools * chunks_per_pool; i++) {
+                allocated.push_back(user.allocate(1024));
+            }
+            EXPECT_EQ(user.num_pools(), num_pools);
+        }
+
+        // any chunk of the segment, the first segment is not used here
+        void* chunk(uint pool, uint segment, uint index = 0) const {
+            return allocated[pool * chunks_per_pool + 2 + (segment - 1) * 4 + index];
+        }
+
+        // as other threads do, so nothing stays in the cache of chunks
+        void free(uint pool, uint segment, uint index = 0) {
+            user.retire(chunk(pool, segment, index), 1024);
+            EXPECT_EQ(user.reclaim(), 1024u);
+            num_freed++;
+            check_state(user, allocated.size() - num_freed);
+        }
+
+        // chunks that were freed are given out in this order
+        void expect_order(std::initializer_list<void*> expected) {
+            for (void* ptr : expected) {
+                ASSERT_EQ(user.allocate(1024), ptr);
+                num_freed--;
+                check_state(user, allocated.size() - num_freed);
+            }
+        }
+
+        PoolUser user{small};
+        std::vector<void*> allocated;
+        uint64 num_freed{};
+    };
+}
+
+TEST(PoolAllocator, SegmentsOfPoolAreTogether) {
+    FullPools pools{3};
+    for (auto [pool, segment] : {std::pair{0, 1}, {1, 1}, {0, 2}, {2, 3}, {1, 5}, {0, 7}, {2, 1}}) {
+        pools.free(pool, segment);
+    }
+    // Pools without free segments are hot, so a new range is the first one. Afterwards it stays there, the last segment that came back is the first
+    // one of its range.
+    pools.expect_order({
+        pools.chunk(2, 1), pools.chunk(2, 3), pools.chunk(1, 5), pools.chunk(1, 1), pools.chunk(0, 7), pools.chunk(0, 2), pools.chunk(0, 1)
+    });
+    // a segment from the middle of a range and the first one of the list
+    for (auto [pool, segment] : {std::pair{0, 1}, {0, 2}, {0, 3}, {1, 1}}) {
+        pools.free(pool, segment);
+    }
+    for (uint index : {1, 2, 3}) {
+        pools.free(0, 2, index);
+    }
+    for (uint index : {1, 2, 3}) {
+        pools.free(1, 1, index);
+    }
+    pools.free(2, 1);
+    pools.expect_order({pools.chunk(2, 1), pools.chunk(0, 3), pools.chunk(0, 1)});
+}
+
+// Hot are pools without free segments and the one new segments are taken from.
+TEST(PoolAllocator, RangeOfHotPoolGoesFirst) {
+    FullPools pools{3};
+    PoolUser& user = pools.user;
+    // segments 0 and 1 of the last pool are in use, the others are free
+    for (uint i = 0; i < 6; i++) {
+        pools.allocated.push_back(user.allocate(1024));
+    }
+    ASSERT_EQ(user.num_pools(), 4u);
+    ASSERT_EQ(list_head(&user.pools.pools), &user.chunks[3]->pool.list_entry);
+    pools.free(0, 1);
+    pools.free(3, 1);
+    pools.free(1, 1);
+    pools.expect_order({pools.chunk(1, 1), pools.chunk(3, 1), pools.chunk(0, 1)});
+
+    // two segments of the first pool become empty: one is kept, the other one makes the pool the first in the list of pools
+    for (uint segment : {1, 2}) {
+        for (uint index : {0, 1, 2, 3}) {
+            pools.free(0, segment, index);
+        }
+    }
+    ASSERT_EQ(list_head(&user.pools.pools), &user.chunks[0]->pool.list_entry);
+    ASSERT_FALSE(user.chunks[0]->view().full());
+    ASSERT_FALSE(user.chunks[3]->view().full());
+    pools.free(1, 1);
+    pools.free(3, 1);
+    pools.free(0, 3);
+    pools.free(2, 1);
+    pools.expect_order({pools.chunk(2, 1), pools.chunk(0, 3), pools.chunk(1, 1), pools.chunk(3, 1)});
+}
+
 // The segment goes neither out of the list and back nor to its pool and back on the edges.
 TEST(PoolAllocator, CacheOfChunks) {
-    PoolUser user{small};
+    PoolUser user{{.chunk_size_log2 = 14, .segment_size_log2 = 12, .reserved_size = ranges_size}}; // the first 1 KiB is taken
     std::vector<void*> allocated;
     for (uint i = 0; i < 4; i++) {
         allocated.push_back(user.allocate(1024)); // 3 chunks in the first segment, one in the second
@@ -299,8 +446,8 @@ TEST(PoolAllocator, ReclaimedChunkIsNotCached) {
 TEST_P(PoolAllocatorTest, FullSegmentComesBack) {
     PoolUser user{small};
     std::vector<void*> allocated;
-    // the first pool: 24 + 7 * 32 chunks
-    for (uint i = 0; i < 24 + 7 * 32; i++) {
+    // the first pool: 20 + 7 * 32 chunks
+    for (uint i = 0; i < 20 + 7 * 32; i++) {
         allocated.push_back(user.allocate(128));
     }
     ASSERT_EQ(user.num_pools(), 1u);
@@ -538,11 +685,11 @@ namespace {
 
 INSTANTIATE_TEST_SUITE_P(Config, PoolAllocatorModel, testing::Values(
     ModelConfig{"small", small, 40},
-    ModelConfig{"small_shadow", {.chunk_size_log2 = 15, .segment_size_log2 = 12, .with_shadow = true}, 40},
+    ModelConfig{"small_shadow", {.chunk_size_log2 = 15, .segment_size_log2 = 12, .reserved_size = ranges_size, .with_shadow = true}, 40},
     ModelConfig{"exhausted", small, 4},
     ModelConfig{"reserved", {.chunk_size_log2 = 15, .segment_size_log2 = 12, .reserved_size = 2048, .with_shadow = true}, 8},
-    ModelConfig{"one_segment", {.chunk_size_log2 = 13, .segment_size_log2 = 13}, 60},
-    ModelConfig{"big_segments", {.chunk_size_log2 = 18, .segment_size_log2 = 16, .with_shadow = true}, 8}
+    ModelConfig{"one_segment", {.chunk_size_log2 = 13, .segment_size_log2 = 13, .reserved_size = ranges_size}, 60},
+    ModelConfig{"big_segments", {.chunk_size_log2 = 18, .segment_size_log2 = 16, .reserved_size = ranges_size, .with_shadow = true}, 8}
 ), [](const auto& info) { return info.param.name; });
 
 // Random work of the owner and of other threads, which take turns here. The load goes up and down, so that everything becomes full and empty.
@@ -739,7 +886,7 @@ TEST(PoolAllocator, MemoryPoisonedInAnotherProcess) {
 }
 
 TEST(PoolAllocatorDeathTest, InvalidFree) {
-    PoolUser user{{.chunk_size_log2 = 15, .segment_size_log2 = 12, .with_shadow = true}};
+    PoolUser user{{.chunk_size_log2 = 15, .segment_size_log2 = 12, .reserved_size = ranges_size, .with_shadow = true}};
     char* ptr = (char*)user.allocate(100);
     void* freed = user.allocate(100);
     void* cached = user.allocate(100);
@@ -758,6 +905,8 @@ TEST(PoolAllocatorDeathTest, InvalidFree) {
 
 TEST(PoolAllocatorDeathTest, UnsuitablePool) {
     PoolUser user{small};
-    SegmentPoolChunk chunk{&user.root, {.chunk_size_log2 = 12, .segment_size_log2 = 12}};
+    SegmentPoolChunk chunk{&user.root, {.chunk_size_log2 = 12, .segment_size_log2 = 12, .reserved_size = ranges_size}};
     EXPECT_DEATH((void)user.view.allocate_from(&chunk.pool, 4096, sizes.find(4096, 32)), "segment pool cannot serve the request");
+    SegmentPoolChunk without_place{&user.root, {.chunk_size_log2 = 12, .segment_size_log2 = 12, .reserved_size = ranges_size - 1}};
+    EXPECT_DEATH((void)user.view.allocate_from(&without_place.pool, 32, sizes.find(32, 32)), "segment pool has no place for ranges");
 }

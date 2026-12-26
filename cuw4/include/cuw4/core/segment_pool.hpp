@@ -6,6 +6,7 @@
 // * SegmentPool is the handle of the chunk of the rca. Handles of segments are inside of the chunk, at its beginning.
 // * Segments that were used before are given out first, the last one that was released goes first.
 // * Handles of segments that belong to nobody are zeroed, so a free of any address in the chunk is verified.
+// * The place that is reserved behind the handles belongs to whoever keeps the pool, it is not initialized.
 // * The chunk of the rca can be used for something else as soon as the pool is empty, there is nothing to destroy. asan: what is not given
 //   out is poisoned, also afterwards, see fast_arena.hpp.
 // * Poisoning: it is local to a process, and the memory of the handles may be poisoned in a process that used it before as a part of an arena.
@@ -20,6 +21,7 @@
 #include "cuw4/base/conf.hpp"
 #include "cuw4/base/list.hpp"
 #include "cuw4/base/memory.hpp"
+#include "cuw4/base/ptr.hpp"
 #include "cuw4/base/sanitizers.hpp"
 #include "cuw4/core/alloc_shadow.hpp"
 #include "cuw4/core/chunk_handle.hpp"
@@ -71,6 +73,14 @@ namespace cuw4 {
             SegmentChunkPool* segment = segment_(divpow2((uint64)subptr(ptr, pool->memory), pool->layout.segment_size_log2));
             unpoison_memory(segment, sizeof(SegmentChunkPool));
             return segment;
+        }
+
+        // Reserved place behind the handles, SegmentLayout::reserved_size bytes. As well as a handle, it can be accessed only through
+        // this function, see the top of the file.
+        void* reserved() const {
+            void* reserved = advance_ptr(pool->memory, pool->layout.handles_size());
+            unpoison_memory(reserved, pool->layout.reserved_size);
+            return reserved;
         }
 
         // all handles of the pool, see the top of the file

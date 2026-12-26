@@ -64,6 +64,9 @@ Only the api layer has global state and `.cpp` files. Everything else is header-
 - `memory.hpp`: `Memory {ptr, size}` with `from`, `fits<T>()`, `fits(size, alignment)`.
 - `list.hpp`: intrusive doubly linked list from cuw3, reduced to what is used: `ListEntry`, plain pointers, no ops.
   Entries that are not in a list are zeroed. Getters return nullptr when there is no entry.
+- `list_internal.hpp`: operations on a range inside of such a list, `ListRange {head, tail}`, both are nullptr if it is empty. `list_range_add_before`,
+  `list_range_add_after` and `list_range_erase` return the new range, `list_range_prev` and `list_range_next` return nullptr if the neighbour is not in the
+  range. The first entry of a range is put into the list by its owner.
 - `bitmap.hpp`: `Bitmap<bit_capacity>` from cuw3, same rule: `set`, `unset`, `get`, `get_first_set(start)`.
 - `backoff.hpp`: `SimpleBackoff` from cuw3.
 
@@ -244,14 +247,15 @@ Memory of a single allocation is reused. Which segment gives out a chunk is deci
     chunk of the rca:  | handles of all segments | reserved | chunks of segment 0 ... | segment 1 | segment 2 | ...
 
 - Segment = `(ptr - chunk) >> segment_size_log2`, its handle has the same number.
-- `reserved_size` is a parameter: place behind the handles for whoever manages segments.
+- `reserved_size` is a parameter: place behind the handles for whoever manages segments. `SegmentPoolView::reserved()` gives it, it is not initialized.
+  Now it is `SegmentRanges` of `PoolAllocator`, 512 bytes: 32 sizes x two pointers.
 - Chunks are numbered from the beginning of the segment: `address = segment + number * size`. The first number that can be used is stored in the
   handle: 0, or the first one behind what is taken. So the formula is the same for all segments and alignment follows by itself.
 - A segment that is completely taken is never used, neither is its handle. At most one segment is taken partly, it is skipped for sizes that do not fit.
 
 **Segment, `core/segment_chunk_pool.hpp`.** Gives out chunks, knows nothing about other threads.
 
-- Shared line: retire word (list of chunks), next retired, range. Private line: list entry, free chunks, `top`, number of used chunks, a copy of the range.
+- Shared line: retire word (list of chunks), next retired, range, segment pool. Private line: list entry, free chunks, `top`, number of used chunks, a copy of the range.
 - `SegmentRange`: memory, records of the shadow, first and end number, inverse of the odd factor of the size, shift, size. It changes only while the
   segment is empty.
 - Free chunks are linked through their own memory, 8 bytes at the beginning. Under asan the link is readable, the rest is poisoned.
@@ -271,8 +275,8 @@ Memory of a single allocation is reused. Which segment gives out a chunk is deci
 - `change_size(segment, size)`: an empty segment that its user has kept gets another size without a way through the pool, false if it has no place for it.
 - `full()`: all segments are in use. A pool that is not full may still have no segment for a size.
 - asan: the handles are in memory that another process may have used as a part of an arena, and poisoning is local to a process. So `segment(ptr)` and
-  `RetiredSegments::pop` unpoison the handle, access to a link of a chunk unpoisons the link, and whoever claims a tla of a dead thread calls
-  `PoolAllocatorView::unpoison_handles`.
+  `RetiredSegments::pop` unpoison the handle, `reserved()` unpoisons the reserved place, access to a link of a chunk unpoisons the link, and whoever claims
+  a tla of a dead thread calls `PoolAllocatorView::unpoison_handles`. The latter cannot reach the ranges of all pools: a pool whose segments are all full is in no list.
 
 **Three levels, `core/segment_retire.hpp`.** `retire_chunk` retires a chunk to its segment and, if the segment was not retired, the segment to the pool. If its result is
 not `retired()` the caller retires the pool to the tla, exactly as an arena. `reclaim_segments(pool)` takes the list of segments, `reclaim_chunks(segment)` gives the chunks
@@ -410,8 +414,15 @@ Reclaimed reclaim(SegmentPool* pool);                                     // sam
 SegmentPool* take_idle();                                                 // gives up the caches, to be repeated until nullptr
 ```
 
-- Lists: segments of every size that are neither full nor empty, segment pools that are not full. Everything is put to the head, the head is used. No order
-  (variant "simple").
+- Lists: segments of every size that are neither full nor empty, segment pools that are not full. The head is used. A segment pool is put to the head.
+- Variant "grouped": the list of a size consists of ranges, a range is all segments of one segment pool in this list. `SegmentRanges` in the reserved place of the pool has
+  the range of every size, `allocate_from` initializes it. `insert_segment_` and `erase_segment_` are the only functions that change the lists.
+  - A segment goes to the head of its range, wherever the range is, so the last one goes first as in "simple".
+  - A new range goes to the head of the list if its segment pool is hot, otherwise to the tail. Ranges do not move afterwards.
+  - Hot is a segment pool that is not going to become empty soon: all of its segments are in use, or it is the first one in the list of pools, the one new segments are
+    taken from. So there may be several hot pools.
+  - `allocate` does not know the segment pool, and it is needed when a segment becomes full, so the handle of a segment has a pointer to it. It is in the shared line, the
+    private one has no place left. It is read once per segment that becomes full or comes back.
 - Allocate: cached chunk -> first segment of the list -> cached empty segment of this size -> free segment of the first pool that has a suitable one ->
   cached empty segment of another size.
 - Free by the owner: a chunk of a segment that is neither full nor about to become empty goes to its segment. Only on these two edges the cache is used: if it has no

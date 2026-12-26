@@ -130,6 +130,32 @@ TEST(SegmentPool, AcquireAndRelease) {
     EXPECT_TRUE(view.empty());
 }
 
+// The place behind the handles is neither initialized nor given out, segments know their pool.
+TEST(SegmentPool, ReservedPlace) {
+    SegmentPoolRoot root;
+    SegmentPoolChunkConfig config = small;
+    config.reserved_size = 512;
+    SegmentPoolChunk chunk{&root, config};
+    SegmentPoolView view = chunk.view();
+    EXPECT_EQ(view.reserved(), chunk.memory + 1024);
+    std::memset(view.reserved(), 42, 512);
+    // another process may have poisoned it
+    poison_memory(chunk.memory, chunk.size());
+    chunk.create_pool();
+    poison_memory(view.reserved(), 512);
+    EXPECT_EQ(std::count((char*)view.reserved(), (char*)view.reserved() + 512, 42), 512);
+
+    SegmentChunkPool* segment = view.acquire(size_32);
+    EXPECT_EQ(segment, (SegmentChunkPool*)chunk.memory);
+    EXPECT_EQ(segment->pool, &chunk.pool);
+    EXPECT_EQ(SegmentChunkPoolView{segment}.allocate(32), chunk.memory + 1536);
+    SegmentChunkPool* empty = view.acquire(size_32);
+    EXPECT_TRUE(view.change_size(empty, size_1024));
+    EXPECT_EQ(empty->pool, &chunk.pool);
+    view.release(empty);
+    EXPECT_EQ(empty->pool, nullptr);
+}
+
 TEST(SegmentPool, Full) {
     constexpr PoolSize size_4096 = PoolSize::create(12, false);
     SegmentPoolRoot root;

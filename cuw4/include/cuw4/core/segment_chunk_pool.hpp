@@ -32,6 +32,8 @@
 #include "cuw4/core/retire_reclaim.hpp"
 
 namespace cuw4 {
+    struct SegmentPool;
+
     // link between chunks that are not in use, it may be written over an object of the program of any type
     void* load_chunk_link(const void* chunk);
     void store_chunk_link(void* chunk, void* next);
@@ -62,6 +64,7 @@ namespace cuw4 {
         RetireReclaimPtr retired{};        // atomic, list of chunks
         SegmentChunkPool* next_retired{};  // belongs to whoever retires or reclaims the segment, protected by the retired flag
         SegmentRange shared_range{};
+        SegmentPool* pool{};               // set by the segment pool, does not change while the segment is in use
 
         // Volatile, used by the owner thread only. It has its own copy of the range as in FastArena.
         alignas(conf_cacheline) ListEntry list_entry{}; // for whoever keeps the segment
