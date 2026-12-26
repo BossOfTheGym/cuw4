@@ -38,26 +38,32 @@ namespace cuw4 {
 
     inline void* TlaMemoryView::allocate(ArenaCategory category, uint64 size, uint64 alignment) {
         const AllocatorLimits& limits = allocator->limits;
-        // Most of the requests. What the table knows is within the limits, except for an alignment that is not a power of two.
-        if (uses_pools(category) && is_alignment(alignment)) [[likely]] {
-            if (PoolSize pool_size = limits.pool_sizes.find(size, alignment)) [[likely]] {
-                return allocate_from_pools_(category, size, pool_size);
-            }
-        }
         size = size ? size : 1;
         if (!limits.allow(category, size, alignment)) [[unlikely]] {
             return nullptr;
         }
         const PoolSize pool_size = limits.pool_size(category, size, alignment);
-        return pool_size ? allocate_from_pools_(category, size, pool_size) : allocate_from_arenas_(category, size, alignment);
-    }
-
-    inline void* TlaMemoryView::allocate_from_pools_(ArenaCategory category, uint64 size, PoolSize pool_size) {
+        if (!pool_size) {
+            return allocate_from_arenas_(category, size, alignment);
+        }
         PoolAllocatorView pools = pools_(category);
         void* ptr = pools.allocate(size, pool_size);
-        if (!ptr) [[unlikely]] {
+        if (!ptr) {
             ptr = allocate_slow_(*this, pools, {category, ArenaKind::Pool}, size, pool_size);
         }
+        if (ptr) {
+            add_amount_(tla->stats.operations.allocated, pool_size.size());
+        }
+        return ptr;
+    }
+
+    [[gnu::always_inline]] inline void* TlaMemoryView::allocate_from_pools(ArenaCategory category, uint64 size, uint64 alignment) {
+        // what the table knows is within the limits, except for an alignment that is not a power of two
+        const PoolSize pool_size = allocator->limits.pool_sizes.find(size, alignment);
+        if (!uses_pools(category) || !is_alignment(alignment) || !pool_size) [[unlikely]] {
+            return nullptr;
+        }
+        void* ptr = pools_(category).allocate(size, pool_size);
         if (ptr) [[likely]] {
             add_amount_(tla->stats.operations.allocated, pool_size.size());
         }
@@ -128,6 +134,27 @@ namespace cuw4 {
         counter_add(allocated.count, count - 1);
         counter_sub(allocated.bytes, align(batch.total_size(), conf_min_alignment) - count * align(batch.size, conf_min_alignment));
         return ptr;
+    }
+
+    [[gnu::always_inline]] inline bool TlaMemoryView::deallocate_to_pools(void* ptr, uint64 size, uint64 alignment) {
+        CUW4_ASSERT(is_alignment(alignment) && is_aligned(ptr, alignment), "invalid free: pointer is not aligned");
+        // the main rca always exists
+        RegionChunkAllocatorView rca{&allocator->rcas[(uint32)RcaKind::Main]};
+        const PoolSize pool_size = allocator->limits.pool_sizes.find(size, alignment);
+        if (!rca.owns(ptr) || !pool_size) [[unlikely]] {
+            return false;
+        }
+        auto* handle = (ChunkHandle*)rca.locate_handle(ptr);
+        const ArenaType type = ArenaType::from_raw(handle->header.type());
+        if (handle->header.owner() != tla || type.kind != ArenaKind::Pool) [[unlikely]] {
+            return false;
+        }
+        SegmentPool* released = pools_(type.category).deallocate((SegmentPool*)handle, ptr, size, pool_size);
+        if (released) [[unlikely]] {
+            release_chunk_(*this, SegmentPoolView{released}.memory());
+        }
+        add_amount_(tla->stats.operations.freed, pool_size.size());
+        return true;
     }
 
     // always_inline: otherwise the view is passed through memory

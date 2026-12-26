@@ -46,6 +46,11 @@ namespace cuw4 {
         // Aborts if the pointer does not belong to the allocator, nullptr included.
         void deallocate(void* ptr, uint64 size, uint64 alignment);
 
+        // Hot paths of the two functions above: a small request that a segment of the tla has a chunk for, a free into a segment pool of the tla.
+        // nullptr or false: nothing has been done, call the function above.
+        [[nodiscard]] void* allocate_from_pools(ArenaCategory category, uint64 size, uint64 alignment);
+        [[nodiscard]] bool deallocate_to_pools(void* ptr, uint64 size, uint64 alignment);
+
         // Takes back memory freed by other threads. Arenas and segment pools that exceed the limit are postponed until the next call.
         // Returns the number of processed ones.
         uint64 reclaim(uint64 max_arenas);
@@ -62,7 +67,6 @@ namespace cuw4 {
         }
 
         void* allocate_from_arenas_(ArenaCategory category, uint64 size, uint64 alignment);
-        void* allocate_from_pools_(ArenaCategory category, uint64 size, PoolSize pool_size);
 
         // `fit` is what the allocator of the type needs besides the size: the alignment or, if it is a pool allocator, PoolSize.
         //
