@@ -461,7 +461,7 @@ the smallest chunk size of the enabled rcas.
 | section | keys (default) |
 | --- | --- |
 | `[allocator]` | `heap_sharing` (private), `max_threads` (1024), `size_cutoff_log2` (14), `max_alignment_log2` (12), `cache_size_log2` (26), `max_cached_chunk_size_log2` (30, no limit) |
-| `[reclaim]` | `retired_period` (64), `dead_period` (1024), `max_arenas_per_reclaim` (64) |
+| `[reclaim]` | `retired_period` (256), `dead_period` (1024), `max_arenas_per_reclaim` (64) |
 | `[rca]` | `region_size_log2` (36), `min_chunk_size_log2` (21), `max_chunk_size_log2` (26), `splits_log2` (4), `retain` (off) |
 | `[rca_huge]` | `enabled` (off), `page_size_log2` (30), `region_size_log2` (36), `min_chunk_size_log2` (30), `max_chunk_size_log2` (30), `splits_log2` (0), `retain` (on) |
 | `[pool]` | `max_size_log2` (12), `max_half_size_log2` (12), `segment_size_log2` (18) |

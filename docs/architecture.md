@@ -155,7 +155,7 @@ A batch has to fit into one chunk. Without diagnostics its price does not depend
 A pool has one level more: a piece is linked into the list of its segment, the segment into the list of the pool, and the pool into the list of
 the tla. Every step is done only by whoever finds the previous list empty. The owner walks over all the pieces when it takes them back.
 
-A thread reclaims every 64 of its operations (`retired_period`) and when it needs a new arena. Every 1024 operations
+A thread reclaims every 256 of its operations (`retired_period`) and when it needs a new arena. Every 1024 operations
 (`dead_period`) it does a small part of the cleaning up after dead threads.
 
 ## What this design costs

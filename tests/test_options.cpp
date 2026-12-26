@@ -98,7 +98,7 @@ namespace {
         "allocator/max_alignment_log2 = 12",
         "allocator/cache_size_log2 = 26",
         "allocator/max_cached_chunk_size_log2 = 30",
-        "reclaim/retired_period = 64",
+        "reclaim/retired_period = 256",
         "reclaim/dead_period = 1024",
         "reclaim/max_arenas_per_reclaim = 64",
         "rca/region_size_log2 = 36",
