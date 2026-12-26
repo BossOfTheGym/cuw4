@@ -6,6 +6,7 @@
 #include "cuw4/arena/pool_allocator.hpp"
 #include "cuw4/base/assert.hpp"
 #include "cuw4/base/ptr.hpp"
+#include "cuw4/base/sanitizers.hpp"
 #include "cuw4/core/segment_retire.hpp"
 
 namespace cuw4 {
@@ -171,5 +172,23 @@ namespace cuw4 {
             }
         }
         return nullptr;
+    }
+
+    inline void PoolAllocatorView::unpoison_handles() {
+        auto unpoison = [](SegmentChunkPool* segment) {
+            if (segment) {
+                unpoison_memory(segment, sizeof(SegmentChunkPool));
+            }
+        };
+        for (uint32 i = 0; i < PoolSize::num_sizes; i++) {
+            unpoison(pools->cached_chunks[i].segment);
+            unpoison(pools->cached_segments[i].segment);
+            for (ListEntry* entry = list_head(&pools->segments[i]); entry; entry = list_next(&pools->segments[i], entry)) {
+                unpoison(cuw4_field_to_obj(entry, SegmentChunkPool, list_entry));
+            }
+        }
+        for (ListEntry* entry = list_head(&pools->pools); entry; entry = list_next(&pools->pools, entry)) {
+            SegmentPoolView{cuw4_field_to_obj(entry, SegmentPool, list_entry)}.unpoison_handles();
+        }
     }
 }

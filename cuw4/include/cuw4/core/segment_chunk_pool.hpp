@@ -13,7 +13,8 @@
 // * Every free is verified: there must be a chunk at this address and the request must lead to the size of the segment. The rest is up
 //   to the allocation shadow, see alloc_shadow.hpp.
 // * asan: chunks that are not given out are poisoned except for the link, it has to be readable for the owner and for threads that free.
-//   A chunk that was never used is poisoned completely.
+//   A chunk that was never used is poisoned completely. Poisoning is local to a process: another one may have freed the chunk, so whoever
+//   accesses the link unpoisons it first.
 //
 // Two steps of a free are separate, so that a chunk can be kept somewhere else than in its segment, which considers it to be in use:
 //     allocate = take + begin_use         deallocate = end_use + put

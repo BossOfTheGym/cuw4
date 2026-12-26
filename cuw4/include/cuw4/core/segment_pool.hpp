@@ -8,6 +8,9 @@
 // * Handles of segments that belong to nobody are zeroed, so a free of any address in the chunk is verified.
 // * The chunk of the rca can be used for something else as soon as the pool is empty, there is nothing to destroy. asan: what is not given
 //   out is poisoned, also afterwards, see fast_arena.hpp.
+// * Poisoning: it is local to a process, and the memory of the handles may be poisoned in a process that used it before as a part of an arena.
+//   So a handle is unpoisoned when it is found by a pointer or in a list of retired ones. Whoever has it in a list of its own, together with
+//   other segments, calls unpoison_handles when the list passes to another process.
 //
 // Threads: everything is called by the owner thread, except for header, memory and segment. What other threads do to free memory is in
 // segment_retire.hpp.
@@ -17,6 +20,7 @@
 #include "cuw4/base/conf.hpp"
 #include "cuw4/base/list.hpp"
 #include "cuw4/base/memory.hpp"
+#include "cuw4/base/sanitizers.hpp"
 #include "cuw4/core/alloc_shadow.hpp"
 #include "cuw4/core/chunk_handle.hpp"
 #include "cuw4/core/segment_chunk_pool.hpp"
@@ -64,7 +68,14 @@ namespace cuw4 {
 
         // Handle of the segment that contains the pointer, the pointer must belong to the chunk of the rca.
         SegmentChunkPool* segment(const void* ptr) const {
-            return segment_(divpow2((uint64)subptr(ptr, pool->memory), pool->layout.segment_size_log2));
+            SegmentChunkPool* segment = segment_(divpow2((uint64)subptr(ptr, pool->memory), pool->layout.segment_size_log2));
+            unpoison_memory(segment, sizeof(SegmentChunkPool));
+            return segment;
+        }
+
+        // all handles of the pool, see the top of the file
+        void unpoison_handles() const {
+            unpoison_memory(pool->memory, pool->layout.handles_size());
         }
 
         // no segment is in use

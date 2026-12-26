@@ -2,12 +2,14 @@
 
 #include "cuw4/base/assert.hpp"
 #include "cuw4/base/backoff.hpp"
+#include "cuw4/base/sanitizers.hpp"
 #include "cuw4/core/segment_retire.hpp"
 
 namespace cuw4 {
     inline SegmentChunkPool* RetiredSegments::pop() {
         SegmentChunkPool* segment = head;
         if (segment) {
+            unpoison_memory(segment, sizeof(SegmentChunkPool));
             head = segment->next_retired;
             segment->next_retired = nullptr;
         }

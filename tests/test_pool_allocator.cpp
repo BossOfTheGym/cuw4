@@ -691,6 +691,53 @@ TEST(PoolAllocator, ConcurrentRetireWithShadow) {
     test_concurrent_retire(true);
 }
 
+// asan keeps its state per process. If the allocator passes to a process where the memory was a part of an arena before, everything in it may
+// be poisoned there.
+TEST(PoolAllocator, MemoryPoisonedInAnotherProcess) {
+    constexpr uint64 sizes_of_requests[] = {50, 200, 1000, 3000, 4000};
+    PoolUser user{small};
+    std::vector<std::pair<void*, uint64>> allocated;
+    for (uint i = 0; i < 300; i++) {
+        const uint64 size = sizes_of_requests[i % 5];
+        allocated.push_back({user.allocate(size), size});
+    }
+    // all lists and both caches have something
+    auto free_some = [&](uint first, bool retire) {
+        for (uint64 i = first; i < allocated.size(); i += 7) {
+            auto& [ptr, size] = allocated[i];
+            if (ptr && retire) {
+                user.retire(ptr, size);
+            } else if (ptr) {
+                user.deallocate(ptr, size);
+            }
+            ptr = nullptr;
+        }
+    };
+    free_some(0, false);
+    free_some(1, true);
+    user.reclaim();
+    free_some(2, true);
+
+    for (SegmentPoolChunk* chunk : user.chunks) {
+        poison_memory(chunk->memory, chunk->size());
+    }
+    user.view.unpoison_handles();
+    free_some(3, true);
+    user.reclaim();
+    free_some(4, false);
+    for (uint i = 0; i < 300; i++) {
+        const uint64 size = sizes_of_requests[4 - i % 5];
+        void* ptr = user.allocate(size);
+        std::memset(ptr, 1, size);
+        allocated.push_back({ptr, size});
+    }
+    for (uint i = 0; i < 7; i++) {
+        free_some(i, i % 2);
+        user.reclaim();
+    }
+    expect_everything_returned(user);
+}
+
 TEST(PoolAllocatorDeathTest, InvalidFree) {
     PoolUser user{{.chunk_size_log2 = 15, .segment_size_log2 = 12, .with_shadow = true}};
     char* ptr = (char*)user.allocate(100);

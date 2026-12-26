@@ -67,6 +67,9 @@ namespace cuw4 {
         // Gives up what is cached. Returns a segment pool that is not needed anymore, has to be repeated until there is none.
         [[nodiscard]] SegmentPool* take_idle();
 
+        // asan: must be called when the allocator passes from one process to another, see segment_pool.hpp
+        void unpoison_handles();
+
         explicit operator bool() const {
             return pools;
         }

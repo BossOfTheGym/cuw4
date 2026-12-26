@@ -15,11 +15,13 @@ namespace cuw4 {
 
     inline void* load_chunk_link(const void* chunk) {
         void* next;
+        unpoison_memory((void*)chunk, sizeof(next));
         std::memcpy(&next, chunk, sizeof(next));
         return next;
     }
 
     inline void store_chunk_link(void* chunk, void* next) {
+        unpoison_memory(chunk, sizeof(next));
         std::memcpy(chunk, &next, sizeof(next));
     }
 
