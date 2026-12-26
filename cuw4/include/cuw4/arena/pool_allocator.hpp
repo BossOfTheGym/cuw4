@@ -1,17 +1,17 @@
 #pragma once
 
-// Pool allocator: gives out chunks of segments, memory of a single allocation is reused. See segment_pool.hpp for the structure below it. It is only
-// a view, as the arena allocator. Whoever uses it creates segment pools, finds the pool a pointer belongs to and releases the pools that are
-// returned to it.
+// Pool allocator: gives out chunks of segments, memory of a single allocation is reused. See segment_pool.hpp for the structure below it.
+// Whoever uses it creates segment pools, finds the pool a pointer belongs to and releases the pools that are returned.
 //
 // * A segment is in the list of its size while something in it is free. A full one is in no list, a free brings it back.
 // * A segment pool is in the list of pools while it has free segments, a full one is in no list as well.
 // * This variant does not sort anything: whatever comes back goes to the head, the first element is taken. The first segment pool may have no
 //   place for the size, see SegmentPoolView::acquire, then the next ones are tried.
-// * Cache: one chunk and one empty segment of every size. The chunk is freed for the allocation shadow, but its segment counts it as used, only
-//   the last used chunk of a segment and the first free one get there. The segment is empty, but its segment pool counts it as used. So neither
-//   segments nor segment pools go back and forth if a thread allocates and frees by turns, or allocates what other threads free. Only what the
-//   owner thread frees gets into the cache of chunks. A cached segment gets another size before a new segment pool is needed.
+// * Cache: one chunk and one empty segment of every size. So neither segments nor segment pools go back and forth if a thread allocates and
+//   frees by turns, or allocates what other threads free.
+//   The chunk is freed for the allocation shadow, but its segment counts it as used. Only the owner thread puts chunks there, and only if the
+//   segment is full or this is its last used chunk: otherwise nothing but the list of free chunks changes anyway.
+//   The segment is empty, but its segment pool counts it as used. It gets another size before a new segment pool is needed.
 //
 // Threads: everything is called by the owner thread. Other threads use retire_chunk, see segment_retire.hpp.
 //

@@ -28,7 +28,7 @@ A layer may include only layers above it in this list.
 | sys | `.../sys` | vmem, huge pages, file reading, robust lock |
 | atomic | `.../atomic` | lock-free lists and stacks, relaxed counters |
 | core | `.../core` | chunk header, retire-reclaim, allocation shadow, fast arena, segment pools, rca, chunk shadow, slot pool, graveyard |
-| arena | `.../arena` | arena stores (list, step-split bins) and the arena allocator template |
+| arena | `.../arena` | arena stores (list, step-split bins), the arena allocator template, the pool allocator |
 | alloc | `.../alloc` | options, stats, tla, allocator, glue views |
 | api | `.../cuw4.hpp`, `cuw4/src` | process state, thread guard, fork handlers, public C interface |
 
@@ -214,8 +214,7 @@ struct AllocShadowView {                                      // a pair of point
 
 ### segment pools
 
-Memory of a single allocation is reused. Only the parts below are built, nothing in the allocator uses them yet: `PoolAllocator` and what is left to do is in
-`DESIGN_POOLS.md`.
+Memory of a single allocation is reused. Which segment gives out a chunk is decided by `PoolAllocator`, see "arena".
 
 | name | what |
 | --- | --- |
@@ -269,6 +268,11 @@ Memory of a single allocation is reused. Only the parts below are built, nothing
 - Segments that were used before go first, the last released one is the first of them.
 - Handles of segments that nobody uses are zeroed: all of them when the pool is created, one when it is released. So they have no chunks and any free into them
   is rejected, by any thread, without knowing what is in use.
+- `change_size(segment, size)`: an empty segment that its user has kept gets another size without a way through the pool, false if it has no place for it.
+- `full()`: all segments are in use. A pool that is not full may still have no segment for a size.
+- asan: the handles are in memory that another process may have used as a part of an arena, and poisoning is local to a process. So `segment(ptr)` and
+  `RetiredSegments::pop` unpoison the handle, access to a link of a chunk unpoisons the link, and whoever claims a tla of a dead thread calls
+  `PoolAllocatorView::unpoison_handles`.
 
 **Three levels, `core/segment_retire.hpp`.** `retire_chunk` retires a chunk to its segment and, if the segment was not retired, the segment to the pool. If its result is
 not `retired()` the caller retires the pool to the tla, exactly as an arena. `reclaim_segments(pool)` takes the list of segments, `reclaim_chunks(segment)` gives the chunks
@@ -393,6 +397,36 @@ FastArena* take_idle();                                             // extracts 
 An arena that became resettable is reset. If it is the current one it stays in place, otherwise it is extracted and returned.
 `allocate_from` aborts if the arena cannot serve the request: the caller chooses an arena of a sufficient size.
 
+### pool allocator, `arena/pool_allocator.hpp`
+
+The counterpart of an arena allocator for segment pools, one per category that uses pools. The interface is the same, but there is a `PoolSize` instead of
+the alignment, and the caller does `find` once per operation. The order of segments is decided only here.
+
+```cpp
+void* allocate(uint64 size, PoolSize pool_size);                          // nullptr: a new segment pool is needed
+void* allocate_from(SegmentPool* pool, uint64 size, PoolSize pool_size);  // new segment pool, becomes a part of the allocator
+SegmentPool* deallocate(SegmentPool* pool, void* chunk, uint64 size, PoolSize pool_size); // returns the pool if it is not needed anymore
+Reclaimed reclaim(SegmentPool* pool);                                     // same for retired chunks, {released, bytes}
+SegmentPool* take_idle();                                                 // gives up the caches, to be repeated until nullptr
+```
+
+- Lists: segments of every size that are neither full nor empty, segment pools that are not full. Everything is put to the head, the head is used. No order
+  (variant "simple").
+- Allocate: cached chunk -> first segment of the list -> cached empty segment of this size -> free segment of the first pool that has a suitable one ->
+  cached empty segment of another size.
+- Free by the owner: a chunk of a segment that is neither full nor about to become empty goes to its segment. Only on these two edges the cache is used: if it has no
+  chunk of this size, the chunk stays there and the segment does not change its state.
+- An empty segment is cached if there is none of its size, otherwise it returns to its pool.
+- Reclaimed chunks go to their segments, never to the cache of chunks. A reclaim works on one segment pool and releases it at most once, after its last segment.
+- A cached chunk counts as used in its segment, a cached segment counts as used in its pool. So the caches hold at most two chunks of the rca per size until `take_idle`.
+
+Why the caches are like this, ns per object, medians of 3 - 5 rounds:
+
+- The cache of chunks for every free, as it was designed: `small-random` 40 with one thread instead of 35, `small-lifetimes` 33 instead of 25. If objects die in random order it is
+  a coin toss whether the cache is occupied, and it saves nothing while the segment stays in its list. Without the cache at all `small-pair` takes 48 instead of 23.
+- One cached empty segment for all sizes, as it was designed: `small-pipe` 72 with 12 threads instead of 47. What other threads free comes back in portions, a whole segment at a time
+  becomes empty, and with 14 sizes most of them went through their pool: a segment gave out 2.5 chunks between two such trips.
+
 ## alloc
 
 ### options, `alloc/options.hpp`, `alloc/config_parser.hpp`
@@ -429,14 +463,17 @@ Data and rules of ownership: the owner is whoever holds the lock, the state is a
 Persistent part (survives reuse of the slot): robust lock, id, `owner` (id of the thread that uses the tla), `state` (atomic), `busy`, graveyard entry and `linked`.
 Rest: retire root (always has the retired flag set) + postponed list, arena allocators, cached chunks, counters, stats.
 An empty tla is valid for the next owner of the slot, so everything is created once per slot.
+The handle of a cached chunk is an `UnusedChunk`: an empty header, the memory, a list entry. So any free into it aborts, and the cache does not depend on what the chunk was.
 
-- `alloc/arena_category.hpp`: `ArenaCategory { General, ShortTerm, LongTerm, Huge }`. Each has `ArenaList small` and `StepSplitBins large`.
-  `ArenaType {category, kind}`, raw value = category * num_arena_kinds + kind. `RcaKind {Main, Huge}`: `Huge` takes chunks from the second rca, others
+- `alloc/arena_category.hpp`: `ArenaCategory { General, ShortTerm, LongTerm, Huge }`. Each has `ArenaList small`, `StepSplitBins large` and
+  `PoolAllocator pools`, `uses_pools(category)` is true for `General` and `LongTerm`.
+  `ArenaType {category, kind}`, kinds are `Small`, `Large`, `Pool`, raw value = kind * num_arena_categories + category. The kind tells what the handle of a chunk is. `RcaKind {Main, Huge}`: `Huge` takes chunks from the second rca, others
   from the first one.
 - `TlaState { Free, Alive, Dying, Dead, Cleaning, Corrupted }`. A zeroed slot is `Free`.
 - `TlaOperationScope {tla}`: raises `busy`, resets it and calls `tsan_release(lock)` at the end. Not nested, nullptr is allowed.
 - `alloc/stats.hpp`, `ThreadStats`: `operations` (count and bytes allocated, freed, freed remotely (done by this thread for others),
   reclaimed) and `memory` (chunks per category, cached chunks, postponed arenas). `operations` are reset on adoption.
+  Bytes of pools are the size of the pool, not of the request: a list of retired chunks knows nothing else.
 
 ### allocator, `alloc/allocator.hpp`
 
@@ -445,7 +482,7 @@ An empty tla is valid for the next owner of the slot, so everything is created o
 place, `allocator_layout`: allocator, metadata, tla slots, shadows, regions of rca, regions of rca_huge.
 `rca(kind)`, `find_rca(ptr)`, `abandoned(ptr)`, `limits()`: cutoff, max alignment, max allocation size per category (0 if disabled),
 `allow(category, size, alignment)` tells if a request can be served at all, `batch_layout(category, count, size, alignment)` does the same for a batch
-and gives its layout. Counts greater than the maximum size are rejected first, so nothing overflows afterwards.
+and gives its layout, `pool_size(category, size, alignment)` is empty if the request goes to arenas. Counts greater than the maximum size are rejected first, so nothing overflows afterwards.
 `AllocatorStats`: `RcaStats` of both rcas, chunks per category, cached chunks, tlas by state, abandoned frees. Everything about tlas is a
 sum over the slots, there are no shared counters for it: they would become wrong if a process is killed.
 
@@ -455,19 +492,22 @@ sum over the slots, there are no shared counters for it: they would become wrong
   `allocate_batch(category, count, size, alignment)`, `deallocate(ptr, size, alignment)`, `reclaim(max_arenas)`, `release_idle()`, `stats()`.
   - Validation: size <= max allocation, alignment is a power of two and <= max alignment. Size 0 is treated as 1. An alignment less
     than the minimum is allowed.
-  - `small` is used if both size and alignment are <= cutoff.
-  - No arena: reclaim retired memory and retry, then cached chunk, then rca. The preferred chunk size is 1/64 (`conf_chunk_share_log2`) of the memory
+  - A request that `pool_size` has a size for goes to the pools of the category. If there is no chunk for them the request
+    fails, it does not go to arenas: they would not get a chunk either, only an arena with free space could help.
+  - Otherwise `small` is used if both size and alignment are <= cutoff.
+  - Free, retire and reclaim select the code by the kind in the header: the handle is a `FastArena` or a `SegmentPool`.
+  - No arena or no segment: reclaim retired memory and retry, then cached chunk, then rca. The preferred chunk size is 1/64 (`conf_chunk_share_log2`) of the memory
     owned by the category: small chunks become empty sooner, growth keeps their number logarithmic.
     If there are no chunks of the preferred size bigger ones are tried, then smaller ones that fit. If there are none at all the tla
     gives up everything idle, the other categories included, and tries once more.
-  - Every rca has its own cache of chunks in the tla, a list per chunk size. Its total size is at most what the arenas of the tla own in
+  - Every rca has its own cache of chunks in the tla, a list per chunk size. Its total size is at most what the tla has in use in
     chunks of this rca, but at least `cache_size_log2`. So the system is not involved while the demand of the thread is steady, and the
     committed memory is at most twice what is owned. The limits are independent: a huge chunk neither pushes out the chunks of the main
     rca nor lets the tla keep more of them. No chunks are cached if the smallest one of the rca exceeds `cache_size_log2`, this is the
     case for the default `[rca_huge]`. A chunk greater than `max_cached_chunk_size_log2` is returned to the rca at once.
   - Batch: one request of `total_size()` goes the way of a usual allocation, the stores know nothing about it. So the whole batch selects between
     small and large arenas. Then the arena divides it and the statistics are corrected to `count` allocations. A free does not distinguish pieces.
-    A batch is always in an arena: a chunk of a pool cannot be divided. The api gives only the category `general` until somebody needs more.
+    A batch is always in an arena, `allocate_batch` bypasses the pools: a chunk of a pool cannot be divided. The api gives only the category `general` until somebody needs more.
   - tla == nullptr on free is valid: the free is always remote then.
   - Free: `owns` of rca, then rca_huge, then the chain of `prev_abandoned` (counted no-op), otherwise abort.
 - `alloc/tla_registry.hpp`, `TlaRegistryView { Allocator* }`: `acquire()`, `retire(tla)`, `cleanup()`, `cleanup_all()`,

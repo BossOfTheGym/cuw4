@@ -49,6 +49,8 @@ cuw4: warning: options: section [allocator] is replaced by its defaults: max_thr
 | less memory kept by threads | `[allocator] cache_size_log2`, zero turns the cache off, see [benchmarks](benchmarks.md) for the price |
 | big chunks not kept by threads | `[allocator] max_cached_chunk_size_log2` |
 | memory freed by other threads comes back sooner | `[reclaim] retired_period` |
+| objects up to 16 KiB with random lifetimes | `[pool] max_size_log2 = 14`, `max_half_size_log2 = 14` |
+| no pools, everything is in arenas | `[pool] max_size_log2 = 0`, `max_half_size_log2 = 0` |
 | find an error in the program | `[diagnostics]`, see [diagnostics](diagnostics.md) |
 
 There can be at most 8 chunk sizes: `max_chunk_size_log2 - min_chunk_size_log2` is at most 7. A region must have at

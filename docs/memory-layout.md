@@ -44,7 +44,7 @@ chunks of other sizes that fit the request are used.
 A region is divided into equal parts called splits, 16 by default. Every split has its own lists of free chunks. Threads
 start their search from different splits, so they rarely compete.
 
-## From a pointer to its arena
+## From a pointer to its arena or pool
 
 All sizes are powers of two, so this is a subtraction and a few shifts:
 
@@ -55,15 +55,16 @@ All sizes are powers of two, so this is a subtraction and a few shifts:
     handle = first handle of the region + chunk
 ```
 
-The chunk handle is a `FastArena`. It has two cachelines: the first one is used by all threads, the second one only by
-the owner. See [fast_arena.hpp](../cuw4/include/cuw4/core/fast_arena.hpp).
+The chunk handle is a `FastArena` or a `SegmentPool`, the type in its first word tells which. Both have two cachelines: the first one is used by all threads, the second one only by
+the owner. See [fast_arena.hpp](../cuw4/include/cuw4/core/fast_arena.hpp) and
+[segment_pool.hpp](../cuw4/include/cuw4/core/segment_pool.hpp).
 
 A pointer belongs to an rca if the offset is less than the size of all its regions. Both rcas are checked, the main one
 first.
 
 ## Inside of a chunk
 
-A chunk contains only allocations, there are no headers between them:
+The chunk of an arena contains only allocations, there are no headers between them:
 
 ```
     | allocation | padding | allocation | allocation | not used yet            |
@@ -71,6 +72,20 @@ A chunk contains only allocations, there are no headers between them:
 ```
 
 Sizes are rounded up to 32 bytes. Padding appears only where an alignment requires it.
+
+The chunk of a pool is divided into segments, `segment_size_log2`, 256 KiB by default. Their handles are at the beginning, 128 bytes
+each, 1 KiB in a chunk of 2 MiB:
+
+```
+    | handles | segment 0 (the rest of it) | segment 1            | ... | segment 7            |
+    0                                      256 KiB                                             2 MiB
+
+    segment = offset in the chunk >> segment_size_log2
+    piece   = offset in the segment / size
+```
+
+All pieces of a segment have one size. They are aligned to it, or to a third of it if the size is not a power of two. So a power of
+two needs no padding for its alignment. The first 8 bytes of a free piece are a link to the next one.
 
 ## Commit and decommit
 

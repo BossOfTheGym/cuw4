@@ -1,7 +1,7 @@
 # Profile
 
 Where the time of the [benchmarks](benchmarks.md) goes, measured with `perf` on 2026-12-26, before the pools of
-`plan/DESIGN_POOLS.md`. In short:
+`plan/DESIGN_POOLS.md`, so all allocations here are in arenas. In short:
 
 - **Small and moderate objects that die in random order are limited by the memory of the machine, not by the allocator.**
   Confirmed. The code of cuw4 takes 6 - 10 ns per object with any number of threads, the rest is the program waiting for lines

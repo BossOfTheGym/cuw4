@@ -7,6 +7,9 @@ all stores. So to add an allocator means to write a store and connect it to the 
 This guide adds an allocator for tiny allocations, up to 64 bytes. Its store looks through all arenas and takes the
 first one that has enough space. All code is complete.
 
+By default such requests of `cuw4_alloc` and `cuw4_alloc_long_term` go to [pools](architecture.md#what-a-tla-contains) and never reach
+arenas. The new allocator gets those of `cuw4_alloc_short_term`, and all of them if pools are turned off in the config.
+
 ## 1. Write the store
 
 Read the contract in [arena_store.hpp](../cuw4/include/cuw4/arena/arena_store.hpp) first. A store has a current arena,
@@ -181,14 +184,14 @@ cuw4. All files are in [cuw4/include/cuw4/alloc](../cuw4/include/cuw4/alloc).
 
 ## 3. Add a kind of arenas
 
-The header of a chunk stores a type, which tells what arena allocator the arena belongs to. The type is a pair: category
+The header of a chunk stores a type, which tells what allocator of the tla the chunk belongs to. The type is a pair: category
 and kind. In `arena_category.hpp` add a kind and increment the number of kinds:
 
 ```cpp
-    // which arena allocator of the category
-    enum class ArenaKind : uint32 { Small, Large, Tiny };
+    // which allocator of the category, the handle of a chunk is SegmentPool for Pool and FastArena for others
+    enum class ArenaKind : uint32 { Small, Large, Pool, Tiny };
 
-    inline constexpr uint32 num_arena_kinds = 3;
+    inline constexpr uint32 num_arena_kinds = 4;
 ```
 
 ## 4. Put the store into the tla
@@ -200,6 +203,7 @@ and kind. In `arena_category.hpp` add a kind and increment the number of kinds:
         ArenaList small{};
         StepSplitBins large{};
         FirstFitArenas tiny{};
+        PoolAllocator pools{};
     };
 ```
 
@@ -209,6 +213,7 @@ created even if it looks like it has nothing to initialize:
 ```cpp
             if (!ArenaListView::create(Memory::from(&set.small))
                 || !FirstFitArenasView::create(Memory::from(&set.tiny))
+                || !PoolAllocatorView::create(Memory::from(&set.pools))
                 || !StepSplitBinsView::create(Memory::from(&set.large), {.max_arena_size_log2 = config.max_chunk_size_log2[i]})) {
                 return {};
             }
@@ -224,7 +229,7 @@ Two places in `tla_view.impl.hpp`.
             case ArenaKind::Tiny: return function(ArenaAllocatorView<FirstFitArenasView>{{&set.tiny}});
 ```
 
-`allocate` selects the kind for a request:
+`allocate_from_arenas_` selects the kind for a request:
 
 ```cpp
         bool small = size <= limits.size_cutoff && alignment <= limits.size_cutoff;
@@ -233,19 +238,28 @@ Two places in `tla_view.impl.hpp`.
         ArenaType type{category, tiny ? ArenaKind::Tiny : small ? ArenaKind::Small : ArenaKind::Large};
 ```
 
+`release_idle` gives up empty arenas of every kind, add `ArenaKind::Tiny` to its list:
+
+```cpp
+            for (ArenaKind kind : {ArenaKind::Small, ArenaKind::Large, ArenaKind::Tiny}) {
+```
+
 Nothing else changes: free, retire, reclaim, death of threads and fork work with any arena.
 
 ## 6. Test the allocator
 
-Run all tests. `TlaView.Stats` in `tests/test_tla_view.cpp` fails because it checks what was changed on purpose:
-allocations of 100 bytes and of 1 byte do not share a chunk anymore, so 2 chunks are expected instead of 1.
+Run all tests. Two of them in `tests/test_tla_view.cpp` fail because they check what was changed on purpose:
+
+- `TlaView.Stats` in the configs without pools: allocations of 100 bytes and of 1 byte do not share a chunk anymore, so 2 chunks are
+  expected instead of 1.
+- `TlaView.CutoffSelectsArenas`: `kind(0, 1)` is `Tiny` instead of `Small` for the categories without pools.
 
 Add a check of the selection to `TlaView.CutoffSelectsArenas`:
 
 ```cpp
-    EXPECT_EQ(arena_type(test.view, user.allocate(64, 64)).kind, ArenaKind::Tiny);
-    EXPECT_EQ(arena_type(test.view, user.allocate(65, 16)).kind, ArenaKind::Small);
-    EXPECT_EQ(arena_type(test.view, user.allocate(16, 128)).kind, ArenaKind::Small);
+    EXPECT_EQ(arena_type(test.view, user.allocate(64, 64, ShortTerm)).kind, ArenaKind::Tiny);
+    EXPECT_EQ(arena_type(test.view, user.allocate(65, 16, ShortTerm)).kind, ArenaKind::Small);
+    EXPECT_EQ(arena_type(test.view, user.allocate(16, 128, ShortTerm)).kind, ArenaKind::Small);
 ```
 
 Then run the configurations with sanitizers too: `scripts/test_matrix.sh`.
@@ -259,8 +273,8 @@ Then run the configurations with sanitizers too: `scripts/test_matrix.sh`.
 - If a limit such as `tiny_cutoff` should be configurable, add the key with its default to `cuw4.conf`, a constant with
   the default of the build to `base/conf.hpp`, a field to `alloc/options.hpp`, a line to `visit_options` and a check of
   the value in `alloc/options.impl.hpp`. A test verifies that `cuw4.conf` lists every key with its default value.
-- `TlaMemoryView` works only with `FastArena`. Another kind of chunk handle needs more changes, see [contract of the
-  core](core-contract.md#what-the-allocator-adds).
+- This way works for allocators of arenas. Another kind of chunk handle needs more changes, see [contract of the
+  core](core-contract.md#what-the-allocator-adds) and how `TlaMemoryView` treats `ArenaKind::Pool`.
 
 ## Adding a category
 
@@ -273,3 +287,5 @@ To keep some allocations apart from the others a new category is enough, no stor
 3. `src/cuw4.cpp`: define the function in the same way as `cuw4_alloc_long_term`.
 4. `src/stats.cpp`: add a `static_assert` for the new value next to the others.
 5. `tests/test_api.cpp`: add the function to `alloc_functions`.
+
+If the category should use pools, add it to `uses_pools` in `alloc/arena_category.hpp`.

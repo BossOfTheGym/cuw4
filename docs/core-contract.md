@@ -85,7 +85,6 @@ int main() {
 ## What the allocator adds
 
 The core does not know about tlas and categories. `TlaMemoryView` defines the owner (a tla), the types (category and
-arena allocator) and the policy of chunks. It assumes that every chunk handle is a `FastArena`. The core has one more
-kind, `SegmentPool`, which is not used by the allocator yet. An allocator with another kind of chunk handle has to keep
-`ChunkHandle` first, fit into 128 bytes, and select the right code by the type when it frees its own memory, when it
-retires and when it reclaims.
+kind) and the policy of chunks. The kind tells what the chunk handle is: a `FastArena` for two kinds of arenas, a `SegmentPool` for
+pools. An allocator with another kind of chunk handle has to keep `ChunkHandle` first, fit into 128 bytes, and select the right code by
+the type when it frees its own memory, when it retires and when it reclaims.

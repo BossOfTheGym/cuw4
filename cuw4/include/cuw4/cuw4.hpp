@@ -92,7 +92,7 @@ CUW4_API void cuw4_reclaim(void);
 CUW4_API void cuw4_cleanup(void);
 
 // Statistics. Every value is exact, relations between them are not guaranteed while other threads work.
-// Bytes of allocations are rounded up to the minimum alignment.
+// Bytes of allocations are what they take: the size of the pool, see [pool] in cuw4.conf, or the size rounded up to the minimum alignment.
 
 typedef struct cuw4_amount {
     uint64_t count;
