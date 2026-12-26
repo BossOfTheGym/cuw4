@@ -140,16 +140,21 @@ while it is live, so reads are not atomic. Keep this contract in the comment.
 
 ### retire-reclaim, `core/retire_reclaim.hpp`
 
-Port of cuw3 with one flag (`retired`). `RetireReclaimPtr` = 64-bit word, `RetireReclaimView { RetireReclaimPtr* entry; }`:
+Port of cuw3 with one flag. `RetireReclaimPtr` = 64-bit word, not zero means "retired", `RetireReclaimView { RetireReclaimPtr* entry; }`:
 
 ```cpp
-RetireReclaimPtr reclaim();        // takes the content, keeps the retired flag
-RetireReclaimPtr reclaim_reset();  // takes the content, resets the flag
-bool try_reset();                  // resets the flag if there is no content
+RetireReclaimPtr reclaim();        // takes the content, the resource stays retired: the flag is raised
+RetireReclaimPtr reclaim_reset();  // takes the content, the resource is not retired anymore: the word is zero
+bool try_reset();                  // not retired anymore if there is no content
 RetireReclaimPtr retire_ptr(void* resource, Backoff&&, Ops&&); // returns the previous value
-RetireReclaimPtr retire_data(uint64 amount, Backoff&&);
+RetireReclaimPtr retire_data(uint64 amount); // amount is not zero, critical check
 bool any_retired() const;
 ```
+
+- A list needs the flag and a loop with compare-and-swap: the flag tells a retired resource with an empty list from one that is not retired.
+- An amount needs neither: it is never zero, so one `fetch_add` both adds it and tells if the resource was retired. The bit of the flag stays reserved, so
+  `reclaim`, `try_reset` and the readers of the word are the same for both kinds.
+- The flag must not be raised by a second operation: the resource could be retired by another thread and released by the owner in between.
 
 Rewrite the explanation from cuw3: short, structured, complete.
 

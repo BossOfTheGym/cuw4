@@ -11,7 +11,7 @@ Numbers are from `docs/benchmarks.md`.
 | 4 | `retain` by default | off | none |
 | 5 | **`cuw4_alloc_huge` and `rca_huge`** | about huge pages, the owner meant a persistent part | **agree on the details with the owner** |
 | 6 | static library in C-only CMake projects | does not link | keep |
-| 7 | `fetch_add` in `retire_data` | loop with compare-and-swap | do it |
+| 7 | `fetch_add` in `retire_data` | **done** for arenas | none |
 | 8 | smaller chunks by default | 2 - 64 MiB | decide after the pools |
 
 ## 1. Reuse of arenas
@@ -83,7 +83,7 @@ The static library needs the C++ runtime, so it does not link if a project enabl
 Threads that free memory of others into one chunk compete for its retire word, see `docs/profile.md`. A single `fetch_add` instead of the loop made `small-fan-out`
 twice as fast (4 threads: 106 -> 56 ns, 12: 388 -> 199), one thread is not affected. The amount is never zero, so for arenas "not zero" can mean "retired"
 and the flag is not needed. It has to stay one operation: with a separate one for the flag another thread could retire the arena in between and
-the owner could release it. The contract of `core/retire_reclaim.hpp` changes for data, lists stay as they are. So pools gain nothing. Only tried, no tests.
+the owner could release it. The contract of `core/retire_reclaim.hpp` changes for data, lists stay as they are. So pools gain nothing. Done in 17-arena-fetch-add.
 
 ## 8. Smaller chunks by default
 
