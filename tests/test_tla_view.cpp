@@ -813,19 +813,26 @@ TEST(TlaViewReclaim, StopsInTheMiddleOfPool) {
 
 // Without a limit nothing is left behind, whatever the previous reclaims have postponed.
 TEST(TlaViewReclaim, WithoutLimitTakesTheRest) {
-    for (uint64 first_part : {1, 9, 10}) {
+    for (uint64 first_part : {1, 29, 30}) {
         for (bool exhausted : {false, true}) {
-            TestAllocator test{options_without_maintenance(small_options())};
+            AllocatorOptions options = options_without_maintenance(small_options());
+            options.reclaim.max_allocations_per_reclaim = 1;
+            TestAllocator test{options};
             TlaUser owner = test.user();
             TlaUser other = test.user();
-            auto allocated = allocate_from_one_pool(test.view, owner);
+            std::vector<std::pair<void*, uint64>> allocated;
+            for (uint i = 0; i < 3; i++) {
+                auto next = allocate_from_one_pool(test.view, owner);
+                allocated.insert(allocated.end(), next.begin(), next.end());
+            }
+            ASSERT_EQ(chunks(owner.view.stats(), General).count, 1u);
             for (auto [ptr, size] : allocated) {
                 other.deallocate(ptr, size);
             }
             EXPECT_EQ(owner.reclaim(1, first_part), 1u);
-            EXPECT_EQ(owner.view.stats().memory.postponed_arenas, first_part < 10 ? 1u : 0u);
+            EXPECT_EQ(owner.view.stats().memory.postponed_arenas, first_part < 30 ? 1u : 0u);
             if (exhausted) {
-                // the greatest chunks: the last reserve is taken only if nothing else is left
+                // the limited reclaims before are not enough to take all of it
                 while (owner.allocate(max_chunk, 16, ShortTerm)) {}
                 EXPECT_EQ(owner.view.stats().memory.postponed_arenas, 0u);
                 EXPECT_EQ(chunks(owner.view.stats(), General).count, 0u);

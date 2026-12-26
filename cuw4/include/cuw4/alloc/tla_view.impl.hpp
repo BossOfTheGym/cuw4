@@ -210,7 +210,7 @@ namespace cuw4 {
 
     inline uint64 TlaMemoryView::reclaim_postponed_(ReclaimLimit& limit) {
         uint64 num_reclaimed = 0;
-        // a list that has just been taken is not
+        // a list that has just been taken is counted later, only what is left of it
         const bool counted = tla->stats.memory.postponed_arenas;
         while (limit.arenas && limit.allocations) {
             ChunkHandle* handle = tla->postponed.pop();
