@@ -27,7 +27,7 @@ namespace cuw4 {
         // The arena must be in the store. Returns it if it is not needed anymore, otherwise nullptr.
         [[nodiscard]] FastArena* deallocate(FastArena* arena, void* ptr, uint64 size);
 
-        // same for the memory retired by other threads, the arena must be popped from RetiredArenas
+        // same for the memory retired by other threads, the arena must be popped from RetiredChunks
         [[nodiscard]] FastArena* reclaim(FastArena* arena);
 
         // Extracts the current arena if it is empty, otherwise returns nullptr. No other arena may be empty.

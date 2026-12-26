@@ -54,14 +54,14 @@ namespace cuw4 {
         GraveyardEntry grave{};
 
         // Written by the threads that free memory of this tla.
-        alignas(conf_cacheline) RetireReclaimPtr retired{}; // atomic, list of arenas, the flag is always raised
+        alignas(conf_cacheline) RetireReclaimPtr retired{}; // atomic, list of chunks, the flag is always raised
 
         // Private to the owner.
         alignas(conf_cacheline) ThreadStats stats{}; // atomic, may be read by anyone
         uint64 ops_until_maintenance{};                        // the lesser of the next two, only this one changes with every operation
         uint64 ops_until_reclaim{};
         uint64 ops_until_cleanup{};
-        RetiredArenas postponed{};                             // taken from `retired` but not processed yet
+        RetiredChunks postponed{};                             // taken from `retired` but not processed yet
         ListEntry cached_arenas[num_rcas][conf_max_regions]{}; // lists of arenas in unused chunks
         ArenaSet arenas[num_arena_categories]{};
     };

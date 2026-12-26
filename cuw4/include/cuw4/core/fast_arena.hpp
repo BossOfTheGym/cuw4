@@ -20,9 +20,9 @@
 // * See retire_reclaim.hpp for the rest. If the arena was not retired before, the caller of retire links it into
 //   the list of its owner:
 //       if (!arena.retire(ptr, size).retired()) {
-//           (void)root.retire_ptr(arena.arena, SimpleBackoff{}, FastArenaRetireOps{});
+//           (void)root.retire_ptr(arena.arena, SimpleBackoff{}, ChunkRetireOps{});
 //       }
-//   Otherwise the arena must not be accessed after retire. The owner thread reclaims only arenas popped from RetiredArenas.
+//   Otherwise the arena must not be accessed after retire. The owner thread reclaims only arenas popped from RetiredChunks.
 //
 // Batch: an allocation that is divided into equal pieces. Afterwards the pieces are usual allocations, each of them is freed separately.
 //
@@ -34,7 +34,7 @@
 #include "cuw4/base/list.hpp"
 #include "cuw4/base/memory.hpp"
 #include "cuw4/core/alloc_shadow.hpp"
-#include "cuw4/core/chunk_header.hpp"
+#include "cuw4/core/chunk_handle.hpp"
 #include "cuw4/core/retire_reclaim.hpp"
 
 namespace cuw4 {
@@ -46,9 +46,7 @@ namespace cuw4 {
 
     struct alignas(conf_cacheline) FastArena {
         // Read-mostly, used by all threads. The range is immutable.
-        ChunkHeader header{};
-        RetireReclaimPtr retired{};  // atomic, amount of bytes
-        FastArena* next_retired{};   // belongs to whoever retires or reclaims the arena, protected by the retired flag
+        ChunkHandle chunk{}; // the amount of bytes is retired
         FastArenaRange shared_range{};
 
         // Volatile, used by the owner thread only. It has its own copy of the range, so allocations from the arena do not
@@ -60,7 +58,7 @@ namespace cuw4 {
     };
 
     static_assert(sizeof(FastArena) == conf_handle_size && std::is_trivially_copyable_v<FastArena>);
-    static_assert(offsetof(FastArena, header) == 0);
+    static_assert(offsetof(FastArena, chunk) == 0);
 
     struct FastArenaConfig {
         void* owner{};        // aligned to conf_owner_alignment
@@ -121,7 +119,7 @@ namespace cuw4 {
         }
 
         const ChunkHeader& header() const {
-            return arena->header;
+            return arena->chunk.header;
         }
 
         void* memory() const {
@@ -146,21 +144,6 @@ namespace cuw4 {
         static uint64 release_(const FastArenaRange& range, uint64 used_size, void* ptr, uint64 size);
 
         FastArena* arena{};
-    };
-
-    // for RetireReclaimView::retire_ptr
-    struct FastArenaRetireOps {
-        void set_next(void* arena, void* next) const {
-            ((FastArena*)arena)->next_retired = (FastArena*)next;
-        }
-    };
-
-    // List taken from the root by reclaim. Private to the owner thread, may be processed in parts.
-    struct RetiredArenas {
-        // Returns an unlinked arena, so it is safe to reclaim it. nullptr if the list is empty.
-        FastArena* pop();
-
-        FastArena* head{};
     };
 }
 

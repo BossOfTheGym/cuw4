@@ -95,8 +95,8 @@ TEST(FastArena, Create) {
     EXPECT_EQ(arena.view.remaining(), 1024u);
     EXPECT_TRUE(arena.view.empty());
     EXPECT_TRUE(arena.view.resettable());
-    EXPECT_FALSE(arena.handle.retired.retired());
-    EXPECT_EQ(arena.handle.next_retired, nullptr);
+    EXPECT_FALSE(arena.handle.chunk.retired.retired());
+    EXPECT_EQ(arena.handle.chunk.next_retired, nullptr);
     EXPECT_EQ(arena.handle.list_entry.next, nullptr);
 }
 
@@ -270,7 +270,7 @@ TEST(FastArena, RetireAndReclaim) {
     EXPECT_FALSE(arena.view.resettable());
 
     arena.view.reclaim();
-    EXPECT_FALSE(arena.handle.retired.retired());
+    EXPECT_FALSE(arena.handle.chunk.retired.retired());
     EXPECT_FALSE(arena.view.resettable());
     EXPECT_FALSE(arena.view.retire(b, 16).retired());
     arena.view.reclaim();
@@ -279,17 +279,17 @@ TEST(FastArena, RetireAndReclaim) {
     EXPECT_EQ(arena.view.allocate(1024, 16), arena.memory);
 }
 
-TEST(FastArena, RetiredArenas) {
+TEST(FastArena, RetiredChunks) {
     TestArena a{64}, b{64};
     RetireReclaimPtr word;
     RetireReclaimView root{&word};
-    (void)root.retire_ptr(&a.handle, SimpleBackoff{}, FastArenaRetireOps{});
-    (void)root.retire_ptr(&b.handle, SimpleBackoff{}, FastArenaRetireOps{});
+    (void)root.retire_ptr(&a.handle, SimpleBackoff{}, ChunkRetireOps{});
+    (void)root.retire_ptr(&b.handle, SimpleBackoff{}, ChunkRetireOps{});
 
-    RetiredArenas arenas{root.reclaim().ptr<FastArena>()};
-    EXPECT_EQ(arenas.pop(), &b.handle);
-    EXPECT_EQ(b.handle.next_retired, nullptr);
-    EXPECT_EQ(arenas.pop(), &a.handle);
+    RetiredChunks arenas{root.reclaim().ptr<ChunkHandle>()};
+    EXPECT_EQ(arenas.pop(), &b.handle.chunk);
+    EXPECT_EQ(b.handle.chunk.next_retired, nullptr);
+    EXPECT_EQ(arenas.pop(), &a.handle.chunk);
     EXPECT_EQ(arenas.pop(), nullptr);
 }
 
@@ -497,14 +497,14 @@ TEST(FastArena, ShadowIsUpdatedBeforeMemoryIsGivenBack) {
         uint64 num_violations = 0;
         StepResult result = run_steps(free, ~uint64{}, num_steps, [&] {
             bool recorded = shared->records[0].state == AllocState::Freed;
-            bool given_back = arena.arena->freed || arena.arena->retired.raw;
+            bool given_back = arena.arena->freed || arena.arena->chunk.retired.raw;
             num_steps_between += recorded && !given_back;
             num_violations += given_back && !recorded;
         });
         EXPECT_EQ(result, StepResult::Finished);
         EXPECT_GT(num_steps_between, 0u);
         EXPECT_EQ(num_violations, 0u);
-        EXPECT_TRUE(arena.arena->freed || arena.arena->retired.raw);
+        EXPECT_TRUE(arena.arena->freed || arena.arena->chunk.retired.raw);
     }
     unpoison_memory(shared->memory, sizeof(shared->memory));
     munmap(shared, sizeof(Shared));
@@ -609,7 +609,7 @@ static void test_concurrent_retire(bool with_shadow) {
                     auto* arena_owner = arena->view.header().owner<Owner>();
                     if (!arena->view.retire(content, size).retired()) {
                         auto previous = RetireReclaimView{&arena_owner->root}
-                            .retire_ptr(&arena->handle, SimpleBackoff{}, FastArenaRetireOps{});
+                            .retire_ptr(&arena->handle, SimpleBackoff{}, ChunkRetireOps{});
                         EXPECT_TRUE(previous.retired());
                     }
                 }
@@ -620,8 +620,8 @@ static void test_concurrent_retire(bool with_shadow) {
         }
 
         auto reclaim = [&] {
-            RetiredArenas retired{root.reclaim().ptr<FastArena>()};
-            while (FastArena* arena = retired.pop()) {
+            RetiredChunks retired{root.reclaim().ptr<ChunkHandle>()};
+            while (auto* arena = (FastArena*)retired.pop()) {
                 FastArenaView view{arena};
                 view.reclaim();
                 if (view.resettable()) {
@@ -670,7 +670,7 @@ static void test_concurrent_retire(bool with_shadow) {
     EXPECT_GT(num_resets, 100u);
     for (TestArena& arena : arenas) {
         EXPECT_EQ(arena.handle.freed, arena.handle.top) << "memory is lost";
-        EXPECT_EQ(arena.handle.retired.raw, 0u);
+        EXPECT_EQ(arena.handle.chunk.retired.raw, 0u);
     }
 }
 
@@ -703,7 +703,7 @@ TEST(FastArena, ReuseRightAfterRetireWithShadow) {
             uint64 next_size = 1 + i % 32;
             EXPECT_EQ(arena.view.allocate(next_size, 32), arena.memory);
             size.store(next_size, std::memory_order_release);
-            for (uint64 spins = 1; !RetireReclaimView{&arena.handle.retired}.any_retired(); spins++) {
+            for (uint64 spins = 1; !RetireReclaimView{&arena.handle.chunk.retired}.any_retired(); spins++) {
                 if (spins % 1024 == 0 && !limit.wait()) {
                     done.store(true, std::memory_order_relaxed);
                     FAIL() << "the memory is not freed";

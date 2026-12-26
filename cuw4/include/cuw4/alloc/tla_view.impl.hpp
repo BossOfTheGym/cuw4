@@ -136,7 +136,7 @@ namespace cuw4 {
         auto* owner = FastArenaView{arena}.header().owner<ThreadLocalAllocator>();
         CUW4_CHECK(owner, "invalid free: chunk is not in use");
         if (!FastArenaView{arena}.retire(ptr, size).retired()) {
-            (void)ThreadLocalAllocatorView{owner}.retired().retire_ptr(arena, SimpleBackoff{}, FastArenaRetireOps{});
+            (void)ThreadLocalAllocatorView{owner}.retired().retire_ptr(arena, SimpleBackoff{}, ChunkRetireOps{});
         }
         if (tla) {
             add_amount_(tla->stats.operations.freed_remotely, align(size, conf_min_alignment));
@@ -155,10 +155,10 @@ namespace cuw4 {
             return num_reclaimed;
         }
 
-        tla->postponed = {retired.reclaim().ptr<FastArena>()};
+        tla->postponed = {retired.reclaim().ptr<ChunkHandle>()};
         num_reclaimed += reclaim_postponed_(max_arenas - num_reclaimed);
         // every arena is counted at most once: the next list is taken only when this one is over
-        for (FastArena* arena = tla->postponed.head; arena; arena = arena->next_retired) {
+        for (ChunkHandle* chunk = tla->postponed.head; chunk; chunk = chunk->next_retired) {
             counter_add(tla->stats.memory.postponed_arenas, 1);
         }
         return num_reclaimed;
@@ -167,7 +167,7 @@ namespace cuw4 {
     inline uint64 TlaMemoryView::reclaim_postponed_(uint64 max_arenas) {
         uint64 num_reclaimed = 0;
         while (num_reclaimed < max_arenas) {
-            FastArena* arena = tla->postponed.pop();
+            auto* arena = (FastArena*)tla->postponed.pop();
             if (!arena) {
                 break;
             }

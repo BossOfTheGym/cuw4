@@ -15,12 +15,12 @@ namespace cuw4 {
         static void retire(FastArena* arena, void* ptr, uint64 size) {
             auto* root = FastArenaView{arena}.header().owner<ArenaRoot>();
             if (!FastArenaView{arena}.retire(ptr, size).retired()) {
-                (void)RetireReclaimView{&root->retired}.retire_ptr(arena, SimpleBackoff{}, FastArenaRetireOps{});
+                (void)RetireReclaimView{&root->retired}.retire_ptr(arena, SimpleBackoff{}, ChunkRetireOps{});
             }
         }
 
-        RetiredArenas reclaim() {
-            return {RetireReclaimView{&retired}.reclaim().ptr<FastArena>()};
+        RetiredChunks reclaim() {
+            return {RetireReclaimView{&retired}.reclaim().ptr<ChunkHandle>()};
         }
 
         RetireReclaimPtr retired = RetireReclaimPtr::from_ptr(nullptr, true);
