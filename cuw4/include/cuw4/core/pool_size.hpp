@@ -73,6 +73,13 @@ namespace cuw4 {
 
         constexpr bool has(PoolSize size) const;
 
+        // the greatest size, zero if there are none
+        constexpr uint64 max_size() const {
+            const uint64 size = max_size_log2 ? intpow2(max_size_log2) : 0;
+            const uint64 half_size = max_half_size_log2 ? 3 * intpow2(max_half_size_log2 - 2) : 0;
+            return size > half_size ? size : half_size;
+        }
+
         // The smallest size of both sets that is suitable for the size and the alignment, empty if there is none. The size must not
         // be zero, the alignment is any power of two.
         constexpr PoolSize find(uint64 size, uint64 alignment) const;

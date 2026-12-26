@@ -64,6 +64,7 @@ namespace cuw4 {
         uint64 max_alignment{};
         uint64 max_alloc_size[num_arena_categories]{}; // zero if the rca is disabled
         PoolConfig pool{};
+        uint64 max_pool_size{}; // zero if pools are turned off
         PoolSizeTable pool_sizes{};
     };
 

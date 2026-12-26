@@ -1,5 +1,6 @@
 #include "cuw4/core/pool_size.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <set>
 
@@ -103,6 +104,25 @@ TEST(PoolSize, FindEverySize) {
         for (uint32 alignment_log2 = 0; alignment_log2 <= 15; alignment_log2++) {
             for (uint64 size = 1; size <= (1 << 14) + 1; size++) {
                 ASSERT_NO_FATAL_FAILURE(expect_same(config, size, intpow2<uint64>(alignment_log2)));
+            }
+        }
+    }
+}
+
+TEST(PoolSize, MaxSize) {
+    for (uint64 max : {0, 5, 7, 12, 20}) {
+        for (uint64 max_half : {0, 7, 12, 13, 14, 22}) {
+            const PoolConfig config{.max_size_log2 = max, .max_half_size_log2 = max_half, .segment_size_log2 = 22};
+            uint64 expected = 0;
+            for (uint8 i = 0; i < PoolSize::num_sizes; i++) {
+                if (config.has(PoolSize{i})) {
+                    expected = std::max<uint64>(expected, PoolSize{i}.size());
+                }
+            }
+            EXPECT_EQ(config.max_size(), expected) << max << " " << max_half;
+            if (expected) {
+                EXPECT_EQ(config.find(expected, 1).size(), expected);
+                EXPECT_FALSE(config.find(expected + 1, 1));
             }
         }
     }

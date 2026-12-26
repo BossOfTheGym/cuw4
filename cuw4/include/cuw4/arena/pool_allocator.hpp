@@ -9,7 +9,7 @@
 // * This variant does not sort anything: whatever comes back goes to the head, the first element is taken. The first segment pool may have no
 //   place for the size, see SegmentPoolView::acquire, then the next ones are tried.
 // * One empty segment of every size is kept, for the same reason: it stays in the list, at the end, and its segment pool counts it as used.
-//   It gets another size before a new segment pool is needed. All other empty segments return to their pools at once.
+//   All other empty segments return to their pools at once. take_idle gives up those that are kept, then any size can use them.
 //
 // Threads: everything is called by the owner thread. Other threads use retire_chunk, see segment_retire.hpp.
 //

@@ -47,9 +47,19 @@ namespace cuw4 {
         void deallocate(void* ptr, uint64 size, uint64 alignment);
 
         // Hot paths of the two functions above: a small request that a segment of the tla has a chunk for, a free into a segment pool of the tla.
-        // nullptr or false: nothing has been done, call the function above.
-        [[nodiscard]] void* allocate_from_pools(ArenaCategory category, uint64 size, uint64 alignment);
-        [[nodiscard]] bool deallocate_to_pools(void* ptr, uint64 size, uint64 alignment);
+        // nullptr or false: nothing has been done, call the function above. An allocation gets the size from the table in AllocatorLimits, it
+        // must not be empty. The category must use pools and the alignment must be valid.
+        // A free is the same as deallocate_own, see below.
+        [[nodiscard]] void* allocate_from_pools(ArenaCategory category, uint64 size, PoolSize pool_size);
+        [[nodiscard]] bool deallocate_to_pools(ChunkHandle* handle, void* ptr, uint64 size, uint64 alignment);
+
+        // Parts of deallocate, so that nothing is done twice after the hot path.
+        // Handle of the chunk the pointer belongs to if it is a chunk of the main rca, otherwise nullptr.
+        ChunkHandle* find_handle(const void* ptr) const;
+        // the pointer belongs to the chunk, the owner of the chunk is the tla
+        void deallocate_own(ChunkHandle* handle, void* ptr, uint64 size, uint64 alignment);
+        // the owner is another tla or there is none, which is an error; the caller may have no tla
+        static void deallocate_remote(TlaMemoryView view, ChunkHandle* handle, void* ptr, uint64 size, uint64 alignment);
 
         // Takes back memory freed by other threads. Arenas and segment pools that exceed the limit are postponed until the next call.
         // Returns the number of processed ones.
@@ -86,10 +96,6 @@ namespace cuw4 {
         template<class Function>
         auto with_arenas_(ArenaType type, Function&& function);
 
-        // the handle belongs to the chunk of the rca that contains the pointer
-        void deallocate_own_(ChunkHandle* handle, void* ptr, uint64 size, uint64 alignment);
-        // the caller may have no tla
-        static void deallocate_remote_(TlaMemoryView view, ChunkHandle* handle, void* ptr, uint64 size, uint64 alignment);
         static void ignore_abandoned_(Allocator* allocator, const void* ptr);
         uint64 reclaim_postponed_(uint64 max_arenas);
         // both return the number of bytes that other threads have freed

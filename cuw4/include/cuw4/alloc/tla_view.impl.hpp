@@ -57,12 +57,8 @@ namespace cuw4 {
         return ptr;
     }
 
-    [[gnu::always_inline]] inline void* TlaMemoryView::allocate_from_pools(ArenaCategory category, uint64 size, uint64 alignment) {
-        // what the table knows is within the limits, except for an alignment that is not a power of two
-        const PoolSize pool_size = allocator->limits.pool_sizes.find(size, alignment);
-        if (!uses_pools(category) || !is_alignment(alignment) || !pool_size) [[unlikely]] {
-            return nullptr;
-        }
+    [[gnu::always_inline]] inline void* TlaMemoryView::allocate_from_pools(ArenaCategory category, uint64 size, PoolSize pool_size) {
+        CUW4_ASSERT(uses_pools(category) && pool_size, "request does not go to pools");
         void* ptr = pools_(category).allocate(size, pool_size);
         if (ptr) [[likely]] {
             add_amount_(tla->stats.operations.allocated, pool_size.size());
@@ -136,17 +132,17 @@ namespace cuw4 {
         return ptr;
     }
 
-    [[gnu::always_inline]] inline bool TlaMemoryView::deallocate_to_pools(void* ptr, uint64 size, uint64 alignment) {
-        CUW4_ASSERT(is_alignment(alignment) && is_aligned(ptr, alignment), "invalid free: pointer is not aligned");
+    [[gnu::always_inline]] inline ChunkHandle* TlaMemoryView::find_handle(const void* ptr) const {
         // the main rca always exists
         RegionChunkAllocatorView rca{&allocator->rcas[(uint32)RcaKind::Main]};
-        const PoolSize pool_size = allocator->limits.pool_sizes.find(size, alignment);
-        if (!rca.owns(ptr) || !pool_size) [[unlikely]] {
-            return false;
-        }
-        auto* handle = (ChunkHandle*)rca.locate_handle(ptr);
+        return rca.owns(ptr) ? (ChunkHandle*)rca.locate_handle(ptr) : nullptr;
+    }
+
+    [[gnu::always_inline]] inline bool TlaMemoryView::deallocate_to_pools(ChunkHandle* handle, void* ptr, uint64 size, uint64 alignment) {
+        CUW4_ASSERT(is_alignment(alignment) && is_aligned(ptr, alignment), "invalid free: pointer is not aligned");
         const ArenaType type = ArenaType::from_raw(handle->header.type());
-        if (handle->header.owner() != tla || type.kind != ArenaKind::Pool) [[unlikely]] {
+        const PoolSize pool_size = allocator->limits.pool_sizes.find(size, alignment);
+        if (type.kind != ArenaKind::Pool || !pool_size) [[unlikely]] {
             return false;
         }
         SegmentPool* released = pools_(type.category).deallocate((SegmentPool*)handle, ptr, size, pool_size);
@@ -159,23 +155,24 @@ namespace cuw4 {
 
     // always_inline: otherwise the view is passed through memory
     [[gnu::always_inline]] inline void TlaMemoryView::deallocate(void* ptr, uint64 size, uint64 alignment) {
-        CUW4_ASSERT(is_alignment(alignment) && is_aligned(ptr, alignment), "invalid free: pointer is not aligned");
-        size = size ? size : 1;
         RegionChunkAllocatorView rca = AllocatorView{allocator}.find_rca(ptr);
         if (!rca) [[unlikely]] {
+            CUW4_ASSERT(is_alignment(alignment) && is_aligned(ptr, alignment), "invalid free: pointer is not aligned");
             ignore_abandoned_(allocator, ptr);
             return;
         }
-
         auto* handle = (ChunkHandle*)rca.locate_handle(ptr);
-        if (tla && handle->header.owner() == tla) [[likely]] {
-            deallocate_own_(handle, ptr, size, alignment);
+        if (tla && handle->header.owner() == tla) {
+            deallocate_own(handle, ptr, size, alignment);
         } else {
-            deallocate_remote_(*this, handle, ptr, size, alignment);
+            deallocate_remote(*this, handle, ptr, size, alignment);
         }
     }
 
-    inline void TlaMemoryView::deallocate_own_(ChunkHandle* handle, void* ptr, uint64 size, uint64 alignment) {
+    // always_inline: as above
+    [[gnu::always_inline]] inline void TlaMemoryView::deallocate_own(ChunkHandle* handle, void* ptr, uint64 size, uint64 alignment) {
+        CUW4_ASSERT(is_alignment(alignment) && is_aligned(ptr, alignment), "invalid free: pointer is not aligned");
+        size = size ? size : 1;
         ArenaType type = ArenaType::from_raw(handle->header.type());
         if (type.kind == ArenaKind::Pool) {
             const PoolSize pool_size = allocator->limits.pool_size(size, alignment);
@@ -195,9 +192,11 @@ namespace cuw4 {
     }
 
     // always_inline: a thread that frees what another one allocates must not be slower than it, otherwise their queue is always full
-    [[gnu::always_inline]] inline void TlaMemoryView::deallocate_remote_(
+    [[gnu::always_inline]] inline void TlaMemoryView::deallocate_remote(
         TlaMemoryView view, ChunkHandle* handle, void* ptr, uint64 size, uint64 alignment
     ) {
+        CUW4_ASSERT(is_alignment(alignment) && is_aligned(ptr, alignment), "invalid free: pointer is not aligned");
+        size = size ? size : 1;
         // must be read first: the chunk may be gone right after retire
         const ChunkHeader header = handle->header;
         auto* owner = header.owner<ThreadLocalAllocator>();
