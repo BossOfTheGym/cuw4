@@ -13,6 +13,7 @@ Numbers are from `docs/benchmarks.md`.
 | 6 | static library in C-only CMake projects | does not link | keep |
 | 7 | `fetch_add` in `retire_data` | loop with compare-and-swap | do it |
 | 8 | smaller chunks by default | 2 - 64 MiB | decide after the pools |
+| 9 | limit of pools | 16 KiB | 256 KiB if programs with big objects of random lifetimes matter more than those that free in reverse order |
 
 ## 1. Reuse of arenas
 
@@ -89,6 +90,14 @@ the owner could release it. The contract of `core/retire_reclaim.hpp` changes fo
 
 `min_chunk_size_log2 = 18`, `max_chunk_size_log2 = 25`: `moderate-random` 1097 -> 311 ns with 4 threads, 3757 -> 707 with 12, but 10 - 13 % slower with one. Memory was
 not measured. Pools change the picture, and the smallest chunk must not be less than a segment.
+
+## 9. Limit of pools
+
+16 KiB solves objects of 1 - 16 KiB: 398 -> 84 MiB of memory, 3000 -> 135 ns with 12 threads. If objects of up to 256 KiB die in random order it hardly helps:
+`mixed-replacement` 316 -> 296 MiB, glibc 81. With `max_size_log2 = 18` and `max_half_size_log2 = 18` it takes 112 MiB, and `medium-random` with 12 threads 182 ns instead of 1161.
+
+The price: `medium-lifo` with one thread 119 ns instead of 79, `mixed-pipe` 70 instead of 49. Programs with a few objects take the same memory. The config is enough,
+no code has to change. All numbers are in `DESIGN.md`, "limit of pools".
 
 # Ideas to check
 

@@ -49,12 +49,30 @@ cuw4: warning: options: section [allocator] is replaced by its defaults: max_thr
 | less memory kept by threads | `[allocator] cache_size_log2`, zero turns the cache off, see [benchmarks](benchmarks.md) for the price |
 | big chunks not kept by threads | `[allocator] max_cached_chunk_size_log2` |
 | memory freed by other threads comes back sooner | `[reclaim] retired_period` |
-| objects up to 16 KiB with random lifetimes | `[pool] max_size_log2 = 14`, `max_half_size_log2 = 14` |
+| less memory if objects of 16 - 256 KiB die in random order | `[pool] max_size_log2 = 18`, `max_half_size_log2 = 18`, see [below](#limit-of-pools) |
 | no pools, everything is in arenas | `[pool] max_size_log2 = 0`, `max_half_size_log2 = 0` |
 | find an error in the program | `[diagnostics]`, see [diagnostics](diagnostics.md) |
 
 There can be at most 8 chunk sizes: `max_chunk_size_log2 - min_chunk_size_log2` is at most 7. A region must have at
 least one chunk of the greatest size per split: `region_size_log2` is at least `max_chunk_size_log2 + splits_log2`.
+
+## Limit of pools
+
+Memory of a single object is reused only in pools. An arena is reused when everything in it is freed, so objects of random lifetimes hold
+several times more memory than is in use. By default pools take everything up to 16 KiB. A higher limit helps if bigger objects die in random order.
+MiB of resident memory for 64 MiB of objects, one thread:
+
+| `max_size_log2`, `max_half_size_log2` | 12 | 13 | 14 | 16 | 17 | 18 | glibc |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| objects of 1 - 16 KiB | 398 | 280 | 84 | 84 | 86 | 86 | 67 |
+| objects of 16 B - 256 KiB | 316 | 310 | 296 | 238 | 186 | 112 | 81 |
+
+With 18 these sizes are also faster if they die in random order, and slower if the last allocated one is freed first. The numbers are in `plan/DESIGN.md`,
+"limit of pools". Every size in use takes at least one segment of 256 KiB from the address space of a chunk, but only the pages that are touched, or
+whole huge pages of 2 MiB if the system gives them to every program.
+
+Bigger segments are of no use: with `segment_size_log2 = 20` a thread that has a few objects of every size takes 20 MiB instead of 8 with transparent huge
+pages, and many threads become slower.
 
 ## Huge pages
 

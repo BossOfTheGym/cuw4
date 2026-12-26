@@ -237,8 +237,9 @@ Memory of a single allocation is reused. Which segment gives out a chunk is deci
 - `PoolConfig::find(size, alignment)`: the smallest size of both sets that is suitable for both arguments, empty if there is none. No search: let `1 << k` be the
   least suitable power of two, the only half-step that can be better is `3 << (k - 2)`. If powers of two are over, the half-steps `3 << (k - 1)` and
   `3 << k` are left.
-- `PoolSizeTable`: the answers for requests up to 4 KiB, a byte for every 32, index `((size - 1) | (alignment - 1)) >> 5`. Size and alignment of zero, alignments above
+- `PoolSizeTable`: the answers for requests up to 16 KiB, a byte for every 32, index `((size - 1) | (alignment - 1)) >> 5`. Size and alignment of zero, alignments above
   the limit and everything that pools do not serve give an empty size, `find` or arenas follow. An alignment that is not a power of two is not noticed.
+  8 KiB with any alignment and an alignment of 8 KiB, which is above the limit, have the same index: such entries have a mark, only they look at the alignment.
 - On the sizes of the benchmarks (log-uniform) rounding costs about 39 % with powers of two alone and 18 % with half-steps.
 
 **Layout, `core/segment_layout.hpp`.** Pure math.
@@ -514,6 +515,65 @@ What did not help:
 - An exponential backoff in the retire loops: `small-fan-out` 35 - 40 % slower. A prefetch of the word for writing: no difference.
 - `retired_period = 1024`: `small-exchange` 179 instead of 197 with 12 threads, `small-fan-out` 35 instead of 38. Not taken, memory that is not needed anymore would come back later.
 
+### limit of pools (stage 17)
+
+`max_size_log2` and `max_half_size_log2` were 12, now 14. The same library with different configs, L is the value of both limits, S is `segment_size_log2`.
+
+Peak of memory in MiB, 64 MiB of live objects, one thread, medians of 5 seeds (2 for arenas), transparent huge pages are on. Without them everything is 3 - 18 MiB less.
+
+| scenario | arenas | L 12 | 13 | 14 | 16 | 17 | 18 | glibc |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| moderate-replacement, 1 - 16 KiB | 524 | 398 | 280 | 84 | 84 | 86 | 86 | 67 |
+| mixed-replacement, 16 B - 256 KiB | 330 | 316 | 310 | 296 | 238 | 186 | 112 | 81 |
+
+ns per object, medians over 3 copies of the library, S is 18. Threads are pinned, 4 are on one L3, 12 on two.
+
+| scenario, threads | arenas | L 12 | 13 | 14 | 16 | 18 | glibc |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| moderate-random, 1 | 84 | 85 | 93 | 90 | 91 | 93 | 140 |
+| moderate-random, 4 | 1139 | 922 | 416 | 98 | 97 | 95 | 150 |
+| moderate-random, 12 | 3731 | 2979 | 2015 | 135 | 133 | 134 | 181 |
+| mixed-random, 1 | 123 | 117 | 108 | 113 | 93 | 70 | 140 |
+| mixed-random, 4 | 201 | 177 | 177 | 168 | 142 | 98 | 161 |
+| mixed-random, 12 | 441 | 417 | 387 | 372 | 303 | 199 | 208 |
+| medium-random, 1 | 204 | 204 | 210 | 209 | 191 | 134 | 370 |
+| medium-random, 12 | 1137 | 1145 | 1137 | 1161 | 857 | 182 | 922 |
+| medium-lifo, 1 | 79 | 79 | 79 | 79 | 93 | 119 | 26823 |
+| mixed-lifo, 1 | - | 44 | - | 46 | - | 51 | - |
+| mixed-lifo, 12 | - | 290 | - | 277 | - | 94 | - |
+| mixed-pipe, 12 | - | 47 | - | 49 | - | 70 | - |
+| small-random, 12 | - | 29 | - | 29 | - | - | 27 |
+
+- 14 and not 13: with 13 a half of the memory of `moderate-*` is still in arenas. The limits of both sets go together: half-steps up to 3 KiB only cost 10 MiB more in
+  `moderate-replacement`, powers of two up to 8 KiB only 98 more.
+- Why it is faster with many threads: `moderate-random` with 12 threads takes 60 lines from memory per object with 12, 41 with 13 and 0.8 with 14, glibc 0.6. New objects
+  get the memory of those that were just freed. `mixed-random`: 9.8 with 12, 9.0 with 14, 3.9 with 18, glibc 3.8.
+- Small sizes do not notice the limit. The row `moderate-random` with one thread is without the bigger table, with it 14 loses nothing, see below.
+- 14 is of little use for `mixed-replacement`: 94 % of its bytes are in objects above 16 KiB. An arena is held until its last object dies, with n objects of random lifetimes
+  this takes 1 + 1/2 + ... + 1/n times longer than one object lives. A chunk of 2 MiB has room for about 24 objects of 16 - 256 KiB, this gives 3.8. Smaller chunks for
+  arenas (`min_chunk_size_log2` 20 or 19) give 279 and 280 instead of 296, no cache of chunks does not help. Only a limit of 18 solves it.
+- 18 is slower if one thread frees the last allocated object first or if another thread frees everything: `medium-lifo` 79 -> 119 with one thread, `mixed-pipe` 49 -> 70 with 12.
+  With 12 threads `medium-lifo` is faster, 287 -> 134. It is not the default, the owner decides, see `OPEN_QUESTIONS.md`, question 9.
+- Segments of 512 KiB and 1 MiB: `small-random` with one thread is about 5 % faster, but `moderate-random` with 12 threads takes 135 / 140 / 224 and they need more memory, see below.
+
+A program with a few objects, MiB: 1 object of every size up to 16 KiB, all of them written. Every size in use takes a segment, but only touched pages are resident, or
+whole huge pages. `scripts/compare/few.cpp`.
+
+| threads | huge pages | glibc | arenas | L 12, S 18 | 14, 18 | 14, 19 | 14, 20 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | always | 0.1 | 4.0 | 8.0 | 8.1 | 12 | 20 |
+| 12 | always | 0.7 | 28 | 76 | 76 | 124 | 220 |
+| 12 | never | 0.7 | 0.9 | 1.4 | 1.5 | 1.5 | 1.6 |
+
+The higher limit costs nothing here: the segments for 6, 8, 12 and 16 KiB fit into one more chunk, and the arena of small objects is not needed anymore. With
+objects up to 256 KiB it is the same for limits 12 ... 18 (10 MiB with one thread, 100 with 12). Bigger segments do cost.
+
+`size_cutoff_log2` stays 14. Small arenas of the categories with pools get only batches now, those of `short_term` and `huge` work as before.
+
+`PoolSizeTable` covers 16 KiB instead of 4, 512 bytes. ns for a pair of allocate and free, before / after: 6000 bytes 16.4 / 9.6, 8 KiB 16.4 / 10.1, 100 bytes 9.5 / 9.5.
+`moderate-random` with one thread, L 14: 680 -> 611 instructions, 93 -> 84 ns. `small-*`: 3 instructions more, the same time. If every lookup compares the alignment with its
+limit, small sizes lose 9 instructions, 1 - 4 %.
+
 ## alloc
 
 ### options, `alloc/options.hpp`, `alloc/config_parser.hpp`
@@ -532,10 +592,10 @@ the smallest chunk size of the enabled rcas.
 | `[reclaim]` | `retired_period` (256), `dead_period` (1024), `max_arenas_per_reclaim` (64) |
 | `[rca]` | `region_size_log2` (36), `min_chunk_size_log2` (21), `max_chunk_size_log2` (26), `splits_log2` (4), `retain` (off) |
 | `[rca_huge]` | `enabled` (off), `page_size_log2` (30), `region_size_log2` (36), `min_chunk_size_log2` (30), `max_chunk_size_log2` (30), `splits_log2` (0), `retain` (on) |
-| `[pool]` | `max_size_log2` (12), `max_half_size_log2` (12), `segment_size_log2` (18) |
+| `[pool]` | `max_size_log2` (14), `max_half_size_log2` (14), `segment_size_log2` (18) |
 | `[diagnostics]` | `alloc_shadow` (off), `chunk_shadow` (off) |
 
-`[pool]`: a limit is a power of two that sizes of the set do not exceed, so 12 is up to 4 KiB and up to 3 KiB. 0 turns the set off, both zeros turn pools off.
+`[pool]`: a limit is a power of two that sizes of the set do not exceed, so 14 is up to 16 KiB and up to 12 KiB. 0 turns the set off, both zeros turn pools off.
 A segment is not less than the greatest size and `max_alignment_log2`, not greater than the smallest chunk of `[rca]`, and every chunk has a segment for every size.
 The section depends on two others, so its defaults may not fit them (chunks of `[rca]` less than 256 KiB, alignment above it). Then pools are
 turned off with a warning.
