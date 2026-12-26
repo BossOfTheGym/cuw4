@@ -55,8 +55,8 @@ All sizes are powers of two, so this is a subtraction and a few shifts:
     handle = first handle of the region + chunk
 ```
 
-The chunk handle is a `FastArena` or a `SegmentPool`, the type in its first word tells which. Both have two cachelines: the first one is used by all threads, the second one only by
-the owner. See [fast_arena.hpp](../cuw4/include/cuw4/core/fast_arena.hpp) and
+The chunk handle is a `FastArena` or a `SegmentPool`, the type in its first word tells which. Both have two cachelines. The first one is read by every free of any thread. The second one belongs to
+the owner, but the segment pool also keeps its retire word there. See [fast_arena.hpp](../cuw4/include/cuw4/core/fast_arena.hpp) and
 [segment_pool.hpp](../cuw4/include/cuw4/core/segment_pool.hpp).
 
 A pointer belongs to an rca if the offset is less than the size of all its regions. Both rcas are checked, the main one
@@ -73,8 +73,8 @@ The chunk of an arena contains only allocations, there are no headers between th
 
 Sizes are rounded up to 32 bytes. Padding appears only where an alignment requires it.
 
-The chunk of a pool is divided into segments, `segment_size_log2`, 256 KiB by default. Their handles are at the beginning, 128 bytes
-each, 1 KiB in a chunk of 2 MiB:
+The chunk of a pool is divided into segments, `segment_size_log2`, 256 KiB by default. Their handles are at the beginning, 384 bytes
+each, 3 KiB in a chunk of 2 MiB:
 
 ```
     | handles | segment 0 (the rest of it) | segment 1            | ... | segment 7            |

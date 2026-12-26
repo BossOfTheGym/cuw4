@@ -141,9 +141,9 @@ while it is live, so reads are not atomic. Keep this contract in the comment.
 
 ### chunk handle, `core/chunk_handle.hpp`
 
-`ChunkHandle {header, retired, next_retired}` is the first field of every handle, now of `FastArena` and `SegmentPool`. So the tla has one list of retired
+`ChunkHandle {header, next_retired}` is the first field of every handle, now of `FastArena` and `SegmentPool`. So the tla has one list of retired
 chunks of all kinds, the type in the header tells what a chunk is. `ChunkRetireOps` links them in `retire_ptr`, `RetiredChunks { ChunkHandle* head; pop(); }`
-is the list taken from the root. What the word of the handle itself holds is up to the kind.
+is the list taken from the root. The retire word is a field of the handle itself: what it holds and which cacheline is good for it is up to the kind.
 
 ### retire-reclaim, `core/retire_reclaim.hpp`
 
@@ -222,9 +222,10 @@ Memory of a single allocation is reused. Which segment gives out a chunk is deci
 | segment | part of it of a fixed size, `segment_size_log2` (18) |
 | chunk (of a pool) | one allocation |
 | `SegmentPool` | handle of a chunk of the rca, 128 bytes, in the usual place outside of the chunk |
-| `SegmentChunkPool` | handle of a segment, 128 bytes, at the beginning of the chunk of the rca |
+| `SegmentChunkPool` | handle of a segment, 384 bytes, at the beginning of the chunk of the rca |
+| `RetireSlot` | list of chunks that other threads have freed, a segment has `conf_retire_slots` (2) of them |
 
-    root (tla) <- segment pool <- segment <- chunk
+    root (tla) <- segment pool <- retire slot <- chunk
 
 **Sizes, `core/pool_size.hpp`.** Two sets with separate limits, up to 16 sizes in each:
 
@@ -253,7 +254,8 @@ Memory of a single allocation is reused. Which segment gives out a chunk is deci
 
 **Segment, `core/segment_chunk_pool.hpp`.** Gives out chunks, knows nothing about other threads.
 
-- Shared line: retire word (first and last retired chunk, their number), next retired, range. Private line: list entry, free chunks, `top`, number of used chunks, a copy of the range.
+- Handle: private line (list entry, free chunks, `top`, number of used chunks, a copy of the range), line of the shared range, then a pair of lines for every retire slot
+  `{ retired, next_retired }`. Cpus fetch lines in pairs, so what other threads write is in no pair with the private line. The range is only read: it is in the cache of every thread.
 - `SegmentRange`: memory, records of the shadow, first and end number, inverse of the odd factor of the size, shift, size. It changes only while the
   segment is empty.
 - Free chunks are linked through their own memory, 8 bytes at the beginning. Under asan the link is readable, the rest is poisoned.
@@ -267,7 +269,8 @@ Memory of a single allocation is reused. Which segment gives out a chunk is deci
 
 **Segment pool, `core/segment_pool.hpp`.** Gives out segments: `acquire(PoolSize)`, `release(segment)`, `segment(ptr)`.
 
-- Shared line: common beginning, memory, records of the shadow, layout. Private line: list entry, free segments, the first segment that was never used, number of used ones.
+- First line, read by every free: common beginning, memory, records of the shadow, layout. Second line: the retire word, list entry, free segments, the first segment that was never
+  used, number of used ones. The owner needs the second line only when a whole segment is given out or released, the word changes once per slot and reclaim.
 - Segments that were used before go first, the last released one is the first of them.
 - Handles of segments that nobody uses are zeroed: all of them when the pool is created, one when it is released. So they have no chunks and any free into them
   is rejected, by any thread, without knowing what is in use.
@@ -276,11 +279,15 @@ Memory of a single allocation is reused. Which segment gives out a chunk is deci
   `RetiredSegments::pop` unpoison the handle, access to a link of a chunk unpoisons the link, and whoever claims a tla of a dead thread calls
   `PoolAllocatorView::unpoison_handles`.
 
-**Three levels, `core/segment_retire.hpp`.** `retire_chunk` retires a chunk to its segment and, if the segment was not retired, the segment to the pool. If its result is
-not `retired()` the caller retires the pool to the tla, exactly as an arena. `reclaim_segments(pool)` takes the list of segments, `reclaim_chunks(segment)` gives the chunks
-back and returns their number.
+**Three levels, `core/segment_retire.hpp`.** `retire_chunk` retires a chunk to its slot and, if the slot was not retired, the slot to the pool. If its result is
+not `retired()` the caller retires the pool to the tla, exactly as an arena. `reclaim_slots(pool)` takes the list of slots, `segment_of(slot)` finds the segment by the address,
+`reclaim_chunks(segment, slot)` gives the chunks back and returns their number.
 
-- `RetiredChunkList` is what the word of a segment holds: `| first 21 | last 21 | number 21 | flag |`, chunks are numbers. So the owner links the last chunk to its free ones and
+- Slot = number of the chunk modulo the number of slots. A segment is not a level of the chain, it consists of slots: a chunk in any of them counts as used, so the segment is not
+  empty before its last slot is reclaimed, and nothing in the contract changes. A chunk always has the same slot, otherwise two threads that free it twice would put it into two
+  lists and the owner would not see the circle.
+
+- `RetiredChunkList` is what the word of a slot holds: `| first 21 | last 21 | number 21 | flag |`, chunks are numbers. So the owner links the last chunk to its free ones and
   does not read the list. For retire-reclaim it is data that is not a sum, `retire_update` (`retire_data` is a case of it). Arenas and their contract are not concerned.
 - 21 bits are enough for segments of 64 MiB. What does not fit is not counted: the word is `| first + 1 | 0 | flag |` and the owner walks through the list.
 - A chunk that is retired twice makes the list a circle, and the number is wrong. Links of retired chunks are marked with the lowest bit, the last one points to itself and has

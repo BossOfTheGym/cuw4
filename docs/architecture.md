@@ -152,9 +152,9 @@ A batch has to fit into one chunk. Without diagnostics its price does not depend
     thread A    takes the whole list, adds retired bytes of every arena to its counter
 ```
 
-A pool has one level more: a piece is linked into the list of its segment, the segment into the list of the pool, and the pool into the list of
-the tla. Every step is done only by whoever finds the previous list empty. The list of a segment knows its
-last piece and their number, so the owner takes back all of them at once.
+A pool has one level more: a piece is linked into a list of its segment, the list into the list of the pool, and the pool into the list of
+the tla. Every step is done only by whoever finds the previous list empty. A segment has two such lists, **retire slots**, for even and odd pieces, so that
+threads that free neighbouring pieces do not wait for each other. A slot knows its last piece and their number, so the owner takes back all of them at once.
 
 A thread reclaims every 256 of its operations (`retired_period`) and when it needs a new arena. Every 1024 operations
 (`dead_period`) it does a small part of the cleaning up after dead threads.
