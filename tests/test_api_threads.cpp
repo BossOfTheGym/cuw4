@@ -73,6 +73,44 @@ TEST(ApiThreads, EveryThreadHasItsOwnTla) {
 }
 
 // The guard retires the tla before the death of the thread, so its memory is released without any cleanup.
+// Operations take different ways, all of them have to take back from time to time what other threads have freed.
+TEST(ApiThreads, EveryOperationReclaims) {
+    expect_fresh_success("[reclaim]\nretired_period = 10\n", [] {
+        constexpr uint32 num_operations = 100;
+        constexpr uint64 big_size = 10000; // there are no pools for it
+        auto allocate = [](uint64 size) {
+            std::vector<void*> ptrs;
+            for (uint32 i = 0; i < num_operations; i++) {
+                ptrs.push_back(cuw4_alloc(size, 16));
+            }
+            return ptrs;
+        };
+        auto free = [](const std::vector<void*>& ptrs, uint64 size) {
+            for (void* ptr : ptrs) {
+                cuw4_free(ptr, size, 16);
+            }
+        };
+        // calls the function after another thread has freed something of this one
+        auto reclaims = [](auto&& operations) {
+            void* retired = cuw4_alloc(200, 16);
+            run_threads(1, [&](uint) { cuw4_free(retired, 200, 16); });
+            const uint64 count = thread_stats().reclaimed.count;
+            operations();
+            return thread_stats().reclaimed.count > count;
+        };
+        for (uint64 size : {uint64{100}, big_size}) {
+            free(allocate(size), size); // no operation below needs a new chunk, this would be a reason to reclaim
+            std::vector<void*> own;
+            std::vector<void*> foreign;
+            JOB_CHECK(reclaims([&] { own = allocate(size); }));
+            JOB_CHECK(reclaims([&] { free(own, size); }));
+            run_threads(1, [&](uint) { foreign = allocate(size); });
+            JOB_CHECK(reclaims([&] { free(foreign, size); }));
+        }
+        return true;
+    });
+}
+
 TEST(ApiThreads, GuardReleasesIdleMemory) {
     expect_fresh_success("", [] {
         std::thread{[] { cuw4_free(cuw4_alloc(1 << 20, 16), 1 << 20, 16); }}.join();

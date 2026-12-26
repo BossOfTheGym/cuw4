@@ -91,6 +91,16 @@ TEST(Api, RequestsOutOfLimits) {
     EXPECT_EQ(cuw4_alloc(cuw4_max_alloc_size() + 1, 16), nullptr);
     EXPECT_EQ(cuw4_alloc(~uint64{}, 16), nullptr);
     EXPECT_EQ(cuw4_alloc(16, cuw4_max_alignment() * 2), nullptr);
+    // the pool of the size exists and has free pieces
+    for (uint64 size : {1, 100, 1000, 4096}) {
+        void* ptr = cuw4_alloc(size, 16);
+        ASSERT_NE(ptr, nullptr);
+        for (uint64 alignment : {0, 3, 17, 33, 48, 96, 4095}) {
+            EXPECT_EQ(cuw4_alloc(size, alignment), nullptr) << size << " " << alignment;
+            EXPECT_EQ(cuw4_alloc_long_term(size, alignment), nullptr) << size << " " << alignment;
+        }
+        cuw4_free(ptr, size, 16);
+    }
     EXPECT_EQ(cuw4_alloc(16, 0), nullptr);
     EXPECT_EQ(cuw4_alloc(16, 48), nullptr);
     EXPECT_EQ(cuw4_alloc_huge(cuw4_max_alloc_size_huge() + 1, 16), nullptr);
