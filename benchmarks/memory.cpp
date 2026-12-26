@@ -10,6 +10,7 @@
 #include <atomic>
 #include <barrier>
 #include <cstring>
+#include <utility>
 
 #include <fcntl.h>
 #include <pthread.h>
@@ -138,6 +139,32 @@ namespace {
         }
     }
 
+    // Most of the objects die at once in random order, the program goes on with the rest. Shows if its new objects gather in a part of the
+    // memory or keep all of it in use.
+    void run_shrink() {
+        constexpr uint32_t num_replacements = 20;
+        Random random{1};
+        for (uint64_t i = 0; i < objects.size; i++) {
+            create(objects[i], small, random);
+        }
+        sample();
+        uint64_t num_left = 0;
+        for (uint64_t i = 0; i < objects.size; i++) {
+            if (random.below(10) == 0) {
+                std::swap(objects[num_left++], objects[i]);
+            } else {
+                destroy(objects[i]);
+            }
+        }
+        uint64_t period = num_left * num_replacements / num_samples;
+        for (uint32_t i = 0; i < num_samples; i++) {
+            sample();
+            for (uint64_t k = 0; k < period; k++) {
+                replace(objects[random.below(num_left)], small, random);
+            }
+        }
+    }
+
     // The program grows, frees most of its memory in random order and grows again with other sizes.
     void run_waves() {
         constexpr uint32_t num_waves = 6;
@@ -258,6 +285,8 @@ namespace {
             [] { run_replacement(moderate); }, moderate.mean_size()},
         {"mixed-replacement", "constant number of objects of 16 B - 256 KiB, random ones are replaced, 20 times each on average",
             [] { run_replacement(mixed); }, mixed.mean_size()},
+        {"shrink", "grows with objects of 16 B - 1 KiB, frees random 90 %, replaces random ones of the rest, 20 times each on average",
+            run_shrink, small.mean_size()},
         {"waves", "grows with objects of 16 B - 1 KiB, frees random 90 %, grows with objects of 16 - 256 KiB, frees random 90 %, 3 times",
             run_waves, small.mean_size()},
         {"lifetimes", "objects of 16 B - 1 KiB, 63 of 64 are freed soon, the others are never freed", run_lifetimes,
