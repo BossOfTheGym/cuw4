@@ -5,13 +5,13 @@
 // Resources form a hierarchy, a parent is split into children:
 //
 //     root (tla) <- arena <- allocation
-//     root (tla) <- segment pool <- slot of a segment <- allocation
+//     root (tla) <- segment pool <- segment <- allocation
 //
 // A resource lives as long as any of its children is in use, the root outlives everything. Only the owner of the root works
 // with the resources directly. Other threads retire what they free, the owner reclaims it later.
 //
 // Every parent has a RetireReclaimPtr, an atomic word that holds the retired flag and the retired content:
-// * the head of the list of retired children (chunks of a root, slots of a segment pool, allocations of a slot), or
+// * the head of the list of retired children (chunks of a root, segments, allocations of a segment), or
 // * the amount of retired data, if there is no need to tell children apart (bytes of an arena).
 // A parent that knows its children by numbers may pack a list of them into the data, see segment_retire.hpp.
 //

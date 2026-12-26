@@ -34,8 +34,8 @@ namespace cuw4 {
         AllocRecord* records{}; // nullptr if diagnostics are off
         SegmentLayout layout{};
 
-        // Changes when a slot is retired, much more often than the owner thread needs the fields that follow.
-        alignas(conf_cacheline) RetireReclaimPtr retired{}; // atomic, the list of slots
+        // Changes when a segment is retired, much more often than the owner thread needs the fields that follow.
+        alignas(conf_cacheline) RetireReclaimPtr retired{}; // atomic, the list of segments
 
         // Used by the owner thread only, when a whole segment is given out or released.
         ListEntry list_entry{};                         // for whoever keeps the pool
@@ -70,13 +70,6 @@ namespace cuw4 {
         // Handle of the segment that contains the pointer, the pointer must belong to the chunk of the rca.
         SegmentChunkPool* segment(const void* ptr) const {
             SegmentChunkPool* segment = segment_(divpow2((uint64)subptr(ptr, pool->memory), pool->layout.segment_size_log2));
-            unpoison_memory(segment, sizeof(SegmentChunkPool));
-            return segment;
-        }
-
-        // the segment that a retired slot belongs to
-        SegmentChunkPool* segment_of(const RetireSlot* slot) const {
-            SegmentChunkPool* segment = segment_((uint64)subptr(slot, pool->memory) / sizeof(SegmentChunkPool));
             unpoison_memory(segment, sizeof(SegmentChunkPool));
             return segment;
         }

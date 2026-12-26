@@ -19,11 +19,8 @@
 // Two steps of a free are separate, so that a chunk can be kept somewhere else than in its segment, which considers it to be in use:
 //     allocate = take + begin_use         deallocate = end_use + put
 //
-// Retire slots: chunks that other threads free are collected in one of several lists. A chunk always goes to the same one, neighbouring chunks
-// go to different ones: they are often allocated one after another and freed by different threads at the same time.
-//
-// Threads: everything is called by the owner thread. Other threads read shared_range and use the slots, see segment_retire.hpp. Every free
-// reads the range, so it does not share a cacheline with anything that changes.
+// Threads: everything is called by the owner thread. Other threads read shared_range and use the fields for retirement, see
+// segment_retire.hpp. Every free of another thread reads the range and writes to the word, so they are far from each other.
 
 #include <type_traits>
 
@@ -63,12 +60,6 @@ namespace cuw4 {
         PoolSize size{};
     };
 
-    // What is retired to the segment pool is a slot and not the whole segment. It knows nothing about its segment, the address is enough.
-    struct alignas(conf_cacheline_pair) RetireSlot {
-        RetireReclaimPtr retired{}; // atomic, see RetiredChunkList
-        RetireSlot* next_retired{}; // belongs to whoever retires or reclaims the slot, protected by the retired flag
-    };
-
     struct alignas(conf_cacheline_pair) SegmentChunkPool {
         // Volatile, used by the owner thread only. It has its own copy of the range as in FastArena.
         ListEntry list_entry{}; // for whoever keeps the segment
@@ -77,9 +68,12 @@ namespace cuw4 {
         uint32 num_used{};
         SegmentRange range{};
 
-        // Used by all threads. The range is immutable.
+        // Immutable, read by all threads.
         alignas(conf_cacheline) SegmentRange shared_range{};
-        RetireSlot slots[conf_retire_slots]{};
+
+        // Written by all threads.
+        alignas(conf_cacheline_pair) RetireReclaimPtr retired{}; // atomic, see RetiredChunkList
+        SegmentChunkPool* next_retired{}; // belongs to whoever retires or reclaims the segment, protected by the retired flag
     };
 
     static_assert(sizeof(SegmentChunkPool) == conf_segment_handle_size && std::is_trivially_copyable_v<SegmentChunkPool>);
@@ -113,10 +107,6 @@ namespace cuw4 {
 
         void end_use(void* chunk, uint64 size, PoolSize pool_size) const {
             segment->range.end_use(chunk, size, pool_size, segment->top);
-        }
-
-        RetireSlot* slot(uint32 number) const {
-            return &segment->slots[number % conf_retire_slots];
         }
 
         uint32 num_used() const {

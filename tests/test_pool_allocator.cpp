@@ -322,24 +322,24 @@ TEST(PoolAllocator, IdleSegmentIsReplaced) {
 // What other threads have freed goes to its segment.
 TEST(PoolAllocator, ReclaimedChunkIsNotCached) {
     PoolUser user{small};
-    void* first = user.allocate(500);
-    void* second = user.allocate(500);
-    user.retire(first, 500);
+    void* first = user.allocate(1000);
+    void* second = user.allocate(1000);
+    user.retire(first, 1000);
     EXPECT_EQ(SegmentChunkPoolView{user.segment(first)}.num_used(), 2u);
-    EXPECT_EQ(user.reclaim(), 512u);
+    EXPECT_EQ(user.reclaim(), 1024u);
     EXPECT_EQ(SegmentChunkPoolView{user.segment(first)}.num_used(), 1u);
     check_state(user, 1);
-    EXPECT_EQ(user.allocate(500), first);
-    user.deallocate(first, 500);
-    user.deallocate(second, 500);
+    EXPECT_EQ(user.allocate(1000), first);
+    user.deallocate(first, 1000);
+    user.deallocate(second, 1000);
     expect_everything_returned(user);
 }
 
 TEST_P(PoolAllocatorTest, FullSegmentComesBack) {
     PoolUser user{small};
     std::vector<void*> allocated;
-    // the first pool: handles take a part of the first segment
-    for (uint i = 0; i < (8 * 4096 - 8 * conf_segment_handle_size) / 128; i++) {
+    // the first pool: 16 + 7 * 32 chunks
+    for (uint i = 0; i < 16 + 7 * 32; i++) {
         allocated.push_back(user.allocate(128));
     }
     ASSERT_EQ(user.num_pools(), 1u);
@@ -400,7 +400,7 @@ TEST_P(PoolAllocatorTest, KeptSegmentGetsAnotherSize) {
     for (uint i = 0; i < 7; i++) {
         allocated.push_back(user.allocate(4096));
     }
-    void* first = user.allocate(1024);
+    void* first = user.allocate(2048);
     ASSERT_NE(first, nullptr);
     ASSERT_TRUE(user.chunks[0]->view().full());
     free(user, allocated[0], 4096);
@@ -423,14 +423,14 @@ TEST_P(PoolAllocatorTest, KeptSegmentGetsAnotherSize) {
 // The first segment is empty, but it has no place for the greatest size.
 TEST_P(PoolAllocatorTest, KeptSegmentWithoutPlace) {
     PoolUser user{small, 2};
-    void* first = user.allocate(1024);
+    void* first = user.allocate(2048);
     ASSERT_EQ(user.segment(first), (SegmentChunkPool*)user.chunks[0]->memory);
     void* neighbour = user.allocate(3072);
     for (uint i = 0; i < 6; i++) {
         ASSERT_NE(user.allocate(4096), nullptr);
     }
     ASSERT_EQ(user.num_pools(), 1u);
-    user.retire(first, 1024);
+    user.retire(first, 2048);
     user.reclaim();
     check_state(user, 7);
     // so a new segment pool is needed, and the first one is still there for others
@@ -438,7 +438,7 @@ TEST_P(PoolAllocatorTest, KeptSegmentWithoutPlace) {
     EXPECT_NE(user.allocate(4096), nullptr);
     EXPECT_EQ(user.num_pools(), 2u);
     check_state(user, 8);
-    EXPECT_EQ(user.allocate(1024), first);
+    EXPECT_EQ(user.allocate(2048), first);
     check_state(user, 9);
 }
 
@@ -463,11 +463,11 @@ TEST(PoolAllocator, UnfitPoolDoesNotHideOthers) {
     }
     check_state(user, 14);
     // both first segments are used by smaller sizes
+    EXPECT_NE(user.allocate(2048), nullptr);
     EXPECT_NE(user.allocate(1024), nullptr);
-    EXPECT_NE(user.allocate(512), nullptr);
     EXPECT_TRUE(user.chunks[0]->view().full());
     EXPECT_TRUE(user.chunks[1]->view().full());
-    EXPECT_EQ(user.allocate(256), nullptr);
+    EXPECT_EQ(user.allocate(512), nullptr);
     check_state(user, 16);
 }
 

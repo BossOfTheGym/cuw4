@@ -222,10 +222,9 @@ Memory of a single allocation is reused. Which segment gives out a chunk is deci
 | segment | part of it of a fixed size, `segment_size_log2` (18) |
 | chunk (of a pool) | one allocation |
 | `SegmentPool` | handle of a chunk of the rca, 128 bytes, in the usual place outside of the chunk |
-| `SegmentChunkPool` | handle of a segment, 384 bytes, at the beginning of the chunk of the rca |
-| `RetireSlot` | list of chunks that other threads have freed, a segment has `conf_retire_slots` (2) of them |
+| `SegmentChunkPool` | handle of a segment, 256 bytes, at the beginning of the chunk of the rca |
 
-    root (tla) <- segment pool <- retire slot <- chunk
+    root (tla) <- segment pool <- segment <- chunk
 
 **Sizes, `core/pool_size.hpp`.** Two sets with separate limits, up to 16 sizes in each:
 
@@ -254,8 +253,8 @@ Memory of a single allocation is reused. Which segment gives out a chunk is deci
 
 **Segment, `core/segment_chunk_pool.hpp`.** Gives out chunks, knows nothing about other threads.
 
-- Handle: private line (list entry, free chunks, `top`, number of used chunks, a copy of the range), line of the shared range, then a pair of lines for every retire slot
-  `{ retired, next_retired }`. Cpus fetch lines in pairs, so what other threads write is in no pair with the private line. The range is only read: it is in the cache of every thread.
+- Private line: list entry, free chunks, `top`, number of used chunks, a copy of the range. Next to it the line of the shared range, which is only read. Then a pair of lines for
+  the retire word (first and last retired chunk, their number) and next retired. Cpus fetch lines in pairs, so what other threads write is in no pair with the private line.
 - `SegmentRange`: memory, records of the shadow, first and end number, inverse of the odd factor of the size, shift, size. It changes only while the
   segment is empty.
 - Free chunks are linked through their own memory, 8 bytes at the beginning. Under asan the link is readable, the rest is poisoned.
@@ -270,7 +269,7 @@ Memory of a single allocation is reused. Which segment gives out a chunk is deci
 **Segment pool, `core/segment_pool.hpp`.** Gives out segments: `acquire(PoolSize)`, `release(segment)`, `segment(ptr)`.
 
 - First line, read by every free: common beginning, memory, records of the shadow, layout. Second line: the retire word, list entry, free segments, the first segment that was never
-  used, number of used ones. The owner needs the second line only when a whole segment is given out or released, the word changes once per slot and reclaim.
+  used, number of used ones. The owner needs the second line only when a whole segment is given out or released.
 - Segments that were used before go first, the last released one is the first of them.
 - Handles of segments that nobody uses are zeroed: all of them when the pool is created, one when it is released. So they have no chunks and any free into them
   is rejected, by any thread, without knowing what is in use.
@@ -279,15 +278,11 @@ Memory of a single allocation is reused. Which segment gives out a chunk is deci
   `RetiredSegments::pop` unpoison the handle, access to a link of a chunk unpoisons the link, and whoever claims a tla of a dead thread calls
   `PoolAllocatorView::unpoison_handles`.
 
-**Three levels, `core/segment_retire.hpp`.** `retire_chunk` retires a chunk to its slot and, if the slot was not retired, the slot to the pool. If its result is
-not `retired()` the caller retires the pool to the tla, exactly as an arena. `reclaim_slots(pool)` takes the list of slots, `segment_of(slot)` finds the segment by the address,
-`reclaim_chunks(segment, slot)` gives the chunks back and returns their number.
+**Three levels, `core/segment_retire.hpp`.** `retire_chunk` retires a chunk to its segment and, if the segment was not retired, the segment to the pool. If its result is
+not `retired()` the caller retires the pool to the tla, exactly as an arena. `reclaim_segments(pool)` takes the list of segments, `reclaim_chunks(segment)` gives the chunks
+back and returns their number.
 
-- Slot = number of the chunk modulo the number of slots. A segment is not a level of the chain, it consists of slots: a chunk in any of them counts as used, so the segment is not
-  empty before its last slot is reclaimed, and nothing in the contract changes. A chunk always has the same slot, otherwise two threads that free it twice would put it into two
-  lists and the owner would not see the circle.
-
-- `RetiredChunkList` is what the word of a slot holds: `| first 21 | last 21 | number 21 | flag |`, chunks are numbers. So the owner links the last chunk to its free ones and
+- `RetiredChunkList` is what the word of a segment holds: `| first 21 | last 21 | number 21 | flag |`, chunks are numbers. So the owner links the last chunk to its free ones and
   does not read the list. For retire-reclaim it is data that is not a sum, `retire_update` (`retire_data` is a case of it). Arenas and their contract are not concerned.
 - 21 bits are enough for segments of 64 MiB. What does not fit is not counted: the word is `| first + 1 | 0 | flag |` and the owner walks through the list.
 - A chunk that is retired twice makes the list a circle, and the number is wrong. Links of retired chunks are marked with the lowest bit, the last one points to itself and has
@@ -520,6 +515,40 @@ What did not help:
 - Prefetch of the freed chunk at the beginning of a free into another tla: no difference.
 - An exponential backoff in the retire loops: `small-fan-out` 35 - 40 % slower. A prefetch of the word for writing: no difference.
 - `retired_period = 1024`: `small-exchange` 179 instead of 197 with 12 threads, `small-fan-out` 35 instead of 38. Not taken, memory that is not needed anymore would come back later.
+
+### words of pools after stage 17
+
+What threads that free into one segment wait for, `perf` of `small-fan-out` (`perf-logs/17-pools-split-retire`): with 12 threads the line of the word of the segment takes a third of
+their cycles, and almost a half of this was not the word but the range next to it, which every free reads. The freed chunk takes 2 - 8 %, the root about 1 %. The word of the segment
+pool costs little by itself, but it was on the line of the header, and every free reads the header.
+
+So the word of a segment is apart from the range and from the line of the owner, and the word of a segment pool from its header. ns per object, medians of 15 runs over 3 copies,
+before / now / with 2 slots, see below:
+
+| scenario | 1 thread (2 for the last two) | 4 threads | 12 threads |
+| --- | --- | --- | --- |
+| small-fan-out | - | 54.0 / 45.6 / 43.8 | 272 / 202 / 161 |
+| small-exchange | - | 61.1 / 56.1 / 58.8 | 188 / 170 / 174 |
+| thread-churn | 59.3 / 58.2 / 58.9 | | 277 / 277 / 282 |
+| small-random | 24.9 / 24.6 / 25.6 | | 27.4 / 26.8 / 27.1 |
+| small-lifo | 17.0 / 17.5 / 17.8 | | |
+| small-pair | 16.9 / 16.9 / 16.9 | | |
+| small-pipe | 53.6 / 52.3 / 53.5 | | 61.3 / 59.2 / 60.9 |
+| small-pipe, half of the queue is free | 21.3 / 21.0 / 22.1 | | 23.4 / 22.8 / 24.2 |
+
+`small-fan-out` with 2 threads: 33.9 / 33.4 / 34.9. `small-lifo` is really 1 - 3 % slower: 16.8 / 17.0 / 17.6 and 17.3 / 17.7 in two
+other series, the reason is not known, the number of instructions is the same. Memory and the longest pause did not change.
+
+**Retire slots**, several words for a segment. Built, works, commit "Pools: retire slots", taken out again by the next one. A slot is `{ retired, next_retired }` and takes the place of
+the segment in the chain: chunk - slot - segment pool - tla. The segment is not a level then, it consists of slots, so the contract of retire-reclaim is the same.
+
+- They help only if about ten threads free into one segment at the same time. Everything else is 2 - 5 % slower: after every reclaim there are more words to raise a flag of and to
+  collect. 4 slots against 2: `small-fan-out` 140 instead of 164 with 12 threads, `small-exchange` 186 instead of 173.
+- By position (halves, quarters of a segment) they do not work: 204 against 200 with one word. The chunks in circulation are at the beginning of a segment. Interleaved ones do.
+- A slot chosen by the thread that frees is the fastest, 143 against 157 with 2 slots, but a chunk that is freed twice by two threads would get into two lists, and nobody would notice.
+- Smaller segments are no substitute: with `segment_size_log2` 16 and 17 `small-fan-out` is the same, neighbouring objects still come from one segment. `small-random` with one thread is
+  20 and 8 % slower. But `thread-churn` with 12 threads is 19 - 21 % faster, the reason is not known.
+- A prefetch of the word for writing and a pair of lines of its own for the word of the segment pool: no difference.
 
 ## alloc
 

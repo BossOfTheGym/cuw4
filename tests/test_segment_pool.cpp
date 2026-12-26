@@ -21,35 +21,13 @@ namespace {
     constexpr PoolSize size_96 = PoolSize::create(5, true);
     constexpr PoolSize size_1024 = PoolSize::create(10, false);
 
-    // 8 segments of 4 KiB, handles take a part of the first one
+    // 8 segments of 4 KiB, handles take 2 KiB of the first one
     constexpr SegmentPoolChunkConfig small{.chunk_size_log2 = 15, .segment_size_log2 = 12};
-    constexpr uint64 small_handles = 8 * conf_segment_handle_size;
-    constexpr uint32 small_first_96 = (small_handles + 95) / 96;
-    static_assert(small_handles <= 3072);
+    static_assert(8 * conf_segment_handle_size == 2048);
 
     SegmentPoolChunkConfig with_shadow(SegmentPoolChunkConfig config, bool with_shadow = true) {
         config.with_shadow = with_shadow;
         return config;
-    }
-
-    // Chunks that go to the same retire slot. Those in between stay in use.
-    std::vector<void*> allocate_for_one_slot(SegmentChunkPoolView segment, uint32 count, uint64 size) {
-        std::vector<void*> ptrs;
-        for (uint32 i = 0; i < count * conf_retire_slots; i++) {
-            void* ptr = segment.allocate(size);
-            if (i % conf_retire_slots == 0) {
-                ptrs.push_back(ptr);
-            }
-        }
-        return ptrs;
-    }
-
-    // the slot of the pool that is retired, there is exactly one
-    RetireSlot* reclaim_slot(SegmentPoolView pool) {
-        RetiredSlots slots = reclaim_slots(pool);
-        RetireSlot* slot = slots.pop();
-        EXPECT_EQ(slots.pop(), nullptr);
-        return slot;
     }
 
     struct Allocation {
@@ -129,7 +107,7 @@ TEST(SegmentPool, AcquireAndRelease) {
         const uint64 index = segments.size();
         EXPECT_EQ(segment, (SegmentChunkPool*)chunk.memory + index);
         EXPECT_EQ(SegmentChunkPoolView{segment}.memory(), chunk.memory + index * 4096);
-        EXPECT_EQ(segment->range.first, index ? 0u : small_first_96);
+        EXPECT_EQ(segment->range.first, index ? 0u : 22u); // 2048 / 96, rounded up
         EXPECT_EQ(segment->range.end, 42u);
         EXPECT_EQ(view.segment(chunk.memory + index * 4096), segment);
         EXPECT_EQ(view.segment(chunk.memory + index * 4096 + 4095), segment);
@@ -213,7 +191,7 @@ TEST(SegmentPool, AnotherSize) {
     }
 }
 
-// Handles take a part of the first segment, so there is no place for 4 KiB, but there is one for smaller sizes.
+// Handles take 2 KiB of the first segment of 4 KiB, so there is no place for 4 KiB, but there is one for smaller sizes.
 TEST(SegmentPool, SegmentWithoutPlaceIsSkipped) {
     constexpr PoolSize size_4096 = PoolSize::create(12, false);
     SegmentPoolRoot root;
@@ -230,18 +208,18 @@ TEST(SegmentPool, SegmentWithoutPlaceIsSkipped) {
     EXPECT_EQ(view.acquire(size_4096), nullptr);
     EXPECT_EQ(view.num_used(), 7u);
     EXPECT_EQ(view.acquire(size_1024), first);
-    EXPECT_EQ(first->range.first, (small_handles + 1023) / 1024);
+    EXPECT_EQ(first->range.first, 2u);
     EXPECT_EQ(view.acquire(size_1024), nullptr);
 }
 
 // Something may be reserved behind the handles. Neither segments nor the pool touch it.
 TEST(SegmentPool, ReservedMemory) {
-    for (uint64 reserved_size : {uint64{64}, uint64{512}, 4096 - small_handles, 4097 - small_handles, uint64{9000}}) {
+    for (uint64 reserved_size : {64, 512, 2048, 2049, 9000}) {
         SegmentPoolRoot root;
         SegmentPoolChunkConfig config = small;
         config.reserved_size = reserved_size;
         SegmentPoolChunk chunk{&root, config};
-        char* reserved = chunk.memory + small_handles;
+        char* reserved = chunk.memory + 2048;
         std::memset(reserved, 0x5a, reserved_size);
         uint32 num_segments = 0;
         while (SegmentChunkPool* segment = chunk.view().acquire(size_96)) {
@@ -251,7 +229,7 @@ TEST(SegmentPool, ReservedMemory) {
             }
             num_segments++;
         }
-        EXPECT_EQ(num_segments, 8 - (small_handles + reserved_size) / 4096);
+        EXPECT_EQ(num_segments, 8 - (2048 + reserved_size) / 4096);
         EXPECT_TRUE(std::all_of(reserved, reserved + reserved_size, [](char byte) { return byte == 0x5a; }));
     }
 }
@@ -262,71 +240,35 @@ TEST(SegmentPool, RetireAndReclaim) {
     SegmentPoolView view = chunk.view();
     SegmentChunkPoolView a{view.acquire(size_96)};
     SegmentChunkPoolView b{view.acquire(size_1024)};
-    const std::vector<void*> a_ptrs = allocate_for_one_slot(a, 3, 90);
-    void* a1 = a_ptrs[0];
-    void* a2 = a_ptrs[1];
-    void* a3 = a_ptrs[2];
-    const uint32 num_others = a.num_used() - 3;
+    void* a1 = a.allocate(96);
+    void* a2 = a.allocate(90);
+    void* a3 = a.allocate(96);
     void* b1 = b.allocate(1000);
 
-    EXPECT_FALSE(retire_chunk(view, a1, 90, size_96).retired());
-    EXPECT_TRUE(retire_chunk(view, a2, 90, size_96).retired());  // the slot is retired
+    EXPECT_FALSE(retire_chunk(view, a1, 96, size_96).retired());
+    EXPECT_TRUE(retire_chunk(view, a2, 90, size_96).retired());  // the segment is retired
     EXPECT_TRUE(retire_chunk(view, b1, 1000, size_1024).retired()); // the pool is retired
-    EXPECT_EQ(a.num_used(), 3 + num_others);
+    EXPECT_EQ(a.num_used(), 3u);
 
-    RetiredSlots slots = reclaim_slots(view);
+    RetiredSegments segments = reclaim_segments(view);
     EXPECT_FALSE(chunk.pool.retired.retired());
-    RetireSlot* b_slot = slots.pop();
-    EXPECT_EQ(view.segment_of(b_slot), b.segment);
-    EXPECT_EQ(b_slot->next_retired, nullptr);
-    EXPECT_EQ(reclaim_chunks(b, b_slot), 1u);
+    EXPECT_EQ(segments.pop(), b.segment);
+    EXPECT_EQ(b.segment->next_retired, nullptr);
+    EXPECT_EQ(reclaim_chunks(b), 1u);
     EXPECT_TRUE(b.empty());
-    // the pool is not retired anymore but the slot is, so it is enough to add a chunk
-    EXPECT_TRUE(retire_chunk(view, a3, 90, size_96).retired());
-    RetireSlot* a_slot = slots.pop();
-    EXPECT_EQ(view.segment_of(a_slot), a.segment);
-    EXPECT_EQ(slots.pop(), nullptr);
-    EXPECT_EQ(reclaim_chunks(a, a_slot), 3u);
-    EXPECT_EQ(a.num_used(), num_others);
-    EXPECT_FALSE(a_slot->retired.retired());
+    // the pool is not retired anymore but the segment is, so it is enough to add a chunk
+    EXPECT_TRUE(retire_chunk(view, a3, 96, size_96).retired());
+    EXPECT_EQ(segments.pop(), a.segment);
+    EXPECT_EQ(segments.pop(), nullptr);
+    EXPECT_EQ(reclaim_chunks(a), 3u);
+    EXPECT_TRUE(a.empty());
+    EXPECT_FALSE(a.segment->retired.retired());
 
     // the last one that was retired goes first
-    EXPECT_EQ(a.allocate(90), a3);
-    EXPECT_EQ(a.allocate(90), a2);
-    EXPECT_EQ(a.allocate(90), a1);
-    EXPECT_FALSE(retire_chunk(view, a1, 90, size_96).retired());
-}
-
-// Neighbouring chunks go to different slots, each slot is retired and reclaimed by itself. The segment is empty after the last one.
-TEST(SegmentPool, SlotsOfSegment) {
-    SegmentPoolRoot root;
-    SegmentPoolChunk chunk{&root, small};
-    SegmentPoolView view = chunk.view();
-    (void)view.acquire(size_1024); // the next segment has no handles before its chunks
-    SegmentChunkPoolView segment{view.acquire(size_32)};
-    constexpr uint32 num_rounds = 3;
-    for (uint32 round = 0; round < 2; round++) {
-        for (uint32 i = 0; i < num_rounds * conf_retire_slots; i++) {
-            void* ptr = segment.allocate(32);
-            ASSERT_NE(ptr, nullptr);
-            // the pool is retired by the first chunk, any other one either finds its slot or the pool retired
-            EXPECT_EQ(retire_chunk(view, ptr, 32, size_32).retired(), i > 0) << i;
-        }
-        uint32 num_slots = 0;
-        RetiredSlots slots = reclaim_slots(view);
-        while (RetireSlot* slot = slots.pop()) {
-            EXPECT_FALSE(segment.empty());
-            ASSERT_EQ(view.segment_of(slot), segment.segment);
-            EXPECT_EQ(slot, segment.slot(conf_retire_slots - 1 - num_slots)); // the last one that was retired goes first
-            EXPECT_EQ(reclaim_chunks(segment, slot), num_rounds);
-            num_slots++;
-        }
-        EXPECT_EQ(num_slots, conf_retire_slots);
-        EXPECT_TRUE(segment.empty());
-        // start over: chunks that were never used are given out in their order
-        view.release(segment.segment);
-        ASSERT_EQ(view.acquire(size_32), segment.segment);
-    }
+    EXPECT_EQ(a.allocate(96), a3);
+    EXPECT_EQ(a.allocate(96), a2);
+    EXPECT_EQ(a.allocate(96), a1);
+    EXPECT_FALSE(retire_chunk(view, a1, 96, size_96).retired());
 }
 
 TEST(SegmentPool, RetiredChunkList) {
@@ -376,12 +318,11 @@ TEST(SegmentPool, ReclaimDoesNotReadChunks) {
     SegmentPoolRoot root;
     SegmentPoolChunk chunk{&root, small};
     SegmentPoolView view = chunk.view();
-    (void)view.acquire(size_1024); // handles leave too little of the first segment
     SegmentChunkPoolView segment{view.acquire(size_96)};
-    const std::vector<void*> ptrs = allocate_for_one_slot(segment, 10, 96);
-    const uint32 num_others = segment.num_used() - 10;
-    for (void* ptr : ptrs) {
-        std::memset(ptr, 0xff, 96);
+    std::vector<void*> ptrs;
+    for (uint32 i = 0; i < 10; i++) {
+        ptrs.push_back(segment.allocate(96));
+        std::memset(ptrs.back(), 0xff, 96);
     }
     segment.deallocate(ptrs[9], 96, size_96);
     for (uint32 i = 0; i < 9; i++) {
@@ -390,10 +331,9 @@ TEST(SegmentPool, ReclaimDoesNotReadChunks) {
     // a list that is not whole is noticed only by someone who walks through it
     void* link = load_chunk_link(ptrs[4]);
     store_chunk_link(ptrs[4], nullptr);
-    RetireSlot* slot = reclaim_slot(view);
-    ASSERT_EQ(view.segment_of(slot), segment.segment);
-    EXPECT_EQ(reclaim_chunks(segment, slot), 9u);
-    EXPECT_EQ(segment.num_used(), num_others);
+    ASSERT_EQ(reclaim_segments(view).pop(), segment.segment);
+    EXPECT_EQ(reclaim_chunks(segment), 9u);
+    EXPECT_TRUE(segment.empty());
     store_chunk_link(ptrs[4], link);
     for (uint32 i = 9; i-- > 0;) {
         ASSERT_EQ(segment.allocate(96), ptrs[i]);
@@ -407,10 +347,11 @@ TEST(SegmentPool, RetiredChunkWithAnyContent) {
     SegmentPoolRoot root;
     SegmentPoolChunk chunk{&root, small};
     SegmentPoolView view = chunk.view();
-    (void)view.acquire(size_1024); // handles leave too little of the first segment
     SegmentChunkPoolView segment{view.acquire(size_96)};
-    const std::vector<void*> ptrs = allocate_for_one_slot(segment, 8, 96);
-    const uint32 num_others = segment.num_used() - 8;
+    std::vector<void*> ptrs;
+    for (uint32 i = 0; i < 8; i++) {
+        ptrs.push_back(segment.allocate(96));
+    }
     auto retire_all = [&](auto&& content) {
         for (void* ptr : ptrs) {
             const uint64 value = content(ptr);
@@ -419,11 +360,10 @@ TEST(SegmentPool, RetiredChunkWithAnyContent) {
             }
             (void)retire_chunk(view, ptr, 96, size_96);
         }
-        RetireSlot* slot = reclaim_slot(view);
-        const bool counted = RetiredChunkList::from_data(slot->retired.data()).counted;
-        EXPECT_EQ(view.segment_of(slot), segment.segment);
-        EXPECT_EQ(reclaim_chunks(segment, slot), 8u);
-        EXPECT_EQ(segment.num_used(), num_others);
+        const bool counted = RetiredChunkList::from_data(segment.segment->retired.data()).counted;
+        EXPECT_EQ(reclaim_segments(view).pop(), segment.segment);
+        EXPECT_EQ(reclaim_chunks(segment), 8u);
+        EXPECT_TRUE(segment.empty());
         std::vector<void*> allocated;
         for (uint32 i = 0; i < 8; i++) {
             allocated.push_back(segment.allocate(96));
@@ -454,21 +394,22 @@ TEST(SegmentPool, RetireInBigSegment) {
     SegmentPoolChunk chunk{&root, {.chunk_size_log2 = 27, .segment_size_log2 = 27}};
     SegmentPoolView view = chunk.view();
     SegmentChunkPoolView segment{view.acquire(size_32)};
-    const uint32 number = segment.segment->top;
     void* first = segment.allocate(32);
-    // as if all the others were given out, the next chunk of the same slot has the last number that fits or the one before
-    const uint32 num_skipped = align_down(RetiredChunkList::max_number - 1 - number, conf_retire_slots) + number - segment.segment->top;
+    // as if all the others were given out
+    const uint32 num_skipped = RetiredChunkList::max_number - 1 - segment.segment->top;
     segment.segment->top += num_skipped;
     segment.segment->num_used += num_skipped;
-    const std::vector<void*> ptrs = allocate_for_one_slot(segment, 6, 32);
+    std::vector<void*> ptrs;
+    for (uint32 i = 0; i < 6; i++) {
+        ptrs.push_back(segment.allocate(32));
+    }
     for (std::vector<uint32> order : {std::vector<uint32>{0, 1}, {0, 1, 2, 3}, {5, 4, 0}, {2}}) {
         for (uint32 i : order) {
             (void)retire_chunk(view, ptrs[i], 32, size_32);
         }
         (void)retire_chunk(view, first, 32, size_32);
-        RetireSlot* slot = reclaim_slot(view);
-        EXPECT_EQ(view.segment_of(slot), segment.segment);
-        EXPECT_EQ(reclaim_chunks(segment, slot), order.size() + 1);
+        EXPECT_EQ(reclaim_segments(view).pop(), segment.segment);
+        EXPECT_EQ(reclaim_chunks(segment), order.size() + 1);
         EXPECT_EQ(segment.allocate(32), first);
         for (uint32 i = order.size(); i-- > 0;) {
             EXPECT_EQ(segment.allocate(32), ptrs[order[i]]);
@@ -567,9 +508,8 @@ TEST(SegmentPoolDeathTest, InvalidFree) {
     const char* no_allocation = "invalid free: there is no allocation of a pool at this address";
     for (bool shadow : {false, true}) {
         SegmentPoolRoot root;
-        // what is taken ends in the middle of the second segment
-        constexpr uint64 reserved_size = 6144 - 16 * conf_segment_handle_size;
-        SegmentPoolChunk chunk{&root, {.chunk_size_log2 = 16, .segment_size_log2 = 12, .reserved_size = reserved_size, .with_shadow = shadow}};
+        // handles take the first segment, what is reserved a half of the second one
+        SegmentPoolChunk chunk{&root, {.chunk_size_log2 = 16, .segment_size_log2 = 12, .reserved_size = 2048, .with_shadow = shadow}};
         SegmentPoolView view = chunk.view();
         SegmentChunkPoolView segment{view.acquire(size_96)};
         SegmentChunkPoolView released{view.acquire(size_96)};
@@ -676,30 +616,13 @@ TEST(SegmentPoolDeathTest, Misuse) {
     SegmentPoolChunk chunk{&root, small};
     SegmentPoolView view = chunk.view();
     SegmentChunkPoolView segment{view.acquire(size_96)};
-    EXPECT_DEATH((void)reclaim_slots(view), "resource that is not retired");
-    EXPECT_DEATH((void)reclaim_chunks(segment, segment.slot(0)), "resource that is not retired");
+    EXPECT_DEATH((void)reclaim_segments(view), "resource that is not retired");
+    EXPECT_DEATH((void)reclaim_chunks(segment), "resource that is not retired");
     void* ptr = segment.allocate(96);
     EXPECT_DEATH(view.release(segment.segment), "release of a segment that is in use");
     segment.deallocate(ptr, 96, size_96);
     view.release(segment.segment);
     EXPECT_ASSERT(view.release(segment.segment), "the segment is already released");
-
-    // freed by another thread and by the owner thread, whatever slot it belongs to
-    segment = {view.acquire(size_96)};
-    std::vector<void*> ptrs;
-    for (uint32 i = 0; i < conf_retire_slots; i++) {
-        ptrs.push_back(segment.allocate(96));
-    }
-    auto free_twice = [&](void* chunk) {
-        (void)retire_chunk(view, chunk, 96, size_96);
-        for (void* ptr : ptrs) {
-            segment.deallocate(ptr, 96, size_96);
-        }
-        view.release(segment.segment);
-    };
-    for (void* chunk : ptrs) {
-        EXPECT_ASSERT(free_twice(chunk), "more chunks are freed than allocated");
-    }
 }
 
 TEST(SegmentPoolDeathTest, UnusedMemoryIsPoisoned) {
@@ -708,39 +631,29 @@ TEST(SegmentPoolDeathTest, UnusedMemoryIsPoisoned) {
         SegmentPoolChunk chunk{&root, small};
         SegmentPoolView view = chunk.view();
         volatile char* memory = chunk.memory;
-        EXPECT_DEATH(memory[small_handles] = 1, "use-after-poison");
+        EXPECT_DEATH(memory[2048] = 1, "use-after-poison");
         EXPECT_DEATH(memory[7 * 4096] = 1, "use-after-poison");
         SegmentChunkPoolView segment{view.acquire(size_96)};
-        constexpr uint64 first = small_first_96 * 96;
-        EXPECT_DEATH(memory[first] = 1, "use-after-poison");
-        const std::vector<void*> ptrs = allocate_for_one_slot(segment, 2, 96);
-        void* a = ptrs[0];
-        void* b = ptrs[1];
-        memory[first] = 1;
+        EXPECT_DEATH(memory[22 * 96] = 1, "use-after-poison");
+        void* a = segment.allocate(96);
+        void* b = segment.allocate(96);
+        memory[22 * 96] = 1;
         (void)retire_chunk(view, a, 96, size_96);
         (void)retire_chunk(view, b, 96, size_96);
         // the owner reads the links
         EXPECT_EQ(load_chunk_link(b), a);
-        EXPECT_DEATH(memory[first + 8] = 1, "use-after-poison");
-        EXPECT_DEATH(memory[first + 95] = 1, "use-after-poison");
-        RetireSlot* slot = reclaim_slot(view);
-        SegmentChunkPool* retired = view.segment_of(slot);
-        EXPECT_EQ(reclaim_chunks({retired}, slot), 2u);
-        for (uint32 i = 0; i < 2 * conf_retire_slots; i++) {
-            void* ptr = retired->range.chunk(small_first_96 + i);
-            if (ptr != a && ptr != b) {
-                segment.deallocate(ptr, 96, size_96);
-            }
-        }
+        EXPECT_DEATH(memory[22 * 96 + 8] = 1, "use-after-poison");
+        EXPECT_DEATH(memory[22 * 96 + 95] = 1, "use-after-poison");
+        SegmentChunkPool* retired = reclaim_segments(view).pop();
+        EXPECT_EQ(reclaim_chunks({retired}), 2u);
         // links of the previous size are poisoned
         view.release(retired);
         segment = {view.acquire(size_1024)};
-        EXPECT_DEATH(memory[first] = 1, "use-after-poison");
-        constexpr uint64 first_1024 = align(small_handles, 1024);
-        EXPECT_EQ(segment.allocate(1024), chunk.memory + first_1024);
-        memory[first_1024] = 1;
-        memory[first_1024 + 1023] = 1;
-        EXPECT_DEATH(memory[first_1024 + 1024] = 1, "use-after-poison");
+        EXPECT_DEATH(memory[22 * 96] = 1, "use-after-poison");
+        EXPECT_EQ(segment.allocate(1024), chunk.memory + 2048);
+        memory[2048] = 1;
+        memory[3071] = 1;
+        EXPECT_DEATH(memory[3072] = 1, "use-after-poison");
     }
 }
 
@@ -774,9 +687,7 @@ TEST(SegmentPool, ShadowIsUpdatedBeforeMemoryIsGivenBack) {
             retire ? (void)retire_chunk(pool, ptr, 80, size_96) : segment.deallocate(ptr, 80, size_96);
             return true;
         };
-        auto given_back = [&] {
-            return segment.segment->free || std::ranges::any_of(segment.segment->slots, [](RetireSlot& slot) { return slot.retired.raw; });
-        };
+        auto given_back = [&] { return segment.segment->free || segment.segment->retired.raw; };
         uint64 num_steps = 0;
         uint64 num_steps_between = 0;
         uint64 num_violations = 0;

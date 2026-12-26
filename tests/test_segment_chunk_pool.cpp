@@ -110,10 +110,8 @@ TEST(SegmentChunkPool, Create) {
     EXPECT_EQ(segment.view.num_used(), 0u);
     EXPECT_TRUE(segment.view.empty());
     EXPECT_FALSE(segment.view.full());
-    for (const RetireSlot& slot : segment.handle.slots) {
-        EXPECT_EQ(slot.retired.raw, 0u);
-        EXPECT_EQ(slot.next_retired, nullptr);
-    }
+    EXPECT_EQ(segment.handle.retired.raw, 0u);
+    EXPECT_EQ(segment.handle.next_retired, nullptr);
     EXPECT_EQ(segment.handle.list_entry.next, nullptr);
 }
 
