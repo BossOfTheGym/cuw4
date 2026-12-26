@@ -203,6 +203,13 @@ final numbers are measured.
 - Direct retire against `simple`, repeated by the coordinator, ns: `small-fan-out` 2 / 4 / 12 threads 55 / 69 / 264 -> 54 / 168 / 736, `small-pipe` 42 / 46 (2 / 12) -> 41 / 44,
   `small-exchange` 12 threads 288 -> 307, `thread-churn` 12 threads 343 -> 368. The short pause of a reclaim there comes from its limit, not from the shorter chain.
 - Not verified yet: `small-random-big-heap` (handles that compete for the same sets of the cache), `[pool]` limits of 14, long stress runs (`CUW4_TEST_SCALE`).
+- After the tuning, repeated by the coordinator, ns, master / `simple` / tuned / glibc: 1 thread `small-random` 22.9 / 34.5 / 24.1 / 22.7, `small-lifo` 16.5 / 23.6 / 16.7 / 25.7,
+  `small-pair` 17.3 / 22.1 / 16.9 / 12.0; 12 threads `small-random` 203 / 37.7 / 26.7 / 25.4, `small-lifetimes` 198 / 28.9 / 21.4 / 19.0, `thread-churn` 292 / 342 / 267 / 410,
+  `small-exchange` 232 / 281 / 188 / 116; `small-fan-out` 2 / 4 / 12 threads 24.0 / 53.2 / 33.2 / 269, 104 / 67.5 / 53.7 / 550, 376 / 263 / 273 / 4016.
+  Longest pause, a million objects of 16 B - 1 KiB, ms, master / `simple` / tuned: 0.6 / 37 / 0.9. `shrink` 96 MiB after trim 72 / 46 / 28 / 46.
+- `small-pipe` got slower, 2 / 12 threads: master 39.8 / 45.2, `simple` 42.4 / 45.3, tuned 54.3 / 61.3. The queue of the benchmark is always full now and its two threads fight for one
+  place. If the producer waits until a half of it is free: 12.9 / 14.2, 41.8 / 45.0, 21.2 / 23.0. Both kinds belong to the comparison.
+- `retired_period` is 256 instead of 64 in the tuned branch, for arenas too. `master` is measured with 64 above. The owner has to agree.
 - `max_size_log2` 12 against 14: with 12 objects above 4 KiB stay on arenas, they have 80 % of the bytes of `moderate-random`.
 - The number that shows if pools work: lines from memory per object of `small-random` with 12 threads, 4.6 now, 0.1 in glibc.
 - `moderate-random` is at the edge of L3, so anything else that runs on the machine changes it up to 5 times. 4 threads on one L3 and on two are different experiments:
@@ -235,5 +242,5 @@ final numbers are measured.
 | 14-pools-simple | done, not merged: `experiment/pools-simple` |
 | 15-pools-grouped | done, not merged: `experiment/pools-grouped`; gives back less memory than `simple`, same speed |
 | 15-pools-direct-retire | done, not merged: `experiment/pools-direct-retire`; much slower if several threads free into one chunk |
-| 16-pools-tuning | in progress |
+| 16-pools-tuning | done, not merged: `experiment/pools-tuning`; faster than `simple` everywhere except `small-pipe` and `small-fan-out` with 12 threads |
 | 16-pools-comparison | not started |
