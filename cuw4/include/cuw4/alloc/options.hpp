@@ -35,6 +35,7 @@ namespace cuw4 {
         uint64 retired_period{conf_default_reclaim_retired_period};
         uint64 dead_period{conf_default_reclaim_dead_period};
         uint64 max_arenas_per_reclaim{conf_default_reclaim_max_arenas_per_reclaim};
+        uint64 max_allocations_per_reclaim{conf_default_reclaim_max_allocations_per_reclaim};
     };
 
     // [rca_huge]

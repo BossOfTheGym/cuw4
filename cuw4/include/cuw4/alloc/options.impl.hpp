@@ -24,6 +24,7 @@ namespace cuw4 {
         visit("reclaim", "retired_period", options.reclaim.retired_period);
         visit("reclaim", "dead_period", options.reclaim.dead_period);
         visit("reclaim", "max_arenas_per_reclaim", options.reclaim.max_arenas_per_reclaim);
+        visit("reclaim", "max_allocations_per_reclaim", options.reclaim.max_allocations_per_reclaim);
 
         visit("rca", "region_size_log2", options.rca.region_size_log2);
         visit("rca", "min_chunk_size_log2", options.rca.min_chunk_size_log2);
@@ -119,7 +120,7 @@ namespace cuw4 {
     }
 
     constexpr const char* reclaim_options_error_(const ReclaimOptions& reclaim) {
-        if (!reclaim.retired_period || !reclaim.dead_period || !reclaim.max_arenas_per_reclaim) {
+        if (!reclaim.retired_period || !reclaim.dead_period || !reclaim.max_arenas_per_reclaim || !reclaim.max_allocations_per_reclaim) {
             return "values must be positive";
         }
         return nullptr;

@@ -85,6 +85,7 @@ namespace cuw4 {
     inline constexpr uint64 conf_default_reclaim_retired_period = CUW4_RECLAIM_RETIRED_PERIOD;
     inline constexpr uint64 conf_default_reclaim_dead_period = CUW4_RECLAIM_DEAD_PERIOD;
     inline constexpr uint64 conf_default_reclaim_max_arenas_per_reclaim = CUW4_RECLAIM_MAX_ARENAS_PER_RECLAIM;
+    inline constexpr uint64 conf_default_reclaim_max_allocations_per_reclaim = CUW4_RECLAIM_MAX_ALLOCATIONS_PER_RECLAIM;
 
     inline constexpr uint64 conf_default_rca_region_size_log2 = CUW4_RCA_REGION_SIZE_LOG2;
     inline constexpr uint64 conf_default_rca_min_chunk_size_log2 = CUW4_RCA_MIN_CHUNK_SIZE_LOG2;

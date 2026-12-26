@@ -66,6 +66,7 @@ rejected "defaults of [allocator]" ALLOCATOR_MAX_ALIGNMENT_LOG2=15
 rejected "defaults of [allocator]" ALLOCATOR_CACHE_SIZE_LOG2=31
 rejected "defaults of [allocator]" ALLOCATOR_MAX_CACHED_CHUNK_SIZE_LOG2=31
 rejected "defaults of [reclaim]" RECLAIM_RETIRED_PERIOD=0
+rejected "defaults of [reclaim]" RECLAIM_MAX_ALLOCATIONS_PER_RECLAIM=0
 rejected "defaults of [rca]" RCA_SPLITS_LOG2=5
 rejected "defaults of [rca]" RCA_REGION_SIZE_LOG2=9999999999999999999
 rejected "defaults of [rca_huge]" RCA_HUGE_PAGE_SIZE_LOG2=31

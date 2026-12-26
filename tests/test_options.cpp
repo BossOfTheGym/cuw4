@@ -101,6 +101,7 @@ namespace {
         "reclaim/retired_period = 64",
         "reclaim/dead_period = 1024",
         "reclaim/max_arenas_per_reclaim = 64",
+        "reclaim/max_allocations_per_reclaim = 1024",
         "rca/region_size_log2 = 36",
         "rca/min_chunk_size_log2 = 21",
         "rca/max_chunk_size_log2 = 26",
@@ -169,7 +170,7 @@ TEST(Options, EveryKeyIsParsed) {
     expect_valid(
         "[allocator]\nheap_sharing = shared\nmax_threads = 7\nsize_cutoff_log2 = 10\nmax_alignment_log2 = 16\n"
         "cache_size_log2 = 0\nmax_cached_chunk_size_log2 = 20\n"
-        "[reclaim]\nretired_period = 1\ndead_period = 2\nmax_arenas_per_reclaim = 3\n"
+        "[reclaim]\nretired_period = 1\ndead_period = 2\nmax_arenas_per_reclaim = 3\nmax_allocations_per_reclaim = 4\n"
         "[rca]\nregion_size_log2 = 30\nmin_chunk_size_log2 = 16\nmax_chunk_size_log2 = 22\nsplits_log2 = 3\nretain = on\n"
         "[rca_huge]\nenabled = on\npage_size_log2 = 21\nregion_size_log2 = 35\nmin_chunk_size_log2 = 25\n"
         "max_chunk_size_log2 = 28\nsplits_log2 = 1\nretain = off\n"
@@ -177,7 +178,7 @@ TEST(Options, EveryKeyIsParsed) {
         "[diagnostics]\nalloc_shadow = on\nchunk_shadow = on\n",
         [](AllocatorOptions& options) {
             options.allocator = {HeapSharing::Shared, 7, 10, 16, 0, 20};
-            options.reclaim = {1, 2, 3};
+            options.reclaim = {1, 2, 3, 4};
             options.rca = {30, 16, 22, 3, 12, true};
             options.rca_huge = {true, {35, 25, 28, 1, 21, false}};
             options.pool = {14, 13, 16};
@@ -256,7 +257,7 @@ TEST(Options, InvalidAllocatorSection) {
 }
 
 TEST(Options, InvalidReclaimSection) {
-    for (std::string key : {"retired_period", "dead_period", "max_arenas_per_reclaim"}) {
+    for (std::string key : {"retired_period", "dead_period", "max_arenas_per_reclaim", "max_allocations_per_reclaim"}) {
         expect_invalid("reclaim", key + " = 0", "values must be positive");
     }
 }
