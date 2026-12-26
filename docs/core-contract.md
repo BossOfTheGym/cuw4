@@ -27,6 +27,11 @@ may be about to retire memory to it.
 the previous state. If the arena was not retired yet, the caller must put it into the list of its owner. Otherwise the
 owner may already have released it. Read the address of the owner before `retire`.
 
+**A retired amount is never zero.** The arena is retired if its word is not zero, there is no separate flag, so one
+atomic addition is enough for a free by another thread. An amount of zero would leave the arena "not retired", therefore
+it aborts. A list of retired arenas still needs a flag and a loop, see
+[retire_reclaim.hpp](../cuw4/include/cuw4/core/retire_reclaim.hpp).
+
 **What was passed to allocate is passed to free.** An arena does not store sizes of allocations. Without diagnostics it
 only checks that the memory is inside of the used part, is aligned to 32, and that no more was freed than allocated.
 

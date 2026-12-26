@@ -47,8 +47,8 @@ namespace cuw4 {
     struct alignas(conf_cacheline) FastArena {
         // Read-mostly, used by all threads. The range is immutable.
         ChunkHeader header{};
-        RetireReclaimPtr retired{};  // atomic, amount of bytes
-        FastArena* next_retired{};   // belongs to whoever retires or reclaims the arena, protected by the retired flag
+        RetireReclaimPtr retired{};  // atomic, amount of bytes, the arena is retired if it is not zero
+        FastArena* next_retired{};   // belongs to whoever retires or reclaims the arena, protected by `retired`
         FastArenaRange shared_range{};
 
         // Volatile, used by the owner thread only. It has its own copy of the range, so allocations from the arena do not
