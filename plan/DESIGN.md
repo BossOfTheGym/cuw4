@@ -27,7 +27,7 @@ A layer may include only layers above it in this list.
 | base | `cuw4/include/cuw4/base` | types, config, macros, bits, pointers, list, bitmap, raw io |
 | sys | `.../sys` | vmem, huge pages, file reading, robust lock |
 | atomic | `.../atomic` | lock-free lists and stacks, relaxed counters |
-| core | `.../core` | chunk header, retire-reclaim, allocation shadow, fast arena, rca, chunk shadow, slot pool, graveyard |
+| core | `.../core` | chunk header, retire-reclaim, allocation shadow, fast arena, segment pools, rca, chunk shadow, slot pool, graveyard |
 | arena | `.../arena` | arena stores (list, step-split bins) and the arena allocator template |
 | alloc | `.../alloc` | options, stats, tla, allocator, glue views |
 | api | `.../cuw4.hpp`, `cuw4/src` | process state, thread guard, fork handlers, public C interface |
@@ -78,6 +78,7 @@ Only the api layer has global state and `.cpp` files. Everything else is header-
 - An invalid value is an error: the format is checked by cmake, limits of constants by `conf.hpp`, limits of defaults by the functions that also
   validate the config file (`static_assert` in `options.impl.hpp`).
 - The defaults of `[allocator]` must fit any valid rca, so `size_cutoff_log2` and `max_alignment_log2` do not exceed `conf_min_chunk_size_log2`.
+  The defaults of `[pool]` must fit only the defaults of the other sections.
 - The installed `cuw4.conf` shows the defaults of the build.
 - Tests: the config `custom` of `scripts/test_matrix.sh` runs everything with other values, `tests/check_build_config.sh` tries invalid ones.
 
@@ -138,6 +139,12 @@ bool vmem_populate(void* ptr, uint64 size); // MADV_POPULATE_WRITE: lack of huge
 `ChunkHeader`: owner pointer + 6-bit type, first field of every chunk handle. Written before the chunk is published, immutable
 while it is live, so reads are not atomic. Keep this contract in the comment.
 
+### chunk handle, `core/chunk_handle.hpp`
+
+`ChunkHandle {header, retired, next_retired}` is the first field of every handle, now of `FastArena` and `SegmentPool`. So the tla has one list of retired
+chunks of all kinds, the type in the header tells what a chunk is. `ChunkRetireOps` links them in `retire_ptr`, `RetiredChunks { ChunkHandle* head; pop(); }`
+is the list taken from the root. What the word of the handle itself holds is up to the kind.
+
 ### retire-reclaim, `core/retire_reclaim.hpp`
 
 Port of cuw3 with one flag (`retired`). `RetireReclaimPtr` = 64-bit word, `RetireReclaimView { RetireReclaimPtr* entry; }`:
@@ -155,7 +162,7 @@ Rewrite the explanation from cuw3: short, structured, complete.
 
 ### fast arena, `core/fast_arena.hpp`
 
-`FastArena` is 128 bytes and lives in the chunk handle. Read-mostly cacheline: header, retire word, next retired, range.
+`FastArena` is 128 bytes and lives in the chunk handle. Read-mostly cacheline: common beginning, range.
 Volatile cacheline: list entry, `top`, `freed`, range. The range (memory, size, records of the shadow, nullptr when diagnostics are off) is
 immutable and stored twice, so the owner and the threads that retire memory do not share a cacheline.
 
@@ -174,8 +181,6 @@ bool empty() const;                            // top == 0
 uint64 remaining() const;
 ```
 
-`FastArenaRetireOps` links arenas in `retire_ptr`, `RetiredArenas { FastArena* head; pop(); }` is the list taken from the root.
-
 - Sizes are rounded up to `conf_min_alignment` inside. `top` is always a multiple of it.
 - Alignment padding goes to `freed`. `freed <= top` is a critical check.
 - asan: the memory is poisoned on creation and on free, unpoisoned on allocation.
@@ -184,7 +189,7 @@ uint64 remaining() const;
 
 ### allocation shadow, `core/alloc_shadow.hpp`
 
-One table for a chunk, the same for everybody who divides chunks: arenas and batches now, pools later. It knows nothing about them.
+One table for a chunk, the same for everybody who divides chunks: arenas, batches and segments. It knows nothing about them.
 
 ```cpp
 struct AllocRecord { uint32 size; AllocState state; };        // 8 bytes, AllocState { NeverUsed, Freed, InUse }, NeverUsed is zero
@@ -206,6 +211,68 @@ struct AllocShadowView {                                      // a pair of point
 - **The table is never reset.** An arena is reset, a segment changes its size and a chunk changes its user only when nothing in it is in use.
   So no old record can be taken for a live allocation. Only the message may be inexact: "double free" instead of "invalid free".
 - `memory` is always the beginning of the chunk, also if a part of the chunk is taken by handles: their records are never used.
+
+### segment pools
+
+Memory of a single allocation is reused. Only the parts below are built, nothing in the allocator uses them yet: `PoolAllocator` and what is left to do is in
+`DESIGN_POOLS.md`.
+
+| name | what |
+| --- | --- |
+| chunk of the rca | what `RegionChunkAllocator` gives |
+| segment | part of it of a fixed size, `segment_size_log2` (18) |
+| chunk (of a pool) | one allocation |
+| `SegmentPool` | handle of a chunk of the rca, 128 bytes, in the usual place outside of the chunk |
+| `SegmentChunkPool` | handle of a segment, 128 bytes, at the beginning of the chunk of the rca |
+
+    root (tla) <- segment pool <- segment <- chunk
+
+**Sizes, `core/pool_size.hpp`.** Two sets with separate limits, up to 16 sizes in each:
+
+    size      = (half ? 3 : 1) << shift,    shift = 5 ... 20
+    alignment = 1 << shift
+    powers of two: 32, 64, 128, ...         half-steps: 96, 192, 384, ...
+
+- There is no size 48: its natural alignment is 16, less than the minimum. Sizes from 33 to 64 bytes go to 64.
+- `PoolSize` is one byte, the index: 0 - 15 powers of two, 16 - 31 half-steps, 32 is "no size".
+- `PoolConfig::find(size, alignment)`: the smallest size of both sets that is suitable for both arguments, empty if there is none. No search: let `1 << k` be the
+  least suitable power of two, the only half-step that can be better is `3 << (k - 2)`. If powers of two are over, the half-steps `3 << (k - 1)` and
+  `3 << k` are left.
+- On the sizes of the benchmarks (log-uniform) rounding costs about 39 % with powers of two alone and 18 % with half-steps.
+
+**Layout, `core/segment_layout.hpp`.** Pure math.
+
+    chunk of the rca:  | handles of all segments | reserved | chunks of segment 0 ... | segment 1 | segment 2 | ...
+
+- Segment = `(ptr - chunk) >> segment_size_log2`, its handle has the same number.
+- `reserved_size` is a parameter: place behind the handles for whoever manages segments.
+- Chunks are numbered from the beginning of the segment: `address = segment + number * size`. The first number that can be used is stored in the
+  handle: 0, or the first one behind what is taken. So the formula is the same for all segments and alignment follows by itself.
+- A segment that is completely taken is never used, neither is its handle. At most one segment is taken partly, it is skipped for sizes that do not fit.
+
+**Segment, `core/segment_chunk_pool.hpp`.** Gives out chunks, knows nothing about other threads.
+
+- Shared line: retire word (list of chunks), next retired, range. Private line: list entry, free chunks, `top`, number of used chunks, a copy of the range.
+- `SegmentRange`: memory, records of the shadow, first and end number, inverse of the odd factor of the size, shift, size. It changes only while the
+  segment is empty.
+- Free chunks are linked through their own memory, 8 bytes at the beginning. Under asan the link is readable, the rest is poisoned.
+- `number = rotr32(offset * inverse, shift)`: one multiplication instead of a division. An address that is not the beginning of a chunk gives a number
+  above `end`, so one comparison with `first` and `end` verifies everything. The owner compares with `top` instead of `end`.
+- Every free also verifies that the request leads to the size of the segment. A double free without the shadow is found only if more chunks are freed than
+  are in use.
+- `allocate = take + begin_use`, `deallocate = end_use + put`. `end_use` does the checks, the shadow and the poisoning, `put` gives the chunk back. A chunk that is
+  cached somewhere else stops in between: it is freed for the shadow, but its segment counts it as used.
+
+**Segment pool, `core/segment_pool.hpp`.** Gives out segments: `acquire(PoolSize)`, `release(segment)`, `segment(ptr)`.
+
+- Shared line: common beginning, memory, records of the shadow, layout. Private line: list entry, free segments, the first segment that was never used, number of used ones.
+- Segments that were used before go first, the last released one is the first of them.
+- Handles of segments that nobody uses are zeroed: all of them when the pool is created, one when it is released. So they have no chunks and any free into them
+  is rejected, by any thread, without knowing what is in use.
+
+**Three levels, `core/segment_retire.hpp`.** `retire_chunk` retires a chunk to its segment and, if the segment was not retired, the segment to the pool. If its result is
+not `retired()` the caller retires the pool to the tla, exactly as an arena. `reclaim_segments(pool)` takes the list of segments, `reclaim_chunks(segment)` gives the chunks
+back and returns their number. The list of chunks is walked: the owner needs their number and the last one, it writes only the last one.
 
 ### rca, `core/region_specs.hpp`, `core/region_pools.hpp`, `core/region_chunk_allocator.hpp`, `core/chunk_shadow.hpp`
 
@@ -332,7 +399,7 @@ An arena that became resettable is reset. If it is the current one it stays in p
 
 `parse_config(std::string_view text, Handler&& handler)`: generic parser, calls `handler(ConfigEntry {section, key, value, line, error})`,
 `error` is not null for a malformed line. Never aborts.
-`AllocatorOptions { allocator, reclaim, rca, rca_huge { enabled, config }, diagnostics }` takes its defaults from `conf.hpp`.
+`AllocatorOptions { allocator, reclaim, rca, rca_huge { enabled, config }, pool, diagnostics }` takes its defaults from `conf.hpp`.
 `load_options(const char* path)`, `load_options_from_environment()`. An unknown key or a bad value produces a warning with
 the line number and keeps the default. `validate_options` is per section: an invalid section falls back to its defaults with a warning.
 `visit_options` is the only list of keys. Limits are described in `cuw4.conf`. `size_cutoff_log2` and `max_alignment_log2` never exceed
@@ -344,7 +411,13 @@ the smallest chunk size of the enabled rcas.
 | `[reclaim]` | `retired_period` (64), `dead_period` (1024), `max_arenas_per_reclaim` (64) |
 | `[rca]` | `region_size_log2` (36), `min_chunk_size_log2` (21), `max_chunk_size_log2` (26), `splits_log2` (4), `retain` (off) |
 | `[rca_huge]` | `enabled` (off), `page_size_log2` (30), `region_size_log2` (36), `min_chunk_size_log2` (30), `max_chunk_size_log2` (30), `splits_log2` (0), `retain` (on) |
+| `[pool]` | `max_size_log2` (12), `max_half_size_log2` (12), `segment_size_log2` (18) |
 | `[diagnostics]` | `alloc_shadow` (off), `chunk_shadow` (off) |
+
+`[pool]`: a limit is a power of two that sizes of the set do not exceed, so 12 is up to 4 KiB and up to 3 KiB. 0 turns the set off, both zeros turn pools off.
+A segment is not less than the greatest size and `max_alignment_log2`, not greater than the smallest chunk of `[rca]`, and every chunk has a segment for every size.
+The section depends on two others, so its defaults may not fit them (chunks of `[rca]` less than 256 KiB, alignment above it). Then pools are
+turned off with a warning.
 
 Environment variable: `conf_config_variable`, `CUW4_CONFIG` (read with `secure_getenv`).
 `page_size_log2`: 12 regular, 21 transparent huge pages, other values hugetlb.

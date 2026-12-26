@@ -27,7 +27,9 @@ Spaces around `=` are required. Names that end with `_log2` are powers of two: `
 Mistakes are never fatal. They are reported to stderr:
 
 - a malformed line, an unknown key or a value that cannot be parsed is ignored;
-- if values of a section are out of limits or contradict each other, the whole section is replaced by its defaults.
+- if values of a section are out of limits or contradict each other, the whole section is replaced by its defaults;
+- if `[pool]` does not fit `[rca]` and `[allocator]`, and its defaults do not fit them either, pools are turned off. This
+  happens to a config without `[pool]` if chunks are smaller than 256 KiB: set `segment_size_log2` too.
 
 ```
 cuw4: warning: bad.conf:3: malformed line, expected key = value
@@ -40,7 +42,7 @@ cuw4: warning: options: section [allocator] is replaced by its defaults: max_thr
 | --- | --- |
 | share the heap with forked children | `[allocator] heap_sharing = shared` |
 | allocations bigger than 64 MiB | `[rca] max_chunk_size_log2`, up to 30 (1 GiB) |
-| alignment greater than 4096 | `[allocator] max_alignment_log2`, up to the smallest chunk |
+| alignment greater than 4096 | `[allocator] max_alignment_log2`, up to the smallest chunk, above 256 KiB also `[pool] segment_size_log2` |
 | more threads | `[allocator] max_threads` |
 | less reserved address space | `[rca] region_size_log2` |
 | more memory in chunks of one size | `[rca] region_size_log2`, up to 42 |

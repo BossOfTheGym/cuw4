@@ -49,6 +49,7 @@ the contract, `file.impl.hpp` contains definitions.
 | question | header |
 | --- | --- |
 | how memory is divided inside of a chunk | [fast_arena.hpp](../cuw4/include/cuw4/core/fast_arena.hpp) |
+| how a chunk is divided into segments of equal allocations, not used by the allocator yet | [segment_pool.hpp](../cuw4/include/cuw4/core/segment_pool.hpp), [segment_chunk_pool.hpp](../cuw4/include/cuw4/core/segment_chunk_pool.hpp) |
 | how memory returns to its owner | [retire_reclaim.hpp](../cuw4/include/cuw4/core/retire_reclaim.hpp) |
 | how chunks are given out | [region_chunk_allocator.hpp](../cuw4/include/cuw4/core/region_chunk_allocator.hpp) |
 | how an arena is selected | [arena_store.hpp](../cuw4/include/cuw4/arena/arena_store.hpp), [arena_list.hpp](../cuw4/include/cuw4/arena/arena_list.hpp), [step_split_bins.hpp](../cuw4/include/cuw4/arena/step_split_bins.hpp) |
