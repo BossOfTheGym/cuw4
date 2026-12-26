@@ -161,12 +161,17 @@ in the memory scenarios.
 Branch `stage/13-pools`, **not merged into `master`**. The common part of "Pools": sizes, `SegmentChunkPool`, `SegmentPool`, common beginning of chunk handles,
 retire and reclaim through three levels, options. Tests of the components, also exhaustive ones for sizes and layout.
 
-### 14-pools-simple, 14-pools-grouped
-In parallel, branches `experiment/pools-simple` and `experiment/pools-grouped` from `stage/13-pools`. `PoolAllocator` in both variants, `list_internal` in the
-second one, connection to the tla. Full test matrix. Not merged.
+### 14-pools-simple
+Branch `experiment/pools-simple` from `stage/13-pools`. `PoolAllocator` of the variant `simple` and everything that all variants share: connection to the tla, caches,
+statistics, tests of the allocator with pools. Full test matrix. Not merged.
 
-### 15-pools-direct-retire
-Branch `experiment/pools-direct-retire` from `experiment/pools-simple`. Section "Direct retire" of `DESIGN_POOLS.md`. Tests: chunks of different segments and sizes
+### 15-pools-grouped, 15-pools-direct-retire
+In parallel after 14-pools-simple, both branches from `experiment/pools-simple`, so the connection to the tla is written once and the variants differ only in what
+is compared. Not merged.
+
+`experiment/pools-grouped`: `list_internal` and `PoolAllocator` of the variant `grouped`. Full test matrix.
+
+`experiment/pools-direct-retire`: Section "Direct retire" of `DESIGN_POOLS.md`. Tests: chunks of different segments and sizes
 in one list, a reclaim that stops in the middle of a list, a segment that becomes empty there. Full test matrix. Not merged.
 
 ### 16-pools-comparison
@@ -177,6 +182,8 @@ Profile as in 10-perf: which of the problems found there are gone, are there new
 A report with a recommendation in `docs/` of the branches. **The owner chooses the variant**, then it is merged, docs are updated and
 final numbers are measured.
 - `scripts/compare/` in the branch `experiment/chunk-order`: alternating runs of several builds, ns, cycles and instructions per object, memory.
+- One library file can be 5 % slower than its own copy in every run, probably because of its physical pages: compare medians over several copies of every library,
+  `speed.py` uses one file per build.
 - `max_size_log2` 12 against 14: with 12 objects above 4 KiB stay on arenas, they have 80 % of the bytes of `moderate-random`.
 - The number that shows if pools work: lines from memory per object of `small-random` with 12 threads, 4.6 now, 0.1 in glibc.
 - `moderate-random` is at the edge of L3, so anything else that runs on the machine changes it up to 5 times. 4 threads on one L3 and on two are different experiments:
@@ -205,7 +212,7 @@ final numbers are measured.
 | 11-shadow | done |
 | 12-batch | done |
 | 12-chunk-order | done, not merged: no gain, `experiment/chunk-order` |
-| 13-pools | in progress |
-| 14-pools-simple, 14-pools-grouped | not started |
-| 15-pools-direct-retire | not started |
+| 13-pools | done, not merged: `stage/13-pools` |
+| 14-pools-simple | in progress |
+| 15-pools-grouped, 15-pools-direct-retire | not started |
 | 16-pools-comparison | not started |
