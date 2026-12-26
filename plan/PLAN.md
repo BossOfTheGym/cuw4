@@ -217,11 +217,9 @@ its position. Only pools, arenas have `fetch_add`.
 ### 16-pools-comparison
 After all stages 17. The owner has chosen `simple` with the chain chunk - segment - segment pool - tla, `grouped` and direct retire are dropped, their branches stay.
 Runs alone on the machine. `master`, the chosen pools, glibc, tcmalloc, tbbmalloc: all scenarios, the new ones included; powers of two alone against both sets;
-risks from `DESIGN_POOLS.md`. Direct retire against `simple`: `small-pipe`,
-`small-exchange`, `small-fan-out`, the longest pause of a reclaim. If it wins it is moved to the chosen variant.
-Profile as in 10-perf: which of the problems found there are gone, are there new ones.
-A report with a recommendation in `docs/` of the branches. **The owner chooses the variant**, then it is merged, docs are updated and
-final numbers are measured.
+risks from `DESIGN_POOLS.md`.
+Profile as in 10-perf, `docs/perf-protocol.md`: which of the problems found there are gone, are there new ones.
+After it the pools are merged if the owner agrees, docs are updated and final numbers are measured.
 - `scripts/compare/` in the branch `experiment/chunk-order`: alternating runs of several builds, ns, cycles and instructions per object, memory.
 - One library file can be 5 % slower than its own copy in every run, probably because of its physical pages: compare medians over several copies of every library,
   `speed.py` uses one file per build.
