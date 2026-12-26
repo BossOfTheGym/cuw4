@@ -174,6 +174,8 @@ the code are not in the repository and passed no tests, only the benchmarks.
   and no flag is needed. `small-fan-out` 106 -> 56 with 4 threads, 388 -> 199 with 12, `small-pipe` with 12 37 -> 20,
   `small-exchange` with 12 224 -> 206 (one round of two, the other one was disturbed). No difference in one thread. Good for
   arenas only, a list of chunks cannot do this.
+  **Done**, then the word was moved away from the owner to its own cacheline: `small-fan-out` 107 -> 58 -> 40 with 4 threads on one
+  L3, 362 -> 196 -> 129 with 12, `small-exchange` with 12 231 -> 218 -> 168. The numbers in the tables above are from before.
 - **Smaller chunks**, `min_chunk_size_log2 = 18`, `max_chunk_size_log2 = 25`: `moderate-random` 1097 -> 311 with 4 threads, 3757
   -> 707 with 12, `small-pipe` 35 -> 21 with 12, `small-exchange` 225 -> 184. A thread walks over 15 MiB instead of 26. No gain
   in `small-random` with many threads, `mixed-random` and `medium-random-written`. The price is 10 - 13 % with one thread, there

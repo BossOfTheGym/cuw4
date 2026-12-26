@@ -276,5 +276,5 @@ After it the pools are merged if the owner agrees, docs are updated and final nu
 | 17-arena-fetch-add | done, merged: `small-fan-out` 107 -> 58 ns with 4 threads on one L3, 108 -> 89 on two, 362 -> 196 with 12; one thread is the same |
 | 17-pools-limit | done, not merged: `experiment/pools-limit`, the limit is 16 KiB; 256 KiB is a question for the owner |
 | 17-pools-split-retire | in progress |
-| 18-arena-retire-line | in progress: `experiment/arena-retire-line`, the retire word of an arena in its own cacheline |
+| 18-arena-retire-line | done, merged: the retire word of an arena in its own cacheline, a handle takes 192 bytes; `small-fan-out` 58 -> 40 ns with 4 threads, 196 -> 129 with 12, `small-exchange` 217 -> 168; one thread and a single freeing thread are the same |
 | 16-pools-comparison | not started, after 17 |
