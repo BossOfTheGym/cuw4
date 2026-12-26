@@ -285,6 +285,25 @@ objects of 16 B - 1 KiB, 63 of 64 are freed soon, the others are never freed
 - With `retain = on` memory never returns to the system, even after a trim.
 - cuw4 needs less memory than cuw3 everywhere except for `lifetimes` without categories, where they are equal.
 
+## Order of chunks
+
+`[allocator] chunk_order`, measured separately on 2026-12-26 with 32 bytes as the minimum size. **It changes almost nothing**: memory of an
+arena is not reused piece by piece, so the order decides only who gets the rest of an arena that could not serve some request. In
+`small-replacement` such rests served 23 KiB of 1.3 GiB, in `mixed-replacement` 23 MiB of 1.3 GiB.
+
+| MiB, peak / after trim | none | small_first | big_first |
+| :--- | ---: | ---: | ---: |
+| small-replacement | 824 / 780 | 824 / 780 | 824 / 780 |
+| moderate-replacement | 536 / 450 | 536 / 450 | 536 / 450 |
+| mixed-replacement | 328 / 318 | 328 / 306 | 336 / 308 |
+| mixed-replacement, 256 MiB are live | 1640 / 1562 | 1640 / 1578 | 1640 / 1540 |
+| waves | 224 / 182 | 224 / 182 | 224 / 182 |
+| lifetimes, 16 MiB are live | 1092 / 1092 | 1092 / 1092 | 1092 / 1092 |
+
+Speed differs by at most 1 % in `small-random`, `medium-random`, `medium-random-written`, `mixed-random` and `mixed-exchange`. The exception is
+`large-random`, where the kernel takes most of the time: `small_first` is 11 % faster with one thread, 12 % with two and 1 % with four, but 7 %
+slower with `cache_size_log2 = 27`.
+
 ## How to choose a config
 
 | the program | config |

@@ -46,7 +46,7 @@ cuw4: warning: options: section [allocator] is replaced by its defaults: max_thr
 | more memory in chunks of one size | `[rca] region_size_log2`, up to 42 |
 | less memory kept by threads | `[allocator] cache_size_log2`, zero turns the cache off, see [benchmarks](benchmarks.md) for the price |
 | big chunks not kept by threads | `[allocator] max_cached_chunk_size_log2` |
-| small or big chunks are used up first | `[allocator] chunk_order` |
+| small or big chunks are used up first | `[allocator] chunk_order`, see [benchmarks](benchmarks.md#order-of-chunks) for the effect |
 | memory freed by other threads comes back sooner | `[reclaim] retired_period` |
 | find an error in the program | `[diagnostics]`, see [diagnostics](diagnostics.md) |
 
