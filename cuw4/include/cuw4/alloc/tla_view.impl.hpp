@@ -234,7 +234,7 @@ namespace cuw4 {
         tla->postponed = {retired.reclaim().ptr<ChunkHandle>()};
         num_reclaimed += reclaim_postponed_(max_arenas - num_reclaimed);
         // every arena is counted at most once: the next list is taken only when this one is over
-        for (ChunkHandle* chunk = tla->postponed.head; chunk; chunk = chunk->next_retired) {
+        for (ChunkHandle* chunk = tla->postponed.head; chunk; chunk = chunk->next_retired()) {
             counter_add(tla->stats.memory.postponed_arenas, 1);
         }
         return num_reclaimed;

@@ -129,7 +129,7 @@ TEST(SegmentChunkPool, CreateFailure) {
     };
     EXPECT_TRUE(create([](SegmentChunkPoolConfig&) {}));
     EXPECT_FALSE(SegmentChunkPoolView::create({}, valid));
-    EXPECT_FALSE(SegmentChunkPoolView::create({handle, 127}, valid));
+    EXPECT_FALSE(SegmentChunkPoolView::create({handle, conf_segment_handle_size - 1}, valid));
     EXPECT_FALSE(SegmentChunkPoolView::create({handle + 32, conf_segment_handle_size}, valid));
     EXPECT_FALSE(create([](SegmentChunkPoolConfig& config) { config.memory = nullptr; }));
     EXPECT_FALSE(create([](SegmentChunkPoolConfig& config) { config.memory = memory + 16; }));

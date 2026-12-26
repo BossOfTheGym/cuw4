@@ -45,9 +45,8 @@ namespace cuw4 {
     };
 
     struct alignas(conf_cacheline) FastArena {
-        // Read-mostly, used by all threads. The range is immutable.
+        // Immutable while the arena is in use, read by all threads.
         ChunkHandle chunk{};
-        RetireReclaimPtr retired{}; // atomic, the amount of bytes
         FastArenaRange shared_range{};
 
         // Volatile, used by the owner thread only. It has its own copy of the range, so allocations from the arena do not
@@ -56,10 +55,18 @@ namespace cuw4 {
         uint64 top{};
         uint64 freed{};
         FastArenaRange range{};
+
+        // Volatile, used by all threads. Not in the first cacheline: every retire reads the owner before, that would be one more
+        // miss whenever several threads retire memory of the arena.
+        alignas(conf_cacheline) RetireReclaimPtr retired{}; // atomic, amount of bytes, the arena is retired if it is not zero
+        ChunkHandle* next_retired{}; // belongs to whoever retires or reclaims the arena, protected by `retired`
     };
 
     static_assert(sizeof(FastArena) == conf_handle_size && std::is_trivially_copyable_v<FastArena>);
     static_assert(offsetof(FastArena, chunk) == 0);
+    // threads that retire memory write neither to what everyone reads nor to what the owner uses
+    static_assert(offsetof(FastArena, retired) == 2 * conf_cacheline);
+    static_assert(offsetof(FastArena, next_retired) == ChunkHandle::next_retired_offset);
 
     struct FastArenaConfig {
         void* owner{};        // aligned to conf_owner_alignment

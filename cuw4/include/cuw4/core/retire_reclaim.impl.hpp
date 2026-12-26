@@ -9,17 +9,17 @@ namespace cuw4 {
     static_assert(std::atomic_ref<RetireReclaimPtr>::is_always_lock_free);
     static_assert(std::atomic_ref<RetireReclaimPtr>::required_alignment == alignof(RetireReclaimPtr));
 
-    inline RetireReclaimPtr RetireReclaimPtr::from_ptr(const void* ptr, bool retired) {
+    inline RetireReclaimPtr RetireReclaimPtr::from_ptr(const void* ptr, bool flag) {
         CUW4_ASSERT(!((uint64)ptr & retired_flag), "pointer is not aligned");
-        return {(uint64)ptr | (uint64)retired};
+        return {(uint64)ptr | (uint64)flag};
     }
 
-    inline RetireReclaimPtr RetireReclaimPtr::from_data(uint64 amount, bool retired) {
+    inline RetireReclaimPtr RetireReclaimPtr::from_data(uint64 amount, bool flag) {
         CUW4_ASSERT(amount <= ~uint64{} >> 1, "amount does not fit");
-        return {amount << 1 | (uint64)retired};
+        return {amount << 1 | (uint64)flag};
     }
 
-    // An exchange is enough for both kinds of reclaim: the flag is known to be raised and nobody else can reset it,
+    // An exchange is enough for both kinds of reclaim: the resource is known to be retired and nobody else can reset it,
     // so the new value does not depend on the old one.
     inline RetireReclaimPtr RetireReclaimView::reclaim() {
         auto old_value = std::atomic_ref{*entry}.exchange(RetireReclaimPtr::from_ptr(nullptr, true), std::memory_order_acquire);
@@ -57,9 +57,13 @@ namespace cuw4 {
         }
     }
 
-    template<class Backoff>
-    RetireReclaimPtr RetireReclaimView::retire_data(uint64 amount, Backoff&& backoff) {
-        return retire_update(backoff, [&](uint64 data) { return data + amount; });
+    // The amount is above the flag, so the flag stays as it is, whether reclaim has left it or not.
+    inline RetireReclaimPtr RetireReclaimView::retire_data(uint64 amount) {
+        CUW4_CHECK(amount, "retired amount is zero");
+        const uint64 added = RetireReclaimPtr::from_data(amount, false).raw;
+        RetireReclaimPtr old_value{std::atomic_ref{entry->raw}.fetch_add(added, std::memory_order_acq_rel)};
+        CUW4_ASSERT(added <= ~old_value.raw, "retired amount does not fit");
+        return old_value;
     }
 
     template<class Backoff, class Update>

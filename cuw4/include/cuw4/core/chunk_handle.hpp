@@ -7,19 +7,30 @@
 //         (void)root.retire_ptr(chunk, SimpleBackoff{}, ChunkRetireOps{});
 //     }
 //
-// The retire word is not a part of the beginning: what is retired depends on the kind of the handle, and so does the best place for the word.
+// Every handle has three cachelines:
+//     1. ChunkHandle and what else all threads read: every free reads the owner;
+//     2. what only the owner uses;
+//     3. the retire word and the link, written by threads that free memory of others. What the word holds depends on the kind of the handle.
 // See retire_reclaim.hpp for the rules, chunk_header.hpp for the header.
 
 #include <type_traits>
 
+#include "cuw4/base/conf.hpp"
+#include "cuw4/base/ptr.hpp"
 #include "cuw4/core/chunk_header.hpp"
 #include "cuw4/core/retire_reclaim.hpp"
 
 namespace cuw4 {
     // the first field of every handle
     struct ChunkHandle {
+        static constexpr uint64 next_retired_offset = 2 * conf_cacheline + sizeof(RetireReclaimPtr);
+
+        // Field of every handle. Belongs to whoever retires or reclaims the chunk, protected by the retired flag.
+        ChunkHandle*& next_retired() {
+            return *(ChunkHandle**)advance_ptr(this, (ptrdiff)next_retired_offset);
+        }
+
         ChunkHeader header{};
-        ChunkHandle* next_retired{}; // belongs to whoever retires or reclaims the chunk, protected by the retired flag
     };
 
     static_assert(std::is_trivially_copyable_v<ChunkHandle>);
@@ -27,7 +38,7 @@ namespace cuw4 {
     // for RetireReclaimView::retire_ptr of the owner
     struct ChunkRetireOps {
         void set_next(void* chunk, void* next) const {
-            ((ChunkHandle*)chunk)->next_retired = (ChunkHandle*)next;
+            ((ChunkHandle*)chunk)->next_retired() = (ChunkHandle*)next;
         }
     };
 
@@ -37,8 +48,8 @@ namespace cuw4 {
         ChunkHandle* pop() {
             ChunkHandle* chunk = head;
             if (chunk) {
-                head = chunk->next_retired;
-                chunk->next_retired = nullptr;
+                head = chunk->next_retired();
+                chunk->next_retired() = nullptr;
             }
             return chunk;
         }

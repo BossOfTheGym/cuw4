@@ -96,27 +96,27 @@ TEST(FastArena, Create) {
     EXPECT_TRUE(arena.view.empty());
     EXPECT_TRUE(arena.view.resettable());
     EXPECT_FALSE(arena.handle.retired.retired());
-    EXPECT_EQ(arena.handle.chunk.next_retired, nullptr);
+    EXPECT_EQ(arena.handle.next_retired, nullptr);
     EXPECT_EQ(arena.handle.list_entry.next, nullptr);
 }
 
 TEST(FastArena, CreateFailure) {
     alignas(64) char memory[256];
-    alignas(64) char handle[192];
+    alignas(conf_cacheline) char handle[conf_handle_size];
     Owner owner;
     AllocRecord records[8];
     const FastArenaConfig valid{.owner = &owner, .type = 63, .memory = memory, .memory_size = 256};
     auto create = [&](auto&& change) {
         FastArenaConfig config = valid;
         change(config);
-        bool created = !!FastArenaView::create({handle, 128}, config);
+        bool created = !!FastArenaView::create({handle, conf_handle_size}, config);
         unpoison_memory(memory, sizeof(memory));
         return created;
     };
     EXPECT_TRUE(create([](FastArenaConfig&) {}));
     EXPECT_FALSE(FastArenaView::create({}, valid));
-    EXPECT_FALSE(FastArenaView::create({handle, 127}, valid));
-    EXPECT_FALSE(FastArenaView::create({handle + 32, 128}, valid));
+    EXPECT_FALSE(FastArenaView::create({handle, conf_handle_size - 1}, valid));
+    EXPECT_FALSE(FastArenaView::create({handle + 32, conf_handle_size}, valid));
     EXPECT_FALSE(create([](FastArenaConfig& config) { config.owner = nullptr; }));
     EXPECT_FALSE(create([&](FastArenaConfig& config) { config.owner = (char*)&owner + 32; }));
     EXPECT_FALSE(create([](FastArenaConfig& config) { config.type = 64; }));
@@ -288,7 +288,7 @@ TEST(FastArena, RetiredChunks) {
 
     RetiredChunks arenas{root.reclaim().ptr<ChunkHandle>()};
     EXPECT_EQ(arenas.pop(), &b.handle.chunk);
-    EXPECT_EQ(b.handle.chunk.next_retired, nullptr);
+    EXPECT_EQ(b.handle.next_retired, nullptr);
     EXPECT_EQ(arenas.pop(), &a.handle.chunk);
     EXPECT_EQ(arenas.pop(), nullptr);
 }

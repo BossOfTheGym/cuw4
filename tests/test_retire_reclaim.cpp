@@ -27,7 +27,7 @@ namespace {
         }
 
         RetireReclaimPtr retire(uint64 amount) {
-            return view.retire_data(amount, SimpleBackoff{});
+            return view.retire_data(amount);
         }
 
         RetireReclaimPtr value{};
@@ -37,21 +37,22 @@ namespace {
 
 TEST(RetireReclaim, Value) {
     Node node;
-    for (bool retired : {false, true}) {
-        auto ptr = RetireReclaimPtr::from_ptr(&node, retired);
+    // any content means retired, the flag is needed only if there is none
+    for (bool flag : {false, true}) {
+        auto ptr = RetireReclaimPtr::from_ptr(&node, flag);
         EXPECT_EQ(ptr.ptr<Node>(), &node);
-        EXPECT_EQ(ptr.retired(), retired);
+        EXPECT_TRUE(ptr.retired());
         EXPECT_TRUE(ptr.has_content());
 
-        auto null = RetireReclaimPtr::from_ptr(nullptr, retired);
+        auto null = RetireReclaimPtr::from_ptr(nullptr, flag);
         EXPECT_EQ(null.ptr(), nullptr);
-        EXPECT_EQ(null.retired(), retired);
+        EXPECT_EQ(null.retired(), flag);
         EXPECT_FALSE(null.has_content());
 
         for (uint64 amount : {uint64{1}, uint64{1} << 40, ~uint64{} >> 1}) {
-            auto data = RetireReclaimPtr::from_data(amount, retired);
+            auto data = RetireReclaimPtr::from_data(amount, flag);
             EXPECT_EQ(data.data(), amount);
-            EXPECT_EQ(data.retired(), retired);
+            EXPECT_TRUE(data.retired());
             EXPECT_TRUE(data.has_content());
         }
     }
@@ -90,16 +91,42 @@ TEST(RetireReclaim, List) {
 
 TEST(RetireReclaim, Data) {
     Word word;
-    EXPECT_FALSE(word.retire(16).retired());
-    auto previous = word.retire(32);
+    auto previous = word.retire(16);
+    EXPECT_FALSE(previous.retired());
+    EXPECT_FALSE(previous.has_content());
+    previous = word.retire(32);
     EXPECT_TRUE(previous.retired());
     EXPECT_EQ(previous.data(), 16u);
     EXPECT_TRUE(word.view.any_retired());
 
-    EXPECT_EQ(word.view.reclaim().data(), 48u);
+    EXPECT_EQ(word.view.reclaim_reset().data(), 48u);
     EXPECT_FALSE(word.view.any_retired());
-    EXPECT_TRUE(word.retire(64).retired());
-    EXPECT_EQ(word.view.reclaim_reset().data(), 64u);
+    EXPECT_FALSE(word.value.retired());
+
+    // the least amount is enough
+    EXPECT_FALSE(word.retire(1).retired());
+    previous = word.retire(1);
+    EXPECT_TRUE(previous.retired());
+    EXPECT_EQ(previous.data(), 1u);
+    EXPECT_EQ(word.view.reclaim_reset().data(), 2u);
+    EXPECT_FALSE(word.retire(16).retired());
+}
+
+// The owner takes the amount and stays responsible for the resource.
+TEST(RetireReclaim, DataStaysRetiredAfterReclaim) {
+    Word word;
+    (void)word.retire(16);
+    EXPECT_EQ(word.view.reclaim().data(), 16u);
+    EXPECT_FALSE(word.view.any_retired());
+    EXPECT_TRUE(word.value.retired());
+
+    auto previous = word.retire(64);
+    EXPECT_TRUE(previous.retired());
+    EXPECT_EQ(previous.data(), 0u);
+    previous = word.retire(32);
+    EXPECT_TRUE(previous.retired());
+    EXPECT_EQ(previous.data(), 64u);
+    EXPECT_EQ(word.view.reclaim_reset().data(), 96u);
     EXPECT_FALSE(word.value.retired());
 }
 
@@ -122,6 +149,14 @@ TEST(RetireReclaimDeathTest, Misuse) {
     EXPECT_DEATH((void)word.view.try_reset(), "resource that is not retired");
     EXPECT_ASSERT((void)RetireReclaimPtr::from_ptr((char*)&word + 1, false), "pointer is not aligned");
     EXPECT_ASSERT((void)RetireReclaimPtr::from_data(uint64{1} << 63, false), "amount does not fit");
+}
+
+TEST(RetireReclaimDeathTest, Amount) {
+    Word word;
+    EXPECT_DEATH((void)word.retire(uint64{0}), "retired amount is zero");
+    EXPECT_FALSE(word.retire(~uint64{} >> 1).retired());
+    EXPECT_DEATH((void)word.retire(uint64{0}), "retired amount is zero");
+    EXPECT_ASSERT((void)word.retire(1), "retired amount does not fit");
 }
 
 // The flag of the root is always raised. Every node goes through the root many times, the owner gives it back each time.
@@ -226,4 +261,78 @@ TEST(RetireReclaim, DataIsNotLost) {
         }
     });
     EXPECT_EQ(total, retires_per_thread * num_threads * (num_threads + 1) / 2);
+}
+
+// Parents live for many rounds, in every round each thread retires its part of every parent. The owner starts the next round of a
+// parent when it has all the parts, as if the parent was released and created again. So whoever touches a parent without the right to do it
+// meets the next round. The links are not atomic: tsan verifies that the right to use them is passed correctly.
+TEST(RetireReclaim, DataIsRetiredByOneThread) {
+    constexpr uint num_retiring = 4;
+    constexpr uint num_parents = 4;
+    constexpr uint64 num_rounds = 20000;
+    constexpr uint64 round_amount = num_retiring * (num_retiring + 1) / 2;
+
+    struct alignas(64) Parent {
+        Node node{};                    // value: how many times the parent was put into the list
+        Word word{};
+        std::atomic<bool> in_list{};    // retired by a thread, not reclaimed yet
+        alignas(64) std::atomic<uint64> round{};
+        uint64 amount{};                // reclaimed in this round
+        uint64 num_reclaims{};
+    };
+
+    Word root{.value = RetireReclaimPtr::from_ptr(nullptr, true)};
+    std::vector<Parent> parents(num_parents);
+    std::atomic<bool> failed{false};
+    TimeLimit limit;
+    run_threads(num_retiring + 1, [&](uint thread) {
+        if (thread < num_retiring) {
+            for (uint64 round = 0; round < num_rounds; round++) {
+                for (Parent& parent : parents) {
+                    while (parent.round.load(std::memory_order_acquire) != round) {
+                        if (failed.load(std::memory_order_relaxed)) {
+                            return;
+                        }
+                        std::this_thread::yield();
+                    }
+                    if (parent.word.retire(thread + 1).retired()) {
+                        continue;
+                    }
+                    EXPECT_FALSE(parent.in_list.exchange(true, std::memory_order_relaxed)) << "retired by two threads";
+                    parent.node.value++;
+                    EXPECT_TRUE(root.retire(&parent.node).retired());
+                }
+            }
+            return;
+        }
+        for (uint64 left = num_parents * num_rounds; left;) {
+            auto* node = root.view.reclaim().ptr<Node>();
+            if (!node && !limit.wait()) {
+                failed = true;
+                FAIL() << "a parent is lost";
+            }
+            while (node) {
+                auto* parent = (Parent*)node;
+                node = node->next;
+                parent->num_reclaims++;
+                EXPECT_TRUE(parent->in_list.exchange(false, std::memory_order_relaxed)) << "reclaimed twice";
+                parent->amount += parent->word.view.reclaim_reset().data();
+                if (parent->amount < round_amount) {
+                    continue;
+                }
+                EXPECT_EQ(parent->amount, round_amount);
+                EXPECT_EQ(parent->word.value.raw, 0u) << "retired after the last part";
+                parent->node.next = nullptr;
+                parent->amount = 0;
+                parent->round.fetch_add(1, std::memory_order_release);
+                left--;
+            }
+        }
+    });
+    EXPECT_FALSE(root.view.any_retired());
+    for (Parent& parent : parents) {
+        EXPECT_EQ(parent.round, num_rounds);
+        EXPECT_EQ(parent.node.value, parent.num_reclaims);
+        EXPECT_FALSE(parent.word.value.retired());
+    }
 }

@@ -19,6 +19,8 @@ The coordinator is the session the owner talks to. It keeps its context small an
   (copy it from the build directory of the agent or `git clone --depth 1 --branch v1.17.0 https://github.com/google/googletest.git $BUILD_ROOT/googletest-v1.17.0`; configs that start together would
   clone it at the same time and fail), then run three chains in parallel: `tsan, clang`, `asan, nochecks`, `debug, static, release, custom`, each chain in its own
   cgroup.
+- Agents that work at the same time and both measure share a lock: `flock -s /home/pingas/Desktop/cuw4-worktrees/.machine.lock` around builds and tests, `flock -x`
+  around benchmarks, no command holds it for more than about 5 minutes.
 - Benchmarks run alone on the machine, in a cgroup with `-p OOMPolicy=continue`, otherwise one failed scenario ends the whole run. Tell the owner
   before a long run.
 - The machine has 31 GB of memory and no swap. It ran out of memory twice while tests were running, a program of the owner was killed.
@@ -161,22 +163,83 @@ in the memory scenarios.
 Branch `stage/13-pools`, **not merged into `master`**. The common part of "Pools": sizes, `SegmentChunkPool`, `SegmentPool`, common beginning of chunk handles,
 retire and reclaim through three levels, options. Tests of the components, also exhaustive ones for sizes and layout.
 
-### 14-pools-simple, 14-pools-grouped
-In parallel, branches `experiment/pools-simple` and `experiment/pools-grouped` from `stage/13-pools`. `PoolAllocator` in both variants, `list_internal` in the
-second one, connection to the tla. Full test matrix. Not merged.
+### 14-pools-simple
+Branch `experiment/pools-simple` from `stage/13-pools`. `PoolAllocator` of the variant `simple` and everything that all variants share: connection to the tla, caches,
+statistics, tests of the allocator with pools. Full test matrix. Not merged.
 
-### 15-pools-direct-retire
-Branch `experiment/pools-direct-retire` from `experiment/pools-simple`. Section "Direct retire" of `DESIGN_POOLS.md`. Tests: chunks of different segments and sizes
+### 15-pools-grouped, 15-pools-direct-retire
+In parallel after 14-pools-simple, both branches from `experiment/pools-simple`, so the connection to the tla is written once and the variants differ only in what
+is compared. Not merged.
+
+`experiment/pools-grouped`: `list_internal` and `PoolAllocator` of the variant `grouped`. Full test matrix.
+
+`experiment/pools-direct-retire`: Section "Direct retire" of `DESIGN_POOLS.md`. Tests: chunks of different segments and sizes
 in one list, a reclaim that stops in the middle of a list, a segment that becomes empty there. Full test matrix. Not merged.
 
+### 16-pools-tuning
+Branch `experiment/pools-tuning` from `experiment/pools-simple`, before the comparison. Only the part that all variants share:
+- the hot path: 348 instructions per object of `small-random` instead of 262 in arenas;
+- the first write to a freed chunk before the read of the retire word, found in 15-pools-direct-retire (`small-fan-out` 950 -> 730 ns there), `simple` does not have it;
+- a limit of chunks per reclaim: the longest pause of `simple` is 38 ms for a million chunks, 0.15 ms with the limit in 15-pools-direct-retire;
+- `small-fan-out` with 2 threads, `small-exchange` and `thread-churn` with 12: find the causes of the loss to `master`.
+
+### 17-arena-fetch-add
+Branch `stage/17-arena-fetch-add` from `master`, merged into `master` afterwards. Question 7 of `OPEN_QUESTIONS.md`, approved by the owner.
+- `retire_data` becomes one `fetch_add`: an amount is never zero, so for data "not zero" means "retired". One operation, not two. Lists keep the flag and the loop.
+- The contract in `core/retire_reclaim.hpp`, `docs/core-contract.md` and `DESIGN.md` describes both kinds. Look at everyone who reads the flag of an arena: reclaim, postponed
+  arenas, adoption, the dying list, statistics, the amount that must not overflow.
+- Tests: concurrent retire and reclaim of data, exactly one thread per round sees that it has to retire the parent, amount of zero is rejected. Broken versions must be caught.
+- Measure before and after: `small-fan-out` 2, 4, 12 threads, `small-pipe`, `small-exchange`, `medium-lifo`, `small-random` with one thread.
+
+### 17-pools-limit
+Branch `experiment/pools-limit` from `experiment/pools-tuning`. The limit of pools is 4 KiB, the owner wants 8 - 16 KiB if measurements agree.
+- `max_size_log2` and `max_half_size_log2` 12, 13, 14, `segment_size_log2` 18, 19, 20: speed and memory of all scenarios with objects above 4 KiB (`moderate-*`, `medium-*`, `mixed-*`), and
+  the small ones must not lose. Threads 1, 4, 12. The config is enough for this.
+- `PoolSizeTable` ends at 4 KiB, bigger requests take the slow way: extend it if the limit is raised.
+- `mixed-replacement` has peak 320 MiB against 82 in glibc. It goes up to 256 KiB, so by bytes most of it is above 16 KiB as well: find out if 14 changes anything there, and what limits of 16 and 18
+  would do. This is for the choice, not for the default.
+- Choose the default, explain it with a table, change `cuw4.conf`, the defaults, tests and docs. `size_cutoff_log2` of the arenas is 14: say what is left for small arenas then.
+
+### 17-pools-split-retire
+Branch `experiment/pools-split-retire` from `experiment/pools-tuning`. Idea of the owner: threads that free into one segment compete for one retire word, give it 1, 2 or 4 words. A chunk belongs to a word by
+its position. Only pools, arenas have `fetch_add`.
+- Suggested form: the child of a segment pool is not a segment but a *retire slot* `{ word, next_retired }`, a segment has 1, 2 or 4 of them. The slot links itself into the list of the segment pool when its own flag
+  goes up, the owner pops slots and finds the segment by the address. So there is no new level, the contract of `core/retire_reclaim.hpp` does not change, and a segment with a retired slot is not empty, so
+  nothing can be released too early. A chunk always has the same slot, so a double free is still noticed. Take a better form if there is one.
+- Which slot: by position (first quarter of the segment - slot 0, as the owner suggests) against interleaved (number of the chunk modulo the number of slots). Neighbours are allocated one after another and freed by
+  different threads at the same time, so quarters may not help in `small-fan-out`.
+- Slots on one cacheline against a line for each. The range that every free reads is on the line of the word now: try to separate them, also with one slot.
+- The control without any code: `segment_size_log2` 16 and 17 give 4 and 2 times more words too. Slots must be better than that, otherwise they are not needed.
+- Measure `small-fan-out` 2, 4, 12 threads, `small-pipe` (also with `cuw4-worktrees/tools/small-pipe-half-empty.patch`), `small-exchange`, `thread-churn`, and what one thread pays: `small-random`, `small-lifo`,
+  `small-pair`. `perf` shows if the word of a segment is what threads wait for, or the free chunk, the word of the segment pool, the root of the tla.
+- Result: a recommendation with a table. Keep the code only in the best form. A negative result is a result.
+
 ### 16-pools-comparison
-Runs alone on the machine. `master`, all three branches, glibc, tcmalloc, tbbmalloc: all scenarios, the new ones included; powers of two alone against both sets;
-risks from `DESIGN_POOLS.md`. Direct retire against `simple`: `small-pipe`,
-`small-exchange`, `small-fan-out`, the longest pause of a reclaim. If it wins it is moved to the chosen variant.
-Profile as in 10-perf: which of the problems found there are gone, are there new ones.
-A report with a recommendation in `docs/` of the branches. **The owner chooses the variant**, then it is merged, docs are updated and
-final numbers are measured.
+After all stages 17. The owner has chosen `simple` with the chain chunk - segment - segment pool - tla, `grouped` and direct retire are dropped, their branches stay.
+Runs alone on the machine. `master`, the chosen pools, glibc, tcmalloc, tbbmalloc: all scenarios, the new ones included; powers of two alone against both sets;
+risks from `DESIGN_POOLS.md`.
+Profile as in 10-perf, `docs/perf-protocol.md`: which of the problems found there are gone, are there new ones.
+After it the pools are merged if the owner agrees, docs are updated and final numbers are measured.
 - `scripts/compare/` in the branch `experiment/chunk-order`: alternating runs of several builds, ns, cycles and instructions per object, memory.
+- One library file can be 5 % slower than its own copy in every run, probably because of its physical pages: compare medians over several copies of every library,
+  `speed.py` uses one file per build.
+- Pools solve the main problem, repeated by the coordinator, master / simple / glibc, ns: `small-random` 12 threads 204 / 38 / 27, `small-lifetimes` 12 threads
+  199 / 27, but one thread is slower: `small-random` 23 / 35, `small-lifo` 17 / 23. An object takes 348 instructions instead of 262: look for what can be removed.
+- Also slower with `simple`, causes not known: `small-exchange` 233 / 284 and `thread-churn` 336 / 391 with 12 threads. `small-fan-out` with 2 threads 24 / 54:
+  the reclaim walks over retired chunks.
+- `grouped` against `simple`, scenario `shrink` of `benchmarks/memory.cpp` in the branch `experiment/pools-grouped` (90 % of small objects die, the rest are replaced), repeated by the
+  coordinator with 5 seeds, MiB after trim, `simple` / `grouped` / glibc: 64 MiB live before the deaths 48-60 / 50-72 / 31-32, 96: 40-52 / 56-102 / 46-47, 128: 33-48 / 76-121 / 61-62,
+  192: 47-62 / 72-160 / 90-92. Speed is the same within 1 - 3 %. Take the scenario into the final benchmarks, with several seeds.
+- Direct retire against `simple`, repeated by the coordinator, ns: `small-fan-out` 2 / 4 / 12 threads 55 / 69 / 264 -> 54 / 168 / 736, `small-pipe` 42 / 46 (2 / 12) -> 41 / 44,
+  `small-exchange` 12 threads 288 -> 307, `thread-churn` 12 threads 343 -> 368. The short pause of a reclaim there comes from its limit, not from the shorter chain.
+- Not verified yet: `small-random-big-heap` (handles that compete for the same sets of the cache), `[pool]` limits of 14, long stress runs (`CUW4_TEST_SCALE`).
+- After the tuning, repeated by the coordinator, ns, master / `simple` / tuned / glibc: 1 thread `small-random` 22.9 / 34.5 / 24.1 / 22.7, `small-lifo` 16.5 / 23.6 / 16.7 / 25.7,
+  `small-pair` 17.3 / 22.1 / 16.9 / 12.0; 12 threads `small-random` 203 / 37.7 / 26.7 / 25.4, `small-lifetimes` 198 / 28.9 / 21.4 / 19.0, `thread-churn` 292 / 342 / 267 / 410,
+  `small-exchange` 232 / 281 / 188 / 116; `small-fan-out` 2 / 4 / 12 threads 24.0 / 53.2 / 33.2 / 269, 104 / 67.5 / 53.7 / 550, 376 / 263 / 273 / 4016.
+  Longest pause, a million objects of 16 B - 1 KiB, ms, master / `simple` / tuned: 0.6 / 37 / 0.9. `shrink` 96 MiB after trim 72 / 46 / 28 / 46.
+- `small-pipe` got slower, 2 / 12 threads: master 39.8 / 45.2, `simple` 42.4 / 45.3, tuned 54.3 / 61.3. The queue of the benchmark is always full now and its two threads fight for one
+  place. If the producer waits until a half of it is free: 12.9 / 14.2, 41.8 / 45.0, 21.2 / 23.0. Both kinds belong to the comparison.
+- `retired_period` is 256 instead of 64 in the tuned branch, for arenas too. `master` is measured with 64 above. The owner has to agree.
 - `max_size_log2` 12 against 14: with 12 objects above 4 KiB stay on arenas, they have 80 % of the bytes of `moderate-random`.
 - The number that shows if pools work: lines from memory per object of `small-random` with 12 threads, 4.6 now, 0.1 in glibc.
 - `moderate-random` is at the edge of L3, so anything else that runs on the machine changes it up to 5 times. 4 threads on one L3 and on two are different experiments:
@@ -205,7 +268,13 @@ final numbers are measured.
 | 11-shadow | done |
 | 12-batch | done |
 | 12-chunk-order | done, not merged: no gain, `experiment/chunk-order` |
-| 13-pools | in progress |
-| 14-pools-simple, 14-pools-grouped | not started |
-| 15-pools-direct-retire | not started |
-| 16-pools-comparison | not started |
+| 13-pools | done, not merged: `stage/13-pools` |
+| 14-pools-simple | done, not merged: `experiment/pools-simple` |
+| 15-pools-grouped | done, not merged: `experiment/pools-grouped`; gives back less memory than `simple`, same speed |
+| 15-pools-direct-retire | done, not merged: `experiment/pools-direct-retire`; much slower if several threads free into one chunk |
+| 16-pools-tuning | done, not merged: `experiment/pools-tuning`; faster than `simple` everywhere except `small-pipe` and `small-fan-out` with 12 threads |
+| 17-arena-fetch-add | done, merged: `small-fan-out` 107 -> 58 ns with 4 threads on one L3, 108 -> 89 on two, 362 -> 196 with 12; one thread is the same |
+| 17-pools-limit | done, not merged: `experiment/pools-limit`, the limit is 16 KiB; 256 KiB is a question for the owner |
+| 17-pools-split-retire | in progress |
+| 18-arena-retire-line | done, merged: the retire word of an arena in its own cacheline, a handle takes 192 bytes; `small-fan-out` 58 -> 40 ns with 4 threads, 196 -> 129 with 12, `small-exchange` 217 -> 168; one thread and a single freeing thread are the same |
+| 16-pools-comparison | not started, after 17 |

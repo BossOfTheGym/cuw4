@@ -3,7 +3,6 @@
 #include <new>
 
 #include "cuw4/base/assert.hpp"
-#include "cuw4/base/backoff.hpp"
 #include "cuw4/base/bits.hpp"
 #include "cuw4/base/ptr.hpp"
 #include "cuw4/base/sanitizers.hpp"
@@ -119,7 +118,7 @@ namespace cuw4 {
     inline RetireReclaimPtr FastArenaView::retire(void* ptr, uint64 size) {
         const FastArenaRange& range = arena->shared_range;
         uint64 amount = release_(range, range.size, ptr, size);
-        return RetireReclaimView{&arena->retired}.retire_data(amount, SimpleBackoff{});
+        return RetireReclaimView{&arena->retired}.retire_data(amount);
     }
 
     inline void FastArenaView::reclaim() {

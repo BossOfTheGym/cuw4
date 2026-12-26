@@ -6,7 +6,7 @@
   Memory is requested from the system and returned to it only in chunks.
 - **Region chunk allocator (rca)**: the source of chunks, shared by all threads. It has a **region** of address space
   for every chunk size. Chunks of region `i` have the size `min_chunk_size << i`.
-- **Chunk handle**: 128 bytes of metadata that belong to a chunk but are stored outside of it. Not to be confused with
+- **Chunk handle**: 192 bytes of metadata that belong to a chunk but are stored outside of it. Not to be confused with
   `cuw4_handle` of the public interface, which is a pointer with a size and an alignment.
 - **Arena**: a chunk that is being divided into allocations, one after another. Allocation moves a pointer called `top`.
   Free only adds the size to a counter. When everything allocated has been freed, the arena starts from the beginning.

@@ -39,7 +39,7 @@ Only the api layer has global state and `.cpp` files. Everything else is header-
 - `typedefs.hpp`: `uint8..uint64`, `int8..int64`, `uint`, `uintptr`, `ptrdiff`, concepts `Integer`, `UnsignedInteger`.
 - `config.hpp`: generated from `config.hpp.in`. `CUW4_VERSION*`, `CUW4_ENABLE_CHECKS` (0/1), `CUW4_BUILD_TYPE` and the build-time config.
 - `conf.hpp`: compile-time constants, all in one place.
-  - Fixed: `conf_cacheline = 64`, `conf_min_alloc_size = 32`, `conf_min_alignment = 32`, `conf_handle_size = 128`, `conf_max_regions = 8`,
+  - Fixed: `conf_cacheline = 64`, `conf_min_alloc_size = 32`, `conf_min_alignment = 32`, `conf_handle_size = 192`, `conf_max_regions = 8`,
     `conf_max_splits_log2 = 4`, `conf_owner_alignment = 64`, `conf_max_chunk_size_log2 = 30`, `conf_checks_enabled`.
   - Tunable: `conf_config_variable`, `conf_min_chunk_size_log2`, `conf_max_region_size_log2`, `conf_arena_list_probes`,
     `conf_chunk_share_log2`, `conf_graveyard_slots`. Constants that follow from an algorithm or a format stay in their components.
@@ -141,29 +141,40 @@ while it is live, so reads are not atomic. Keep this contract in the comment.
 
 ### chunk handle, `core/chunk_handle.hpp`
 
-`ChunkHandle {header, next_retired}` is the first field of every handle, now of `FastArena` and `SegmentPool`. So the tla has one list of retired
-chunks of all kinds, the type in the header tells what a chunk is. `ChunkRetireOps` links them in `retire_ptr`, `RetiredChunks { ChunkHandle* head; pop(); }`
-is the list taken from the root. The retire word is a field of the handle itself: what it holds and which cacheline is good for it is up to the kind.
+`ChunkHandle {header}` is the first field of every handle, now of `FastArena` and `SegmentPool`. Every handle has three cachelines: what all threads read, what only the
+owner uses, the retire word and `next_retired`. The link is at the same place in all kinds, so the tla has one list of retired chunks, the type in the header tells what
+a chunk is. `ChunkRetireOps` links them in `retire_ptr`, `RetiredChunks { ChunkHandle* head; pop(); }` is the list taken from the root. What the retire word
+holds depends on the kind.
 
 ### retire-reclaim, `core/retire_reclaim.hpp`
 
-Port of cuw3 with one flag (`retired`). `RetireReclaimPtr` = 64-bit word, `RetireReclaimView { RetireReclaimPtr* entry; }`:
+Port of cuw3 with one flag. `RetireReclaimPtr` = 64-bit word, not zero means "retired", `RetireReclaimView { RetireReclaimPtr* entry; }`:
 
 ```cpp
-RetireReclaimPtr reclaim();        // takes the content, keeps the retired flag
-RetireReclaimPtr reclaim_reset();  // takes the content, resets the flag
-bool try_reset();                  // resets the flag if there is no content
+RetireReclaimPtr reclaim();        // takes the content, the resource stays retired: the flag is raised
+RetireReclaimPtr reclaim_reset();  // takes the content, the resource is not retired anymore: the word is zero
+bool try_reset();                  // not retired anymore if there is no content
 RetireReclaimPtr retire_ptr(void* resource, Backoff&&, Ops&&); // returns the previous value
-RetireReclaimPtr retire_data(uint64 amount, Backoff&&);
+RetireReclaimPtr retire_data(uint64 amount); // amount is not zero, critical check
 bool any_retired() const;
 ```
+
+- A list needs the flag and a loop with compare-and-swap: the flag tells a retired resource with an empty list from one that is not retired.
+- An amount needs neither: it is never zero, so one `fetch_add` both adds it and tells if the resource was retired. The bit of the flag stays reserved, so
+  `reclaim`, `try_reset` and the readers of the word are the same for both kinds.
+- The flag must not be raised by a second operation: the resource could be retired by another thread and released by the owner in between.
 
 Rewrite the explanation from cuw3: short, structured, complete.
 
 ### fast arena, `core/fast_arena.hpp`
 
-`FastArena` is 128 bytes and lives in the chunk handle. Read-mostly cacheline: common beginning, range.
-Volatile cacheline: list entry, `top`, `freed`, range. The range (memory, size, records of the shadow, nullptr when diagnostics are off) is
+`FastArena` is 192 bytes and lives in the chunk handle. Three cachelines:
+1. `ChunkHandle`, range: immutable, read by all threads;
+2. list entry, `top`, `freed`, range: only for the owner;
+3. retire word, next retired: written by all threads that retire memory. It was in the first one before, but every retire reads the owner from the
+   header, so threads that retire into one arena missed twice.
+
+The range (memory, size, records of the shadow, nullptr when diagnostics are off) is
 immutable and stored twice, so the owner and the threads that retire memory do not share a cacheline.
 
 ```cpp
@@ -221,7 +232,7 @@ Memory of a single allocation is reused. Which segment gives out a chunk is deci
 | chunk of the rca | what `RegionChunkAllocator` gives |
 | segment | part of it of a fixed size, `segment_size_log2` (18) |
 | chunk (of a pool) | one allocation |
-| `SegmentPool` | handle of a chunk of the rca, 128 bytes, in the usual place outside of the chunk |
+| `SegmentPool` | handle of a chunk of the rca, 192 bytes, in the usual place outside of the chunk |
 | `SegmentChunkPool` | handle of a segment, 256 bytes, at the beginning of the chunk of the rca |
 
     root (tla) <- segment pool <- segment <- chunk
@@ -324,7 +335,7 @@ RcaStats stats() const;
 ```
 
 - One region per chunk size, all regions have equal size, so everything is found with shifts.
-- A chunk is aligned to its size. A handle is a 128-byte cell with the same index as the chunk.
+- A chunk is aligned to its size. A handle is a 192-byte cell with the same index as the chunk.
 - Splits are internal. `hint` (tla id) selects where to start. The split of a chunk is computed from its index.
 - Free chunks of a split are in one of three places: list of committed chunks, list of decommitted chunks, fresh ones that were never
   used. Committed chunks of all splits are tried first, so they are found even if nothing else can be committed (empty hugetlb pool).

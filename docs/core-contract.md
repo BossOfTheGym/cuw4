@@ -29,6 +29,11 @@ the previous state. If the arena was not retired yet, the caller must put it int
 owner may already have released it. Read the address of the owner before `retire`. The same is true for a segment pool and
 `retire_chunk`.
 
+**A retired amount is never zero.** The arena is retired if its word is not zero, there is no separate flag, so one
+atomic addition is enough for a free by another thread. An amount of zero would leave the arena "not retired", therefore
+it aborts. A list of retired arenas still needs a flag and a loop, see
+[retire_reclaim.hpp](../cuw4/include/cuw4/core/retire_reclaim.hpp).
+
 **What was passed to allocate is passed to free.** An arena does not store sizes of allocations. Without diagnostics it
 only checks that the memory is inside of the used part, is aligned to 32, and that no more was freed than allocated. A
 segment checks that a chunk begins at the address and that the size and the alignment lead to its size.
@@ -86,5 +91,5 @@ int main() {
 
 The core does not know about tlas and categories. `TlaMemoryView` defines the owner (a tla), the types (category and
 kind) and the policy of chunks. The kind tells what the chunk handle is: a `FastArena` for two kinds of arenas, a `SegmentPool` for
-pools. An allocator with another kind of chunk handle has to keep `ChunkHandle` first, fit into 128 bytes, and select the right code by
-the type when it frees its own memory, when it retires and when it reclaims.
+pools. An allocator with another kind of chunk handle has to keep `ChunkHandle` first and `next_retired` where all handles have it, fit into 192 bytes,
+and select the right code by the type when it frees its own memory, when it retires and when it reclaims.

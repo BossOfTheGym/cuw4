@@ -62,7 +62,7 @@ TEST(SegmentPool, Create) {
 
 TEST(SegmentPool, CreateFailure) {
     alignas(4096) static char memory[4 * 4096];
-    alignas(conf_cacheline) char handle[192];
+    alignas(conf_cacheline) char handle[conf_handle_size + 64];
     std::vector<AllocRecord> records(sizeof(memory) / 32);
     SegmentPoolRoot root;
     const SegmentPoolConfig valid{
@@ -71,14 +71,14 @@ TEST(SegmentPool, CreateFailure) {
     auto create = [&](auto&& change) {
         SegmentPoolConfig config = valid;
         change(config);
-        bool created = !!SegmentPoolView::create({handle, 128}, config);
+        bool created = !!SegmentPoolView::create({handle, conf_handle_size}, config);
         unpoison_memory(memory, sizeof(memory));
         return created;
     };
     EXPECT_TRUE(create([](SegmentPoolConfig&) {}));
     EXPECT_FALSE(SegmentPoolView::create({}, valid));
-    EXPECT_FALSE(SegmentPoolView::create({handle, 127}, valid));
-    EXPECT_FALSE(SegmentPoolView::create({handle + 32, 128}, valid));
+    EXPECT_FALSE(SegmentPoolView::create({handle, conf_handle_size - 1}, valid));
+    EXPECT_FALSE(SegmentPoolView::create({handle + 32, conf_handle_size}, valid));
     EXPECT_FALSE(create([](SegmentPoolConfig& config) { config.owner = nullptr; }));
     EXPECT_FALSE(create([&](SegmentPoolConfig& config) { config.owner = (char*)&root + 32; }));
     EXPECT_FALSE(create([](SegmentPoolConfig& config) { config.type = 64; }));
