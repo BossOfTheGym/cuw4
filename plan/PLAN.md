@@ -183,8 +183,40 @@ Branch `experiment/pools-tuning` from `experiment/pools-simple`, before the comp
 - a limit of chunks per reclaim: the longest pause of `simple` is 38 ms for a million chunks, 0.15 ms with the limit in 15-pools-direct-retire;
 - `small-fan-out` with 2 threads, `small-exchange` and `thread-churn` with 12: find the causes of the loss to `master`.
 
+### 17-arena-fetch-add
+Branch `stage/17-arena-fetch-add` from `master`, merged into `master` afterwards. Question 7 of `OPEN_QUESTIONS.md`, approved by the owner.
+- `retire_data` becomes one `fetch_add`: an amount is never zero, so for data "not zero" means "retired". One operation, not two. Lists keep the flag and the loop.
+- The contract in `core/retire_reclaim.hpp`, `docs/core-contract.md` and `DESIGN.md` describes both kinds. Look at everyone who reads the flag of an arena: reclaim, postponed
+  arenas, adoption, the dying list, statistics, the amount that must not overflow.
+- Tests: concurrent retire and reclaim of data, exactly one thread per round sees that it has to retire the parent, amount of zero is rejected. Broken versions must be caught.
+- Measure before and after: `small-fan-out` 2, 4, 12 threads, `small-pipe`, `small-exchange`, `medium-lifo`, `small-random` with one thread.
+
+### 17-pools-limit
+Branch `experiment/pools-limit` from `experiment/pools-tuning`. The limit of pools is 4 KiB, the owner wants 8 - 16 KiB if measurements agree.
+- `max_size_log2` and `max_half_size_log2` 12, 13, 14, `segment_size_log2` 18, 19, 20: speed and memory of all scenarios with objects above 4 KiB (`moderate-*`, `medium-*`, `mixed-*`), and
+  the small ones must not lose. Threads 1, 4, 12. The config is enough for this.
+- `PoolSizeTable` ends at 4 KiB, bigger requests take the slow way: extend it if the limit is raised.
+- `mixed-replacement` has peak 320 MiB against 82 in glibc. It goes up to 256 KiB, so by bytes most of it is above 16 KiB as well: find out if 14 changes anything there, and what limits of 16 and 18
+  would do. This is for the choice, not for the default.
+- Choose the default, explain it with a table, change `cuw4.conf`, the defaults, tests and docs. `size_cutoff_log2` of the arenas is 14: say what is left for small arenas then.
+
+### 17-pools-split-retire
+Branch `experiment/pools-split-retire` from `experiment/pools-tuning`. Idea of the owner: threads that free into one segment compete for one retire word, give it 1, 2 or 4 words. A chunk belongs to a word by
+its position. Only pools, arenas have `fetch_add`.
+- Suggested form: the child of a segment pool is not a segment but a *retire slot* `{ word, next_retired }`, a segment has 1, 2 or 4 of them. The slot links itself into the list of the segment pool when its own flag
+  goes up, the owner pops slots and finds the segment by the address. So there is no new level, the contract of `core/retire_reclaim.hpp` does not change, and a segment with a retired slot is not empty, so
+  nothing can be released too early. A chunk always has the same slot, so a double free is still noticed. Take a better form if there is one.
+- Which slot: by position (first quarter of the segment - slot 0, as the owner suggests) against interleaved (number of the chunk modulo the number of slots). Neighbours are allocated one after another and freed by
+  different threads at the same time, so quarters may not help in `small-fan-out`.
+- Slots on one cacheline against a line for each. The range that every free reads is on the line of the word now: try to separate them, also with one slot.
+- The control without any code: `segment_size_log2` 16 and 17 give 4 and 2 times more words too. Slots must be better than that, otherwise they are not needed.
+- Measure `small-fan-out` 2, 4, 12 threads, `small-pipe` (also with `cuw4-worktrees/tools/small-pipe-half-empty.patch`), `small-exchange`, `thread-churn`, and what one thread pays: `small-random`, `small-lifo`,
+  `small-pair`. `perf` shows if the word of a segment is what threads wait for, or the free chunk, the word of the segment pool, the root of the tla.
+- Result: a recommendation with a table. Keep the code only in the best form. A negative result is a result.
+
 ### 16-pools-comparison
-After 16-pools-tuning. Runs alone on the machine. `master`, all three branches, glibc, tcmalloc, tbbmalloc: all scenarios, the new ones included; powers of two alone against both sets;
+After all stages 17. The owner has chosen `simple` with the chain chunk - segment - segment pool - tla, `grouped` and direct retire are dropped, their branches stay.
+Runs alone on the machine. `master`, the chosen pools, glibc, tcmalloc, tbbmalloc: all scenarios, the new ones included; powers of two alone against both sets;
 risks from `DESIGN_POOLS.md`. Direct retire against `simple`: `small-pipe`,
 `small-exchange`, `small-fan-out`, the longest pause of a reclaim. If it wins it is moved to the chosen variant.
 Profile as in 10-perf: which of the problems found there are gone, are there new ones.
@@ -243,4 +275,7 @@ final numbers are measured.
 | 15-pools-grouped | done, not merged: `experiment/pools-grouped`; gives back less memory than `simple`, same speed |
 | 15-pools-direct-retire | done, not merged: `experiment/pools-direct-retire`; much slower if several threads free into one chunk |
 | 16-pools-tuning | done, not merged: `experiment/pools-tuning`; faster than `simple` everywhere except `small-pipe` and `small-fan-out` with 12 threads |
-| 16-pools-comparison | not started |
+| 17-arena-fetch-add | in progress |
+| 17-pools-limit | in progress |
+| 17-pools-split-retire | in progress |
+| 16-pools-comparison | not started, after 17 |
