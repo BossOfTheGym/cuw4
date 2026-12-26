@@ -1,6 +1,6 @@
 # cuw4: design of the second iteration
 
-Order of chunks, pools. Agreed with the owner on 2026-12-26. What is built has moved to `DESIGN.md`: the allocation shadow, batches.
+Pools. Agreed with the owner on 2026-12-26. What is built has moved to `DESIGN.md`: the allocation shadow, batches.
 Requirements are in `TASK.md`, stages in `PLAN.md`.
 
 **(c)** marks a decision of the coordinator that the owner has not confirmed explicitly. It may be changed if there is a reason, with a note
@@ -11,15 +11,12 @@ more memory than is in use, because an arena is reused only when it is completel
 
 ## Order of chunks
 
-Arena stores group arenas by the size of their chunks: an index of the size in the handle of the arena, lists per index, a bitmask of the
-indexes that have arenas. Key in `[allocator]`, (c) `chunk_order = none | small_first | big_first`.
+Built and measured on 2026-12-26, **not merged**: branch `experiment/chunk-order`, results in its `docs/benchmarks.md`.
 
-- `ArenaList`: a spare list per index.
-- `StepSplitBins`: (c) the size of the chunk is more important than the best fit, otherwise nothing starves. Costs up to 8 x 121 lists, about 15 KiB per
-  category and thread.
-- The current arena is still tried first.
-- (c) Default `none`. It goes to `master` if `none` is not slower than before, otherwise it stays in a branch.
-- Pools may use the same order for their segment pools later.
+- Neither `small_first` nor `big_first` lowers the peak of memory, speed is equal. An arena does not get memory back piece by piece, so the order only
+  decides who uses the rest of an arena, and this is next to nothing.
+- `none` is 2 % slower than the version without the option (`small-lifo`, `small-fifo`), the tla grows from 12 to 64 KiB.
+- For segment pools it may be different, their memory is reused. Try it there after the variant is chosen, `alloc/chunk_order.hpp` of the branch fits.
 
 ## Pools
 

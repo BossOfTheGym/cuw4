@@ -176,6 +176,7 @@ risks from `DESIGN_POOLS.md`. Direct retire against `simple`: `small-pipe`,
 Profile as in 10-perf: which of the problems found there are gone, are there new ones.
 A report with a recommendation in `docs/` of the branches. **The owner chooses the variant**, then it is merged, docs are updated and
 final numbers are measured.
+- `scripts/compare/` in the branch `experiment/chunk-order`: alternating runs of several builds, ns, cycles and instructions per object, memory.
 - `max_size_log2` 12 against 14: with 12 objects above 4 KiB stay on arenas, they have 80 % of the bytes of `moderate-random`.
 - The number that shows if pools work: lines from memory per object of `small-random` with 12 threads, 4.6 now, 0.1 in glibc.
 - `moderate-random` is at the edge of L3, so anything else that runs on the machine changes it up to 5 times. 4 threads on one L3 and on two are different experiments:
@@ -203,8 +204,8 @@ final numbers are measured.
 | 10-perf | done, see `docs/profile.md` |
 | 11-shadow | done |
 | 12-batch | done |
-| 12-chunk-order | in progress |
-| 13-pools | not started |
+| 12-chunk-order | done, not merged: no gain, `experiment/chunk-order` |
+| 13-pools | in progress |
 | 14-pools-simple, 14-pools-grouped | not started |
 | 15-pools-direct-retire | not started |
 | 16-pools-comparison | not started |
