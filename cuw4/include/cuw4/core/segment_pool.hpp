@@ -59,6 +59,8 @@ namespace cuw4 {
         [[nodiscard]] SegmentChunkPool* acquire(PoolSize size);
         // the segment must be empty
         void release(SegmentChunkPool* segment);
+        // Same as release and acquire, but the caller keeps this very segment. False if the size does not fit into it, nothing changes then.
+        [[nodiscard]] bool change_size(SegmentChunkPool* segment, PoolSize size);
 
         // Handle of the segment that contains the pointer, the pointer must belong to the chunk of the rca.
         SegmentChunkPool* segment(const void* ptr) const {
@@ -68,6 +70,11 @@ namespace cuw4 {
         // no segment is in use
         bool empty() const {
             return pool->num_used == 0;
+        }
+
+        // every segment is in use, except for those that are taken by handles completely
+        bool full() const {
+            return pool->top == pool->layout.num_segments() && list_empty(&pool->free);
         }
 
         uint32 num_used() const {
@@ -100,6 +107,8 @@ namespace cuw4 {
 
         // extracts a free segment or takes the next one that was never used
         SegmentChunkPool* find_(PoolSize size);
+        // the size must fit
+        void start_(SegmentChunkPool* segment, PoolSize size);
 
         SegmentPool* pool{};
     };

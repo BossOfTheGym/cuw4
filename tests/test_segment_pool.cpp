@@ -130,6 +130,72 @@ TEST(SegmentPool, AcquireAndRelease) {
     EXPECT_TRUE(view.empty());
 }
 
+TEST(SegmentPool, Full) {
+    constexpr PoolSize size_4096 = PoolSize::create(12, false);
+    SegmentPoolRoot root;
+    SegmentPoolChunk chunk{&root, small};
+    SegmentPoolView view = chunk.view();
+    std::vector<SegmentChunkPool*> segments;
+    for (uint i = 0; i < 8; i++) {
+        EXPECT_FALSE(view.full());
+        segments.push_back(view.acquire(size_32));
+    }
+    EXPECT_TRUE(view.full());
+    view.release(segments[0]);
+    EXPECT_FALSE(view.full());
+    // the only free segment has no place for the size, this does not make the pool full
+    EXPECT_EQ(view.acquire(size_4096), nullptr);
+    EXPECT_FALSE(view.full());
+    EXPECT_EQ(view.acquire(size_32), segments[0]);
+    EXPECT_TRUE(view.full());
+}
+
+// An empty segment that its user has kept gets another size as if it was released and acquired again.
+TEST(SegmentPool, ChangeSize) {
+    constexpr PoolSize size_4096 = PoolSize::create(12, false);
+    for (bool shadow : {false, true}) {
+        SegmentPoolRoot root;
+        SegmentPoolChunk chunk{&root, with_shadow(small, shadow)};
+        SegmentPoolView view = chunk.view();
+        SegmentChunkPool* first = view.acquire(size_32);
+        SegmentChunkPool* second = view.acquire(size_32);
+        for (SegmentChunkPoolView segment : {SegmentChunkPoolView{first}, SegmentChunkPoolView{second}}) {
+            std::vector<void*> allocated;
+            while (void* ptr = segment.allocate(20)) {
+                allocated.push_back(ptr);
+            }
+            for (void* ptr : allocated) {
+                segment.deallocate(ptr, 20, size_32);
+            }
+        }
+
+        // handles are in the first one
+        EXPECT_FALSE(view.change_size(first, size_4096));
+        EXPECT_EQ(SegmentChunkPoolView{first}.size(), size_32);
+        EXPECT_TRUE(SegmentChunkPoolView{first}.allocate(32));
+        EXPECT_TRUE(view.change_size(second, size_4096));
+        EXPECT_EQ(view.num_used(), 2u);
+
+        SegmentChunkPoolView segment{second};
+        EXPECT_EQ(segment.size(), size_4096);
+        EXPECT_EQ(second->shared_range.end, 1u);
+        void* ptr = segment.allocate(4000);
+        EXPECT_EQ(ptr, chunk.memory + 4096);
+        EXPECT_TRUE(segment.full());
+        segment.deallocate(ptr, 4000, size_4096);
+        EXPECT_TRUE(view.change_size(second, size_1024));
+        EXPECT_EQ(segment.allocate(1024), chunk.memory + 4096);
+    }
+}
+
+TEST(SegmentPoolDeathTest, ChangeSizeOfUsedSegment) {
+    SegmentPoolRoot root;
+    SegmentPoolChunk chunk{&root, small};
+    SegmentChunkPool* segment = chunk.view().acquire(size_32);
+    ASSERT_TRUE(SegmentChunkPoolView{segment}.allocate(32));
+    EXPECT_DEATH((void)chunk.view().change_size(segment, size_96), "segment that is in use cannot get another size");
+}
+
 // Handles take 1 KiB of the first segment of 4 KiB, so there is no place for 4 KiB, but there is one for smaller sizes.
 TEST(SegmentPool, SegmentWithoutPlaceIsSkipped) {
     constexpr PoolSize size_4096 = PoolSize::create(12, false);
