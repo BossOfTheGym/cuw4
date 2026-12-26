@@ -202,7 +202,8 @@ final numbers are measured.
 | 11-benchmarks | done |
 | 10-perf | done, see `docs/profile.md` |
 | 11-shadow | done |
-| 12-batch, 12-chunk-order | in progress |
+| 12-batch | done |
+| 12-chunk-order | in progress |
 | 13-pools | not started |
 | 14-pools-simple, 14-pools-grouped | not started |
 | 15-pools-direct-retire | not started |
