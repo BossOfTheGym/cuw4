@@ -109,7 +109,7 @@ With pools steps 3 and 4 are different. A chunk of the rca is divided into segme
 ```
 
 3. The first segment in the list of the size gives its last freed piece, or the next one that was never used. A segment that has nothing
-   left leaves the list and comes back after the first free.
+   left leaves the list when an allocation comes across it, and comes back after the next free.
 4. If the list is empty, a segment that is not in use gets the size, from any pool of the category.
 
 ## Batch
@@ -139,8 +139,8 @@ A batch has to fit into one chunk. Without diagnostics its price does not depend
    cached chunk can be limited too (`max_cached_chunk_size_log2`), by default it is not. Chunks of `[rca_huge]` have a
    separate cache with the same rule.
    In a pool the piece goes back to its segment. An empty segment can get any other size, a pool without used segments gives its
-   chunk to the same cache. The last piece and the last empty segment of every size are kept aside, so that nothing goes back and forth
-   when a thread allocates and frees by turns.
+   chunk to the same cache. One empty segment of every size stays in its list, so that nothing goes back and forth
+   when a thread allocates and frees by turns. Other sizes get it when there is no memory for a new chunk.
 4. If the owner is another tla, the memory is retired.
 
 ```
@@ -153,7 +153,8 @@ A batch has to fit into one chunk. Without diagnostics its price does not depend
 ```
 
 A pool has one level more: a piece is linked into the list of its segment, the segment into the list of the pool, and the pool into the list of
-the tla. Every step is done only by whoever finds the previous list empty. The owner walks over all the pieces when it takes them back.
+the tla. Every step is done only by whoever finds the previous list empty. The list of a segment knows its
+last piece and their number, so the owner takes back all of them at once.
 
 A thread reclaims every 256 of its operations (`retired_period`) and when it needs a new arena. Every 1024 operations
 (`dead_period`) it does a small part of the cleaning up after dead threads.
@@ -164,6 +165,7 @@ A thread reclaims every 256 of its operations (`retired_period`) and when it nee
   different lifetimes should go to different categories. This concerns everything above 4 KiB and the category `short term`.
 - Pools reuse every piece, but round sizes up, by 18 % on average. An allocation from a pool costs more instructions than one from an arena.
   One live allocation keeps its segment for one size and keeps the chunk from the system.
-- What other threads free into pools is linked through the freed memory itself, so the owner has to read all of it.
+- What other threads free into pools is linked through the freed memory itself, so the thread that frees writes to it, and the owner reads it from the cache of
+  another core when it allocates it again.
 - A thread that uses several categories, or small, large and pool sizes, has at least one chunk for each combination.
   Pages that were never touched take no memory.

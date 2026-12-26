@@ -23,8 +23,8 @@ Built and measured on 2026-12-26, **not merged**: branch `experiment/chunk-order
 Built, the variant "simple": see "segment pools", "pool allocator", "tla" and "glue" in `DESIGN.md`. Two things differ from what was designed here, both were slower
 as designed, the numbers are in "pool allocator":
 
-- the cache of chunks is used only when a segment is full or about to become empty, not for every free;
-- there is one cached empty segment per size, not one per `PoolAllocator`.
+- there is no cache of chunks, a segment stays in its list when it becomes full or empty;
+- one empty segment per size is kept, not one per `PoolAllocator`.
 
 `huge` stays on arenas for now, it is going to be reconsidered, see `OPEN_QUESTIONS.md`, question 5.
 
@@ -32,7 +32,7 @@ Two parts are left to try, each is an experiment on top of what is built.
 
 ### Variants
 
-Both have the same common part, only `PoolAllocator` and the ranges differ. The places where a segment gets into a list are `add_segment_` and `place_segment_`.
+Both have the same common part, only `PoolAllocator` and the ranges differ. The places where a segment gets into a list are `find_segment_` and `place_segment_`.
 
 1. **simple**, built: segments of a size are in one list in any order. New segments come from the first segment pool that has a free one.
 2. **grouped**: a list of a size consists of ranges, a range is all segments of one segment pool in this list. A segment is always put next to the others of its
@@ -43,7 +43,7 @@ Both have the same common part, only `PoolAllocator` and the ranges differ. The 
 
 ### Direct retire
 
-An experiment on top of the variant "simple", independent of the choice between the two variants. Call sites: `TlaMemoryView::deallocate_remote_` and
+An experiment on top of the variant "simple", independent of the choice between the two variants. Call sites: `TlaMemoryView::deallocate_remote` and
 `PoolAllocatorView::reclaim`.
 
     now:     chunk -> segment -> segment pool -> tla
@@ -60,6 +60,8 @@ An experiment on top of the variant "simple", independent of the choice between 
   chunks, not only of segment pools. (c) The rest stays in a private field of the segment pool and its flag stays raised, the contract of
   `core/retire_reclaim.hpp` allows this. The segment pool is postponed in the tla as now.
 
+Since then the chain with segments has lost the walk, which the direct one cannot avoid: its list has chunks of different segments.
+
 Expected gain: one atomic operation less for the first free into a segment, less code, no writes of other threads to handles of segments.
 Expected loss: all threads that free into one chunk of the rca compete for one word instead of one per segment. The bigger the chunk, the worse.
 
@@ -67,5 +69,5 @@ Expected loss: all threads that free into one chunk of the rca compete for one w
 
 - Handles have the same offset in every chunk, so with many chunks they compete for the same sets of the cache. Look at `small-random-big-heap`. If it is
   visible, shift the beginning of handles from chunk to chunk.
-- Reclaim walks over freed chunks, they are not in the cache: 30 - 90 ns per chunk if they come from a core with another L3, 3 ns if they are in L2.
+- (gone) Reclaim walked over freed chunks, 30 - 90 ns each if they came from a core with another L3. Now a list comes back as a whole, see "segment pools" in `DESIGN.md`.
 - Objects of 16 bytes take 32 now.

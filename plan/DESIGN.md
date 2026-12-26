@@ -237,6 +237,8 @@ Memory of a single allocation is reused. Which segment gives out a chunk is deci
 - `PoolConfig::find(size, alignment)`: the smallest size of both sets that is suitable for both arguments, empty if there is none. No search: let `1 << k` be the
   least suitable power of two, the only half-step that can be better is `3 << (k - 2)`. If powers of two are over, the half-steps `3 << (k - 1)` and
   `3 << k` are left.
+- `PoolSizeTable`: the answers for requests up to 4 KiB, a byte for every 32, index `((size - 1) | (alignment - 1)) >> 5`. Size and alignment of zero, alignments above
+  the limit and everything that pools do not serve give an empty size, `find` or arenas follow. An alignment that is not a power of two is not noticed.
 - On the sizes of the benchmarks (log-uniform) rounding costs about 39 % with powers of two alone and 18 % with half-steps.
 
 **Layout, `core/segment_layout.hpp`.** Pure math.
@@ -251,16 +253,17 @@ Memory of a single allocation is reused. Which segment gives out a chunk is deci
 
 **Segment, `core/segment_chunk_pool.hpp`.** Gives out chunks, knows nothing about other threads.
 
-- Shared line: retire word (list of chunks), next retired, range. Private line: list entry, free chunks, `top`, number of used chunks, a copy of the range.
+- Shared line: retire word (first and last retired chunk, their number), next retired, range. Private line: list entry, free chunks, `top`, number of used chunks, a copy of the range.
 - `SegmentRange`: memory, records of the shadow, first and end number, inverse of the odd factor of the size, shift, size. It changes only while the
   segment is empty.
 - Free chunks are linked through their own memory, 8 bytes at the beginning. Under asan the link is readable, the rest is poisoned.
 - `number = rotr32(offset * inverse, shift)`: one multiplication instead of a division. An address that is not the beginning of a chunk gives a number
   above `end`, so one comparison with `first` and `end` verifies everything. The owner compares with `top` instead of `end`.
 - Every free also verifies that the request leads to the size of the segment. A double free without the shadow is found only if more chunks are freed than
-  are in use.
+  are in use, or if other threads free a chunk twice before the owner reclaims it.
 - `allocate = take + begin_use`, `deallocate = end_use + put`. `end_use` does the checks, the shadow and the poisoning, `put` gives the chunk back. A chunk that is
-  cached somewhere else stops in between: it is freed for the shadow, but its segment counts it as used.
+  cached somewhere else stops in between: it is freed for the shadow, but its segment counts it as used. Nobody does it now.
+- `take` prefetches the next free chunk for writing and clears the link of the one it gives out, see the marks below.
 
 **Segment pool, `core/segment_pool.hpp`.** Gives out segments: `acquire(PoolSize)`, `release(segment)`, `segment(ptr)`.
 
@@ -268,7 +271,6 @@ Memory of a single allocation is reused. Which segment gives out a chunk is deci
 - Segments that were used before go first, the last released one is the first of them.
 - Handles of segments that nobody uses are zeroed: all of them when the pool is created, one when it is released. So they have no chunks and any free into them
   is rejected, by any thread, without knowing what is in use.
-- `change_size(segment, size)`: an empty segment that its user has kept gets another size without a way through the pool, false if it has no place for it.
 - `full()`: all segments are in use. A pool that is not full may still have no segment for a size.
 - asan: the handles are in memory that another process may have used as a part of an arena, and poisoning is local to a process. So `segment(ptr)` and
   `RetiredSegments::pop` unpoison the handle, access to a link of a chunk unpoisons the link, and whoever claims a tla of a dead thread calls
@@ -276,7 +278,15 @@ Memory of a single allocation is reused. Which segment gives out a chunk is deci
 
 **Three levels, `core/segment_retire.hpp`.** `retire_chunk` retires a chunk to its segment and, if the segment was not retired, the segment to the pool. If its result is
 not `retired()` the caller retires the pool to the tla, exactly as an arena. `reclaim_segments(pool)` takes the list of segments, `reclaim_chunks(segment)` gives the chunks
-back and returns their number. The list of chunks is walked: the owner needs their number and the last one, it writes only the last one.
+back and returns their number.
+
+- `RetiredChunkList` is what the word of a segment holds: `| first 21 | last 21 | number 21 | flag |`, chunks are numbers. So the owner links the last chunk to its free ones and
+  does not read the list. For retire-reclaim it is data that is not a sum, `retire_update` (`retire_data` is a case of it). Arenas and their contract are not concerned.
+- 21 bits are enough for segments of 64 MiB. What does not fit is not counted: the word is `| first + 1 | 0 | flag |` and the owner walks through the list.
+- A chunk that is retired twice makes the list a circle, and the number is wrong. Links of retired chunks are marked with the lowest bit, the last one points to itself and has
+  two marks. A thread that retires a chunk takes its first word with an exchange and leaves a mark there. If the word was a marked address in the segment already, the chunk is
+  suspected and the list is not counted anymore: the owner walks through it, finds the end or aborts because there are more chunks than used ones. An allocation removes the mark.
+  An exchange and not a load, because of two threads that free the same chunk at once. It costs nothing that can be measured.
 
 ### rca, `core/region_specs.hpp`, `core/region_pools.hpp`, `core/region_chunk_allocator.hpp`, `core/chunk_shadow.hpp`
 
@@ -410,25 +420,23 @@ Reclaimed reclaim(SegmentPool* pool);                                     // sam
 SegmentPool* take_idle();                                                 // gives up the caches, to be repeated until nullptr
 ```
 
-- Lists: segments of every size that are neither full nor empty, segment pools that are not full. Everything is put to the head, the head is used. No order
-  (variant "simple").
-- Allocate: cached chunk -> first segment of the list -> cached empty segment of this size -> free segment of the first pool that has a suitable one ->
-  cached empty segment of another size.
-- Free by the owner: a chunk of a segment that is neither full nor about to become empty goes to its segment. Only on these two edges the cache is used: if it has no
-  chunk of this size, the chunk stays there and the segment does not change its state.
-- An empty segment is cached if there is none of its size, otherwise it returns to its pool.
-- Reclaimed chunks go to their segments, never to the cache of chunks. A reclaim works on one segment pool and releases it at most once, after its last segment.
-- A cached chunk counts as used in its segment, a cached segment counts as used in its pool. So the caches hold at most two chunks of the rca per size until `take_idle`.
+- Lists: segments of every size, segment pools that are not full. What comes back is put to the head, the head is used. No order (variant "simple").
+- A full segment stays in its list until an allocation comes across it. A free puts it to the head if it is not in the list.
+- One empty segment of every size is kept (`IdleSegment`): it stays in the list too, at the end, and counts as used in its pool. Any other one returns to its pool at once.
+- Allocate: first segment of the list that is not full -> free segment of the first pool that has a suitable one.
+- If the tla cannot get a new chunk of the rca it takes the idle segments back with `take_idle`, then they can get any size.
+- A reclaim works on one segment pool and releases it at most once, after its last segment.
 
-Why the caches are like this, ns per object, medians of 3 - 5 rounds:
+What was tried and is slower, ns per object, medians:
 
-- The cache of chunks for every free, as it was designed: `small-random` 40 with one thread instead of 35, `small-lifetimes` 33 instead of 25. If objects die in random order it is
-  a coin toss whether the cache is occupied, and it saves nothing while the segment stays in its list. Without the cache at all `small-pair` takes 48 instead of 23.
-- One cached empty segment for all sizes, as it was designed: `small-pipe` 72 with 12 threads instead of 47. What other threads free comes back in portions, a whole segment at a time
+- A cache of chunks, one per size: for every free, as it was designed, `small-random` 40 instead of 35, `small-lifetimes` 33 instead of 25. Only on the edges, when a segment is full
+  or about to become empty: `small-random` 27.4 instead of 25.2, every allocation has to look there. Segments that stay in their lists on both edges do not need it.
+- One idle segment for all sizes, as it was designed: `small-pipe` 72 with 12 threads instead of 47. What other threads free comes back in portions, a whole segment at a time
   becomes empty, and with 14 sizes most of them went through their pool: a segment gave out 2.5 chunks between two such trips.
+- An idle segment that any other size may take before a new segment pool is needed: `small-pair` 25.7 instead of 18.5, 14 sizes take it from each other.
 
-First measurement, 2026-12-26: ns per object, before (`master`) / with pools / pools turned off / glibc, medians of 9 runs over 3 copies of the library, default config,
-checks off. The full comparison is stage 16.
+First measurement, 2026-12-26, before stage 16: ns per object, before (`master`) / with pools / pools turned off / glibc, medians of 9 runs over 3 copies of the library,
+default config, checks off.
 
 | scenario | 1 thread (2 for the last two) | 12 threads |
 | --- | --- | --- |
@@ -443,8 +451,68 @@ checks off. The full comparison is stage 16.
 - With one thread pools take 5 - 11 ns more: 348 instructions per object instead of 262, `find` in both operations and a handle per segment that is
   not always in L1.
 - `small-fan-out` with 2 threads: more than a half of the time of the allocating thread is the walk over the lists of retired chunks, they are in the cache of
-  the other core. Arenas get only a number of bytes.
+  the other core. Arenas get only a number of bytes. There is no walk anymore, see below.
 - Peak of memory in MiB: `small-replacement` 824 / 80 / 824 / 69, `mixed-replacement` 328 / 320 / 328 / 82. In the latter almost all bytes are in objects above 4 KiB.
+
+### pools after tuning (stage 16)
+
+ns per object, `master` (arenas) / "simple" before the tuning / after / glibc, medians of 9 runs over 3 copies of the library, default config, checks off. Threads are pinned, cpus
+0 - 5 and 6 - 11 have different L3.
+
+| scenario | 1 thread | 12 threads |
+| --- | --- | --- |
+| small-random | 22.5 / 34.3 / 23.5 / 22.6 | 203 / 37.9 / 26.6 / 25.5 |
+| small-lifo | 16.6 / 22.9 / 16.5 / 25.5 | 18.5 / 25.3 / 18.4 / 29.0 |
+| small-pair | 17.4 / 22.2 / 17.0 / 12.1 | 19.2 / 24.3 / 18.7 / 13.2 |
+| small-lifetimes | 22.4 / 25.0 / 18.4 / 16.5 | 200 / 28.4 / 21.5 / 18.8 |
+| thread-churn | 73.5 / 66.4 / 57.5 / 76.1 | 296 / 340 / 265 / 410 |
+| medium-lifo | 71.6 / 73.9 / 72.7 / - | |
+| mixed-lifo | 41.5 / 47.6 / 39.9 / - | 301 / 298 / 283 / - |
+
+| scenario | 2 threads, one L3 | 2 threads, two L3 | 4 threads | 12 threads |
+| --- | --- | --- | --- | --- |
+| small-pipe | 38.5 / 42.1 / 54.4 / 282 | 130 / 133 / 163 / 737 | | 45.4 / 45.6 / 61.5 / 300 |
+| small-fan-out | 24.1 / 53.2 / 32.7 / 270 | 65.4 / 174 / 110 / 627 | 104 / 67.8 / 53.4 / - | 377 / 262 / 276 / 4016 |
+| small-exchange | 53.4 / 68.3 / 48.3 / 27.0 | | 66.8 / 90.7 / 60.6 / 32.5 | 235 / 281 / 190 / 117 |
+| mixed-exchange | | | | 488 / 487 / 451 / - |
+
+- `small-random` with one thread: 262 / 348 / 239 instructions, 109 / 163 / 113 cycles per object.
+- MiB after `trim` in `shrink`, medians of 5 seeds: 96 MiB 72 / 46 / 28 / 47, 192 MiB 72 / 52 / 44 / 92. Peak of `small-replacement` with 64 MiB: 792 / 82 / 82 / 70.
+- `master` has `retired_period = 64` here. With 256 its `small-exchange` is 226 with 12 threads, `small-fan-out` 22.7 with 2.
+
+What was done, every step alone is in the message of its commit:
+
+- Table of sizes, one lookup instead of `find`.
+- `cuw4_alloc` and `cuw4_free` contain only the hot path of pools, `allocate_from_pools` and `deallocate_to_pools`. Everything else is in functions that end them (tail calls), so
+  the hot path saves no registers for them and has no stack protector. Requests that do not go to pools must leave it early: at first `medium-lifo` lost 6 %.
+- The loops of retire work with integers instead of `RetireReclaimPtr`: gcc protected the stack of every free into another tla because of the address of the expected value.
+- Full and idle segments stay in their lists, no cache of chunks. Shrink of the heap leaves less memory: segments that lose a chunk now and then do not come to the head anymore.
+- Retired chunks come back without a walk.
+- The next free chunk is prefetched for writing.
+- No pause between attempts to retire a chunk or a segment: `small-fan-out` 290 -> 271 with 12 threads. It is still 5 % behind the version with the walk there, threads that free faster
+  collide more often on the word of a segment.
+- `retired_period` is 256 instead of 64. After every reclaim other threads go through the whole chain once again, and with 64 operations there are one or two chunks per segment to
+  collect. This was the main cost of `small-exchange`. Arenas gain up to 6 % as well.
+
+Causes, by `perf`:
+
+- `small-exchange` with 12 threads, "simple": 28 % of the time was the walk, 21 % allocation, mostly the link of a chunk that is in the cache of another core. The rest is the benchmark
+  itself, its objects come from other cores.
+- `thread-churn` with 12 threads: 47 % was allocation, half of it waited for the link of a chunk that the previous thread had freed. Without the walk it is faster than arenas.
+- `small-pipe` with 2 threads became slower, 42 -> 54: the thread that allocates is faster than the one that frees now, so the queue of the benchmark is always full and
+  both threads fight for its last place. If the first thread waits until a half of the queue is free, `small-pipe` takes 21.6, 41 before the tuning and 13.6 with arenas (40 in the usual
+  benchmark). A free into a pool of another thread writes to the freed memory, a free into an arena does not, this difference remains.
+
+The longest pause of a thread after another one has freed 1000000 objects, ms, "simple" / tuned / master, `scripts/compare/pause.cpp`: 32 B 33.5 / 0.012 / 0.007, 1 KiB 44 / 1.9 / 1.9,
+200000 objects of 4 KiB 10.5 / 1.5 / 1.4. What is left is the release of chunks of the rca, the same as in arenas. So `max_allocations_per_reclaim` from `experiment/pools-direct-retire`
+is not needed: a reclaim takes a time proportional to the number of segments. Only a double free, or data of the program that looks like a mark, brings the walk back.
+
+What did not help:
+
+- A table for the split of a chunk (`handle_shifts` in `RegionSpecs`): 7 instructions less, but `small-lifo` 16.2 -> 17.9, one more load in the chain that the free waits for.
+- Prefetch of the freed chunk at the beginning of a free into another tla: no difference.
+- An exponential backoff in the retire loops: `small-fan-out` 35 - 40 % slower. A prefetch of the word for writing: no difference.
+- `retired_period = 1024`: `small-exchange` 179 instead of 197 with 12 threads, `small-fan-out` 35 instead of 38. Not taken, memory that is not needed anymore would come back later.
 
 ## alloc
 
@@ -500,7 +568,7 @@ The handle of a cached chunk is an `UnusedChunk`: an empty header, the memory, a
 `AllocatorView::create(options, prev_abandoned)`, `destroy`. `create` validates the options. The layout of the area is computed in one
 place, `allocator_layout`: allocator, metadata, tla slots, shadows, regions of rca, regions of rca_huge.
 `rca(kind)`, `find_rca(ptr)`, `abandoned(ptr)`, `limits()`: cutoff, max alignment, max allocation size per category (0 if disabled),
-`allow(category, size, alignment)` tells if a request can be served at all, `batch_layout(category, count, size, alignment)` does the same for a batch
+`pool_sizes` (the table), `allow(category, size, alignment)` tells if a request can be served at all, `batch_layout(category, count, size, alignment)` does the same for a batch
 and gives its layout, `pool_size(category, size, alignment)` is empty if the request goes to arenas. Counts greater than the maximum size are rejected first, so nothing overflows afterwards.
 `AllocatorStats`: `RcaStats` of both rcas, chunks per category, cached chunks, tlas by state, abandoned frees. Everything about tlas is a
 sum over the slots, there are no shared counters for it: they would become wrong if a process is killed.
@@ -509,6 +577,8 @@ sum over the slots, there are no shared counters for it: they would become wrong
 
 - `alloc/tla_view.hpp`, `TlaMemoryView { Allocator*, ThreadLocalAllocator* }`: `allocate(category, size, alignment)`,
   `allocate_batch(category, count, size, alignment)`, `deallocate(ptr, size, alignment)`, `reclaim(max_arenas)`, `release_idle()`, `stats()`.
+  - `allocate_from_pools`, `deallocate_to_pools`: hot paths of `allocate` and `deallocate`. They do nothing and tell so if the request is not usual or no segment has a free chunk.
+    `find_handle`, `deallocate_own`, `deallocate_remote` are parts of `deallocate` for whoever comes from the hot path.
   - Validation: size <= max allocation, alignment is a power of two and <= max alignment. Size 0 is treated as 1. An alignment less
     than the minimum is allowed.
   - A request that `pool_size` has a size for goes to the pools of the category. If there is no chunk for them the request
