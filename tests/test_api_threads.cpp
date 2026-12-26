@@ -72,7 +72,6 @@ TEST(ApiThreads, EveryThreadHasItsOwnTla) {
     });
 }
 
-// The guard retires the tla before the death of the thread, so its memory is released without any cleanup.
 // Operations take different ways, all of them have to take back from time to time what other threads have freed.
 TEST(ApiThreads, EveryOperationReclaims) {
     expect_fresh_success("[reclaim]\nretired_period = 10\n", [] {
@@ -111,6 +110,7 @@ TEST(ApiThreads, EveryOperationReclaims) {
     });
 }
 
+// The guard retires the tla before the death of the thread, so its memory is released without any cleanup.
 TEST(ApiThreads, GuardReleasesIdleMemory) {
     expect_fresh_success("", [] {
         std::thread{[] { cuw4_free(cuw4_alloc(1 << 20, 16), 1 << 20, 16); }}.join();
