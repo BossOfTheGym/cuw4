@@ -24,14 +24,15 @@
 using namespace cuw4;
 
 namespace {
-    // 144 MiB: what is lost is never given back, so only the size of the heap limits the memory that the test can take
+    // 272 MiB: what is lost is never given back, so only the size of the heap limits the memory that the test can take. About 150 killed threads
+    // take up to 210 MiB with them. The rest must be enough for the survivors: a thread without any memory gets none if others hold all of it.
     constexpr const char* kill_config =
         "[allocator]\n"
         "heap_sharing = shared\n"
         "max_threads = 1024\n"
         "size_cutoff_log2 = 12\n"
         "[rca]\n"
-        "region_size_log2 = 24\n"
+        "region_size_log2 = 25\n"
         "min_chunk_size_log2 = 14\n"
         "max_chunk_size_log2 = 21\n"
         "splits_log2 = 3\n"
