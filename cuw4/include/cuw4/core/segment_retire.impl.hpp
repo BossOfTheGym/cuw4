@@ -74,7 +74,7 @@ namespace cuw4 {
 
         const uint32 number = range.number(chunk);
         const bool suspected = mark_retired_(range, chunk);
-        RetireReclaimPtr previous = RetireReclaimView{&segment->retired}.retire_update(SimpleBackoff{}, [&](uint64 data) {
+        RetireReclaimPtr previous = RetireReclaimView{&segment->retired}.retire_update(NoBackoff{}, [&](uint64 data) {
             const auto list = RetiredChunkList::from_data(data);
             const uint64 link = list.empty
                 ? (uint64)chunk | retired_end_marks_
@@ -85,7 +85,7 @@ namespace cuw4 {
         if (previous.retired()) {
             return previous;
         }
-        return RetireReclaimView{&pool.pool->chunk.retired}.retire_ptr(segment, SimpleBackoff{}, SegmentRetireOps{});
+        return RetireReclaimView{&pool.pool->chunk.retired}.retire_ptr(segment, NoBackoff{}, SegmentRetireOps{});
     }
 
     inline RetiredSegments reclaim_segments(SegmentPoolView pool) {
