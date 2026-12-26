@@ -118,6 +118,7 @@ namespace cuw4 {
             }
             SegmentChunkPoolView view{segment};
             void* ptr = view.allocate(size);
+            CUW4_CHECK(ptr, "a segment that is not full has lost its chunks");
             if (view.full()) {
                 list_erase(&segment->list_entry);
             }
