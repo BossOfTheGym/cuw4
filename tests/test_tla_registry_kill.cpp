@@ -156,6 +156,38 @@ INSTANTIATE_TEST_SUITE_P(Scenario, TlaRegistryKill, testing::Values(
         },
         1
     },
+    // 3 chunks in 2 segments of a segment pool
+    Scenario{
+        "allocate_segments_and_retire",
+        [](KillTest&) {},
+        [](KillTest& state) {
+            TlaUser user = acquire(state);
+            void* ptrs[8];
+            for (void*& ptr : ptrs) {
+                ptr = user.allocate(4096);
+                if (!ptr) {
+                    return false;
+                }
+            }
+            for (uint i = 0; i < 8; i++) {
+                user.deallocate(ptrs[i * 3 % 8], 4096);
+            }
+            state.test.registry.retire(user.view.tla);
+            return true;
+        },
+        1
+    },
+    Scenario{
+        "cleanup_segments",
+        [](KillTest& state) {
+            state.add_threads(3, 4096, true);
+            for (const Allocation& allocation : state.allocations) {
+                TlaMemoryView{state.test.view.allocator, nullptr}.deallocate(allocation.ptr, allocation.size, 16);
+            }
+            state.allocations.clear();
+        },
+        [](KillTest& state) { state.test.registry.cleanup(); return true; }
+    },
     Scenario{
         "remote_free",
         [](KillTest& state) { state.add_threads(1, 100, true); },

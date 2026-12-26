@@ -19,7 +19,8 @@ namespace {
         return view.allocate(category, size, alignment);
     }
 
-    void* allocate(ArenaCategory category, uint64 size, uint64 alignment) {
+    // always_inline: the category is a constant in every function of the interface, it decides if there are pools
+    [[gnu::always_inline]] inline void* allocate(ArenaCategory category, uint64 size, uint64 alignment) {
         ThreadLocalAllocator* tla = thread_state.tla;
         if (!tla) [[unlikely]] {
             tla = start_thread();

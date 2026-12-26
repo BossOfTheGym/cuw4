@@ -53,12 +53,15 @@ namespace cuw4 {
     struct AllocatorLimits {
         // A request that is not allowed never succeeds, an allowed one fails only if there is no memory.
         bool allow(ArenaCategory category, uint64 size, uint64 alignment) const;
-        // Same for a batch, falsy if it is not allowed. A batch is allocated from one chunk. Size zero is treated as 1.
+        // The size of pools the request goes to, empty if it goes to arenas. The size must not be zero.
+        PoolSize pool_size(ArenaCategory category, uint64 size, uint64 alignment) const;
+        // Same as allow for a batch, falsy if it is not allowed. A batch is allocated from one chunk. Size zero is treated as 1.
         BatchLayout batch_layout(ArenaCategory category, uint64 count, uint64 size, uint64 alignment) const;
 
         uint64 size_cutoff{};
         uint64 max_alignment{};
         uint64 max_alloc_size[num_arena_categories]{}; // zero if the rca is disabled
+        PoolConfig pool{};
     };
 
     struct Allocator {

@@ -28,6 +28,7 @@
 #include "cuw4/alloc/stats.hpp"
 #include "cuw4/arena/arena_allocator.hpp"
 #include "cuw4/arena/arena_list.hpp"
+#include "cuw4/arena/pool_allocator.hpp"
 #include "cuw4/arena/step_split_bins.hpp"
 #include "cuw4/core/graveyard.hpp"
 #include "cuw4/core/retire_reclaim.hpp"
@@ -36,11 +37,22 @@
 namespace cuw4 {
     enum class TlaState : uint32 { Free, Alive, Dying, Dead, Cleaning, Corrupted };
 
-    // Arenas of one category.
+    // Arenas and pools of one category.
     struct ArenaSet {
         ArenaList small{};
         StepSplitBins large{};
+        PoolAllocator pools{}; // empty if the category does not use them
     };
+
+    // Handle of a chunk that is kept by the tla but not in use, replaces the one of its last user. The header is empty, so a free into the
+    // chunk is detected.
+    struct UnusedChunk {
+        ChunkHeader header{};
+        void* memory{};
+        ListEntry list_entry{};
+    };
+
+    static_assert(sizeof(UnusedChunk) <= conf_handle_size);
 
     struct alignas(conf_owner_alignment) ThreadLocalAllocator {
         // Survives reuse of the slot: others may access it at any time.
@@ -62,7 +74,7 @@ namespace cuw4 {
         uint64 ops_until_reclaim{};
         uint64 ops_until_cleanup{};
         RetiredChunks postponed{};                             // taken from `retired` but not processed yet
-        ListEntry cached_arenas[num_rcas][conf_max_regions]{}; // lists of arenas in unused chunks
+        ListEntry cached_chunks[num_rcas][conf_max_regions]{}; // lists of UnusedChunk
         ArenaSet arenas[num_arena_categories]{};
     };
 

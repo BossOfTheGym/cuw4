@@ -11,6 +11,7 @@ struct TestConfig {
     const char* text;
     cuw4::uint64 cutoff = 1 << 14;
     bool retain = false; // of the main rca
+    bool pools = true;
 };
 
 inline void PrintTo(const TestConfig& config, std::ostream* out) {
@@ -117,5 +118,23 @@ inline constexpr TestConfig test_configs[] = {
         CUW4_TEST_SMALL_HUGE CUW4_TEST_DIAGNOSTICS,
         1 << 14,
         true,
+    },
+    // small sizes go to arenas as well
+    {
+        "NoPools",
+        "[allocator]\n"
+        "size_cutoff_log2 = 10\n"
+        "[rca]\n"
+        "region_size_log2 = 25\n"
+        "min_chunk_size_log2 = 18\n"
+        "max_chunk_size_log2 = 21\n"
+        "splits_log2 = 2\n"
+        "[pool]\n"
+        "max_size_log2 = 0\n"
+        "max_half_size_log2 = 0\n"
+        CUW4_TEST_SMALL_HUGE CUW4_TEST_FREQUENT_RECLAIM CUW4_TEST_DIAGNOSTICS,
+        1 << 10,
+        false,
+        false,
     },
 };

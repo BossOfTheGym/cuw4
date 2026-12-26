@@ -19,13 +19,14 @@ namespace cuw4 {
         for (uint32 i = 0; i < num_arena_categories; i++) {
             ArenaSet& set = tla->arenas[i];
             if (!ArenaListView::create(Memory::from(&set.small))
-                || !StepSplitBinsView::create(Memory::from(&set.large), {.max_arena_size_log2 = config.max_chunk_size_log2[i]})) {
+                || !StepSplitBinsView::create(Memory::from(&set.large), {.max_arena_size_log2 = config.max_chunk_size_log2[i]})
+                || !PoolAllocatorView::create(Memory::from(&set.pools))) {
                 return {};
             }
         }
-        for (auto& regions : tla->cached_arenas) {
-            for (ListEntry& arenas : regions) {
-                list_init(&arenas);
+        for (auto& regions : tla->cached_chunks) {
+            for (ListEntry& chunks : regions) {
+                list_init(&chunks);
             }
         }
         tla->id = config.id;

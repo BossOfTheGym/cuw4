@@ -29,8 +29,8 @@ INSTANTIATE_TEST_SUITE_P(HeapSharing, AllocatorTest, testing::Values(HeapSharing
 
 TEST(ArenaType, RawValues) {
     uint32 raw = 0;
-    for (uint32 category = 0; category < num_arena_categories; category++) {
-        for (uint32 kind = 0; kind < num_arena_kinds; kind++, raw++) {
+    for (uint32 kind = 0; kind < num_arena_kinds; kind++) {
+        for (uint32 category = 0; category < num_arena_categories; category++, raw++) {
             ArenaType type = ArenaType::from_raw(raw);
             EXPECT_EQ(type.category, (ArenaCategory)category);
             EXPECT_EQ(type.kind, (ArenaKind)kind);
@@ -39,6 +39,23 @@ TEST(ArenaType, RawValues) {
     }
     EXPECT_EQ(rca_kind(ArenaCategory::Huge), RcaKind::Huge);
     EXPECT_EQ(rca_kind(ArenaCategory::LongTerm), RcaKind::Main);
+}
+
+TEST(AllocatorLimits, PoolSize) {
+    AllocatorOptions options = small_options();
+    TestAllocator test{options};
+    const AllocatorLimits& limits = test.view.allocator->limits;
+    for (ArenaCategory category : {ArenaCategory::General, ArenaCategory::LongTerm}) {
+        EXPECT_EQ(limits.pool_size(category, 100, 16), PoolSize::create(7, false));
+        EXPECT_EQ(limits.pool_size(category, 100, 32), PoolSize::create(7, false));
+        EXPECT_EQ(limits.pool_size(category, 4096, 4096), PoolSize::create(12, false));
+        EXPECT_FALSE(limits.pool_size(category, 4097, 16));
+    }
+    EXPECT_FALSE(limits.pool_size(ArenaCategory::ShortTerm, 100, 16));
+    EXPECT_FALSE(limits.pool_size(ArenaCategory::Huge, 100, 16));
+    options.pool = {};
+    TestAllocator without_pools{options};
+    EXPECT_FALSE(without_pools.view.allocator->limits.pool_size(ArenaCategory::General, 100, 16));
 }
 
 TEST(AllocatorLayout, PartsDoNotOverlap) {

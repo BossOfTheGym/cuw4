@@ -1,6 +1,6 @@
 #pragma once
 
-// A category is a separate set of arenas, so allocations of different categories never share a chunk.
+// A category is a separate set of arenas and pools, so allocations of different categories never share a chunk.
 // Huge takes chunks from the second rca, others take them from the main one. The name tells nothing about the size of allocations, and
 // whether the pages are huge depends on the config of the rca.
 
@@ -20,19 +20,26 @@ namespace cuw4 {
         return category == ArenaCategory::Huge ? RcaKind::Huge : RcaKind::Main;
     }
 
-    // which arena allocator of the category
-    enum class ArenaKind : uint32 { Small, Large };
+    // Does the category use pools for the sizes they have. A short-lived allocation does not keep an arena for long, and huge pages are not
+    // for small allocations.
+    constexpr bool uses_pools(ArenaCategory category) {
+        return category == ArenaCategory::General || category == ArenaCategory::LongTerm;
+    }
 
-    inline constexpr uint32 num_arena_kinds = 2;
+    // which allocator of the category, the handle of a chunk is SegmentPool for Pool and FastArena for others
+    enum class ArenaKind : uint32 { Small, Large, Pool };
 
-    // Type of an arena stored in its header, tells which arena allocator the arena belongs to.
+    inline constexpr uint32 num_arena_kinds = 3;
+
+    // Type of a chunk stored in its header, tells what its handle is and which allocator it belongs to.
     struct ArenaType {
+        // the number of categories is a power of two, so there is nothing to divide
         static constexpr ArenaType from_raw(uint32 raw) {
-            return {(ArenaCategory)(raw / num_arena_kinds), (ArenaKind)(raw % num_arena_kinds)};
+            return {(ArenaCategory)(raw % num_arena_categories), (ArenaKind)(raw / num_arena_categories)};
         }
 
         constexpr uint32 raw() const {
-            return (uint32)category * num_arena_kinds + (uint32)kind;
+            return (uint32)kind * num_arena_categories + (uint32)category;
         }
 
         ArenaCategory category{};
