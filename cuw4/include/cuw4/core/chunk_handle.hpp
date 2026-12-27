@@ -12,11 +12,14 @@
 //     2. what only the owner uses;
 //     3. the retire word and the link, written by threads that free memory of others. What the word holds depends on the kind of the handle.
 // See retire_reclaim.hpp for the rules, chunk_header.hpp for the header.
+//
+// An arena in a segment of a chunk has such a handle too, see arena_segments.hpp. It is retired by itself, not the chunk.
 
 #include <type_traits>
 
 #include "cuw4/base/conf.hpp"
 #include "cuw4/base/ptr.hpp"
+#include "cuw4/base/sanitizers.hpp"
 #include "cuw4/core/chunk_header.hpp"
 #include "cuw4/core/retire_reclaim.hpp"
 
@@ -27,6 +30,8 @@ namespace cuw4 {
 
         // Field of every handle. Belongs to whoever retires or reclaims the chunk, protected by the retired flag.
         ChunkHandle*& next_retired() {
+            // asan: the handle of an arena in a segment is in memory that another process may have poisoned for itself
+            unpoison_memory(this, conf_handle_size);
             return *(ChunkHandle**)advance_ptr(this, (ptrdiff)next_retired_offset);
         }
 
