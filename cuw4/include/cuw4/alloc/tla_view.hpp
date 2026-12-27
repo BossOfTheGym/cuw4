@@ -46,7 +46,7 @@ namespace cuw4 {
         // Aborts if the pointer does not belong to the allocator, nullptr included.
         void deallocate(void* ptr, uint64 size, uint64 alignment);
 
-        // Hot paths of the two functions above: a small request that a segment of the tla has a chunk for, a free into a segment pool of the tla.
+        // Hot paths of the two functions above: a small request that a pool of the tla has a chunk for, a free into a segment pool of the tla.
         // nullptr or false: nothing has been done, call the function above. An allocation gets the size from AllocatorLimits::pool_size, it
         // must not be empty. The category must use pools and the alignment must be valid.
         // A free is the same as deallocate_own, see below.

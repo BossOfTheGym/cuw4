@@ -853,6 +853,46 @@ TEST_P(TlaViewPools, Adoption) {
     expect_everything_returned(test, {heir});
 }
 
+// A thread that is killed gives nothing back itself. Its deferred chunks are used by the heir or found by a cleanup.
+TEST(TlaViewDeferred, OutliveTheThread) {
+    for (bool adopt : {false, true}) {
+        AllocatorOptions options = with_diagnostics(small_options());
+        options.allocator.max_threads = 1;
+        TestAllocator test{options};
+        std::vector<void*> live;
+        void* last = nullptr;
+        std::thread{[&] {
+            TlaUser user = test.mortal_user();
+            for (uint i = 0; i < 1000; i++) {
+                live.push_back(user.allocate(200));
+            }
+            for (uint i = 0; i < live.size(); i += 2) {
+                last = live[i];
+                user.deallocate(live[i], 200);
+                live[i] = nullptr;
+            }
+        }}.join();
+        const uint64 used = used_chunks(test.stats());
+        EXPECT_GT(used, 1u);
+        if (!adopt) {
+            test.cleanup_all();
+        }
+        TlaUser heir = test.user();
+        for (uint i = 0; i < live.size(); i += 2) {
+            live[i] = heir.allocate(200);
+            ASSERT_NE(live[i], nullptr);
+            if (adopt && i == 0) {
+                EXPECT_EQ(live[i], last);
+            }
+        }
+        EXPECT_EQ(used_chunks(test.stats()), used);
+        for (void* ptr : live) {
+            heir.deallocate(ptr, 200);
+        }
+        expect_everything_returned(test, {heir});
+    }
+}
+
 TEST_P(TlaView, AbandonedMemory) {
     TestAllocator oldest{options()};
     TestAllocator middle{options(), oldest.view.allocator};
