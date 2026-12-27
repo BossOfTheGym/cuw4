@@ -91,10 +91,10 @@ namespace cuw4 {
     };
 
     struct RegionChunkAllocator {
-        // Immutable, read on every deallocation.
-        RegionSpecs specs{};
+        // Immutable. The first cacheline is all that is needed to find the handle of a chunk, it is read on every deallocation.
         void* regions{};
         void* handles{};
+        RegionSpecs specs{};
         uint32* links{};
         void* shadow{};                 // nullptr if it is off
         ChunkShadowView chunk_shadow{}; // falsy if it is off
@@ -151,7 +151,7 @@ namespace cuw4 {
         }
 
         Chunk chunk_(const ChunkLocation& location) const;
-        void* handle_(const ChunkLocation& location) const;
+        void* handle_(uint64 handle) const;
         bool commit_(const Chunk& chunk);
         void decommit_(const Chunk& chunk);
 

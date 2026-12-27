@@ -14,14 +14,15 @@ using namespace cuw4;
 namespace {
     constexpr uint32 null_handle = RegionPoolsView::null_handle;
 
-    // regions of 32, 16 and 8 chunks, 4 splits
+    // regions of 32, 16 and 8 chunks, their handles are [32, 64), [16, 32) and [8, 16), 4 splits
     struct RegionPoolsTest : testing::Test {
         RegionPoolsTest() {
             RegionPoolsView::create(&pools, specs);
         }
 
-        ChunkLocation locate(uint32 region, uint32 handle) const {
-            return specs.locate_handle(region, handle);
+        // by the number of the chunk in the region
+        ChunkLocation locate(uint32 region, uint32 chunk) const {
+            return specs.locate_handle(specs.first_handle(region, 0) + chunk);
         }
 
         // takes everything that is not committed
@@ -45,7 +46,7 @@ namespace {
             {}
         );
         // zero would be a valid link
-        std::vector<uint32> links = std::vector<uint32>(specs.num_handles, 0xABABABAB);
+        std::vector<uint32> links = std::vector<uint32>(specs.num_handles(), 0xABABABAB);
         RegionPools pools;
         RegionPoolsView view{&pools, &specs, links.data()};
     };
@@ -54,9 +55,9 @@ namespace {
 }
 
 TEST_F(RegionPoolsTest, FreshChunksAreGivenOutInOrder) {
-    EXPECT_EQ(drain(0, 0), range(0, 32));
-    EXPECT_EQ(drain(1, 0), range(32, 48));
-    EXPECT_EQ(drain(2, 0), range(48, 56));
+    EXPECT_EQ(drain(0, 0), range(32, 64));
+    EXPECT_EQ(drain(1, 0), range(16, 32));
+    EXPECT_EQ(drain(2, 0), range(8, 16));
     for (uint32 region = 0; region < 3; region++) {
         EXPECT_EQ(view.take_not_committed(region, 0), null_handle);
         EXPECT_EQ(view.take_committed(region, 0), null_handle);
@@ -64,10 +65,10 @@ TEST_F(RegionPoolsTest, FreshChunksAreGivenOutInOrder) {
 }
 
 TEST_F(RegionPoolsTest, HintSelectsFirstSplit) {
-    EXPECT_EQ(view.take_not_committed(0, 0), 0u);
-    EXPECT_EQ(view.take_not_committed(0, 1), 8u);
-    EXPECT_EQ(view.take_not_committed(0, 6), 16u);
-    EXPECT_EQ(view.take_not_committed(0, 0xFFFFFFFF), 24u);
+    EXPECT_EQ(view.take_not_committed(0, 0), 32u);
+    EXPECT_EQ(view.take_not_committed(0, 1), 40u);
+    EXPECT_EQ(view.take_not_committed(0, 6), 48u);
+    EXPECT_EQ(view.take_not_committed(0, 0xFFFFFFFF), 56u);
     // the rest is found from any split
     EXPECT_EQ(drain(0, 0xFFFFFFFF).size(), 28u);
     EXPECT_EQ(view.take_not_committed(0, 1), null_handle);
@@ -78,18 +79,18 @@ TEST_F(RegionPoolsTest, CommittedAndDecommittedChunksAreNotMixed) {
     view.put_committed(locate(0, 3));
     view.put_decommitted(locate(0, 4));
     EXPECT_EQ(view.take_committed(1, 0), null_handle);
-    EXPECT_EQ(view.take_committed(0, 2), 3u);
+    EXPECT_EQ(view.take_committed(0, 2), 35u);
     EXPECT_EQ(view.take_committed(0, 2), null_handle);
-    EXPECT_EQ(view.take_not_committed(0, 2), 4u);
+    EXPECT_EQ(view.take_not_committed(0, 2), 36u);
     EXPECT_EQ(view.take_not_committed(0, 2), null_handle);
 }
 
 TEST_F(RegionPoolsTest, ReleasedChunksAreUsedBeforeFreshOnes) {
-    EXPECT_EQ(view.take_not_committed(0, 0), 0u);
-    EXPECT_EQ(view.take_not_committed(0, 0), 1u);
+    EXPECT_EQ(view.take_not_committed(0, 0), 32u);
+    EXPECT_EQ(view.take_not_committed(0, 0), 33u);
     view.put_decommitted(locate(0, 0));
-    EXPECT_EQ(view.take_not_committed(0, 0), 0u);
-    EXPECT_EQ(view.take_not_committed(0, 0), 2u);
+    EXPECT_EQ(view.take_not_committed(0, 0), 32u);
+    EXPECT_EQ(view.take_not_committed(0, 0), 34u);
 }
 
 TEST_F(RegionPoolsTest, ChunkReturnsToItsSplit) {
@@ -97,9 +98,9 @@ TEST_F(RegionPoolsTest, ChunkReturnsToItsSplit) {
     view.put_decommitted(locate(0, 31));
     view.put_decommitted(locate(0, 0));
     view.put_decommitted(locate(0, 8));
-    EXPECT_EQ(view.take_not_committed(0, 1), 8u);
-    EXPECT_EQ(view.take_not_committed(0, 1), 31u);
-    EXPECT_EQ(view.take_not_committed(0, 1), 0u);
+    EXPECT_EQ(view.take_not_committed(0, 1), 40u);
+    EXPECT_EQ(view.take_not_committed(0, 1), 63u);
+    EXPECT_EQ(view.take_not_committed(0, 1), 32u);
 }
 
 TEST_F(RegionPoolsDeathTest, InvalidRegion) {
@@ -113,7 +114,7 @@ TEST_F(RegionPoolsTest, ChunkHasOneHolder) {
     constexpr uint num_operations = 50000;
     constexpr uint64 max_held = 6;
 
-    std::vector<uint32> holders(specs.num_handles); // not atomic: ownership of a chunk must be enough
+    std::vector<uint32> holders(specs.num_handles()); // not atomic: ownership of a chunk must be enough
     std::atomic<uint64> num_errors{};
     run_threads(num_threads, [&](uint thread) {
         std::minstd_rand random{thread + 1};
@@ -126,9 +127,9 @@ TEST_F(RegionPoolsTest, ChunkHasOneHolder) {
             num_errors += holders[handle] != thread + 1;
             holders[handle] = 0;
             if (random() % 2) {
-                view.put_committed(locate(0, handle));
+                view.put_committed(specs.locate_handle(handle));
             } else {
-                view.put_decommitted(locate(0, handle));
+                view.put_decommitted(specs.locate_handle(handle));
             }
         };
         for (uint i = 0; i < num_operations; i++) {
@@ -154,5 +155,5 @@ TEST_F(RegionPoolsTest, ChunkHasOneHolder) {
         handles.push_back(handle);
     }
     std::sort(handles.begin(), handles.end());
-    EXPECT_EQ(handles, range(0, 32));
+    EXPECT_EQ(handles, range(32, 64));
 }
