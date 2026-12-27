@@ -43,10 +43,10 @@ namespace cuw4 {
         if (!limits.allow(category, size, alignment)) [[unlikely]] {
             return nullptr;
         }
-        if (!uses_pools(category) || !limits.fits_pools(full_size(size, alignment))) {
+        if (!limits.fits_segments(category, full_size(size, alignment))) {
             return allocate_from_arenas_(category, size, alignment);
         }
-        if constexpr (conf_segment_arenas) {
+        if (uses_segment_arenas(category)) {
             SegmentArenaAllocatorView arenas = segments_(category);
             void* ptr = arenas.allocate(size, alignment);
             if (!ptr) {
@@ -72,8 +72,8 @@ namespace cuw4 {
     [[gnu::always_inline]] inline void* TlaMemoryView::allocate_from_segments(
         ArenaCategory category, uint64 size, uint64 alignment, uint64 full
     ) {
-        CUW4_ASSERT(uses_pools(category) && allocator->limits.fits_pools(full), "request does not go to segments");
-        if constexpr (conf_segment_arenas) {
+        CUW4_ASSERT(allocator->limits.fits_segments(category, full), "request does not go to segments");
+        if (uses_segment_arenas(category)) {
             void* ptr = segments_(category).allocate(size, alignment);
             if (ptr) [[likely]] {
                 add_amount_(tla->stats.operations.allocated, align(size, conf_min_alignment));
@@ -139,7 +139,7 @@ namespace cuw4 {
     }
 
     inline void* TlaMemoryView::allocate_from_new_(SegmentArenaAllocatorView arenas, ArenaType type, uint64 size, uint64 alignment) {
-        Chunk chunk = acquire_chunk_(type.category, intpow2(allocator->limits.pool.segment_size_log2));
+        Chunk chunk = acquire_chunk_(type.category, intpow2(allocator->limits.segment_arena.segment_size_log2));
         return chunk ? arenas.allocate_from(create_arena_segments_(chunk, type), size, alignment) : nullptr;
     }
 
@@ -179,7 +179,8 @@ namespace cuw4 {
     ) {
         CUW4_ASSERT(is_alignment(alignment) && is_aligned(ptr, alignment), "invalid free: pointer is not aligned");
         const ArenaType type = ArenaType::from_raw(handle->header.type());
-        if constexpr (conf_segment_arenas) {
+        // unlikely: pools go straight on, so the other kind costs them nothing
+        if (type.kind != ArenaKind::Pool) [[unlikely]] {
             if (type.kind != ArenaKind::Segment) [[unlikely]] {
                 return false;
             }
@@ -187,7 +188,7 @@ namespace cuw4 {
             return true;
         }
         const uint64 full = full_size(size, alignment);
-        if (type.kind != ArenaKind::Pool || !allocator->limits.fits_pools(full)) [[unlikely]] {
+        if (!allocator->limits.fits_pools(full)) [[unlikely]] {
             return false;
         }
         const PoolSize pool_size = PoolSize::at_least(full);
@@ -254,12 +255,12 @@ namespace cuw4 {
         RetireReclaimPtr previous;
         uint64 bytes;
         const ArenaKind kind = ArenaType::from_raw(header.type()).kind;
-        if (!conf_segment_arenas && kind == ArenaKind::Pool) {
+        if (kind == ArenaKind::Pool) {
             const PoolSize pool_size = view.allocator->limits.pool_size(size, alignment);
             previous = retire_chunk({(SegmentPool*)handle}, ptr, size, pool_size);
             bytes = pool_size.size();
         } else {
-            if (conf_segment_arenas && kind == ArenaKind::Segment) {
+            if (kind == ArenaKind::Segment) {
                 // the arena is retired, not the chunk
                 handle = &ArenaSegmentsView{(ArenaSegments*)handle}.shared_arena(ptr)->chunk;
             }
@@ -339,7 +340,7 @@ namespace cuw4 {
 
     inline uint64 TlaMemoryView::reclaim_segment_arena_(FastArena* arena, ArenaType type) {
         const uint64 used = arena->top - arena->freed;
-        // segments are in chunks of the main rca, see uses_pools
+        // small arenas are in chunks of the main rca, see uses_segment_arenas
         auto* chunk = (ArenaSegments*)find_handle(arena);
         ArenaSegments* released = segments_(type.category).reclaim(chunk, arena);
         const uint64 bytes = used - (arena->top - arena->freed);
@@ -473,7 +474,7 @@ namespace cuw4 {
             .type = type.raw(),
             .memory = chunk.memory,
             .memory_size = chunk.size,
-            .segment_size_log2 = allocator->limits.pool.segment_size_log2,
+            .segment_size_log2 = allocator->limits.segment_arena.segment_size_log2,
             .shadow = chunk.shadow,
         });
         CUW4_CHECK(segments, "cannot divide a chunk into arenas");

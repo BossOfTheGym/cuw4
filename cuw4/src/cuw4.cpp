@@ -39,15 +39,15 @@ namespace {
         return ptr;
     }
 
-    // always_inline: the category is a constant in every function of the interface, it decides if there are segments
+    // always_inline: the category is a constant in every function of the interface, it decides what segments there are
     [[gnu::always_inline]] inline void* allocate(ArenaCategory category, uint64 size, uint64 alignment) {
         ThreadLocalAllocator* tla = thread_state.tla;
-        if (uses_pools(category) && tla) [[likely]] {
+        if ((uses_pools(category) || uses_segment_arenas(category)) && tla) [[likely]] {
             TlaMemoryView view{current_allocator(), tla};
             // a size that fits is allowed, zero does not fit
             const AllocatorLimits& limits = view.allocator->limits;
             const uint64 full = full_size(size, alignment);
-            if (limits.fits_pools(full) && alignment <= limits.max_alignment && is_alignment(alignment)) [[likely]] {
+            if (limits.fits_segments(category, full) && alignment <= limits.max_alignment && is_alignment(alignment)) [[likely]] {
                 TlaOperationScope scope{tla};
                 if (void* ptr = view.allocate_from_segments(category, size, alignment, full)) [[likely]] {
                     TlaRegistryView{view.allocator}.maintain(tla);

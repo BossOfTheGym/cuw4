@@ -44,6 +44,39 @@ namespace cuw4 {
     inline constexpr uint64 min_arena_segment_size_log2 = 9;
     static_assert(sizeof(FastArena) <= max_full_size_of_segment(min_arena_segment_size_log2));
 
+    // Which requests go to arenas in segments. Describes all of them in an allocator.
+    struct SegmentArenaConfig {
+        constexpr bool enabled() const {
+            return max_size_log2;
+        }
+
+        // the greatest full_size, zero if there are none
+        constexpr uint64 max_size() const {
+            return max_size_log2 ? intpow2(max_size_log2) : 0;
+        }
+
+        uint64 max_size_log2{}; // zero turns them off
+        uint64 segment_size_log2{};
+    };
+
+    // Returns the reason why the config is invalid, nullptr if it is valid.
+    constexpr const char* segment_arena_config_error(const SegmentArenaConfig& config) {
+        if (config.segment_size_log2 < min_arena_segment_size_log2 || config.segment_size_log2 > conf_max_chunk_size_log2) {
+            return "segment_size_log2 is not in [9, 30]";
+        }
+        if (config.max_size_log2 && config.max_size_log2 < 5) {
+            return "max_size_log2 is neither 0 nor at least 5";
+        }
+        if (config.max_size_log2 >= config.segment_size_log2) {
+            return "max_size_log2 is not less than segment_size_log2, an arena serves at most a half of its segment";
+        }
+        return nullptr;
+    }
+
+    // numbers in the messages above
+    static_assert(min_arena_segment_size_log2 == 9 && conf_max_chunk_size_log2 == 30);
+    static_assert(conf_min_alloc_size == 1 << 5 && conf_min_alignment == 1 << 5);
+
     // Handle of the chunk. The common beginning is there, but the chunk itself is never retired.
     struct alignas(conf_cacheline) ArenaSegments {
         // Immutable, read by every free of any thread.

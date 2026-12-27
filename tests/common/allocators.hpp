@@ -39,6 +39,7 @@ namespace cuw4 {
             },
         };
         options.pool = {.max_size_log2 = 12, .segment_size_log2 = 13};
+        options.segment_arena = {.max_size_log2 = 12, .segment_size_log2 = 13};
         options.diagnostics = {.alloc_shadow = false, .chunk_shadow = false};
         return options;
     }
@@ -71,7 +72,7 @@ namespace cuw4 {
             TlaOperationScope scope{view.tla};
             const AllocatorLimits& limits = view.allocator->limits;
             const uint64 full = full_size(size, alignment);
-            const bool usual = uses_pools(category) && limits.fits_pools(full) && alignment <= limits.max_alignment && is_alignment(alignment);
+            const bool usual = limits.fits_segments(category, full) && alignment <= limits.max_alignment && is_alignment(alignment);
             void* ptr = usual ? view.allocate_from_segments(category, size, alignment, full) : nullptr;
             if (!ptr) {
                 ptr = view.allocate(category, size, alignment);

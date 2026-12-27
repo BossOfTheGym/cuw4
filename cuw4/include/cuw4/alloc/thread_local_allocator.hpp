@@ -42,8 +42,9 @@ namespace cuw4 {
     struct ArenaSet {
         ArenaList small{};
         StepSplitBins large{};
-        PoolAllocator pools{};            // empty if the category does not use them
-        SegmentArenaAllocator segments{}; // one of these two is always empty, see conf_segment_arenas
+        // empty if the category does not use them, see arena_category.hpp
+        PoolAllocator pools{};
+        SegmentArenaAllocator segments{};
     };
 
     // Handle of a chunk that is kept by the tla but not in use, replaces the one of its last user. The header is empty, so a free into the

@@ -53,7 +53,7 @@ namespace cuw4 {
     struct AllocatorLimits {
         // A request that is not allowed never succeeds, an allowed one fails only if there is no memory.
         bool allow(ArenaCategory category, uint64 size, uint64 alignment) const;
-        // The size of pools the request goes to, empty if it goes to arenas. The request must be allowed and its size must not be zero.
+        // The size of pools the request goes to, empty if it does not go to pools. The request must be allowed and its size must not be zero.
         PoolSize pool_size(ArenaCategory category, uint64 size, uint64 alignment) const;
         // Same if the category is known to use pools, any request: empty if the size or the alignment is zero. It does not tell if the alignment
         // is allowed.
@@ -62,14 +62,23 @@ namespace cuw4 {
         bool fits_pools(uint64 full) const {
             return full - 1 < max_pool_size;
         }
+        // Does a request of the category go to segments, to pools or to small arenas, whichever the category uses.
+        bool fits_segments(ArenaCategory category, uint64 full) const {
+            if (uses_pools(category)) {
+                return fits_pools(full);
+            }
+            return uses_segment_arenas(category) && full - 1 < max_segment_arena_size;
+        }
         // Same as allow for a batch, falsy if it is not allowed. A batch is allocated from one chunk. Size zero is treated as 1.
         BatchLayout batch_layout(ArenaCategory category, uint64 count, uint64 size, uint64 alignment) const;
 
         uint64 size_cutoff{};
         uint64 max_alignment{};
         uint64 max_alloc_size[num_arena_categories]{}; // zero if the rca is disabled
-        uint64 max_pool_size{}; // zero if pools are turned off
+        uint64 max_pool_size{};          // zero if pools are turned off
+        uint64 max_segment_arena_size{}; // zero if arenas in segments are turned off
         PoolConfig pool{};
+        SegmentArenaConfig segment_arena{};
     };
 
     struct Allocator {

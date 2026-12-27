@@ -105,6 +105,23 @@ namespace {
     TlaUser acquire(KillTest& state) {
         return state.test.mortal_user();
     }
+
+    // 3 chunks in 2 segments of a segment pool, one in every segment if they are arenas
+    bool allocate_segments_and_retire(KillTest& state, ArenaCategory category) {
+        TlaUser user = acquire(state);
+        void* ptrs[8];
+        for (void*& ptr : ptrs) {
+            ptr = user.allocate(4096, 16, category);
+            if (!ptr) {
+                return false;
+            }
+        }
+        for (uint i = 0; i < 8; i++) {
+            user.deallocate(ptrs[i * 3 % 8], 4096);
+        }
+        state.test.registry.retire(user.view.tla);
+        return true;
+    }
 }
 
 INSTANTIATE_TEST_SUITE_P(Scenario, TlaRegistryKill, testing::Values(
@@ -156,25 +173,16 @@ INSTANTIATE_TEST_SUITE_P(Scenario, TlaRegistryKill, testing::Values(
         },
         1
     },
-    // 3 chunks in 2 segments of a segment pool, one in every segment if they are arenas
     Scenario{
-        "allocate_segments_and_retire",
+        "allocate_pools_and_retire",
         [](KillTest&) {},
-        [](KillTest& state) {
-            TlaUser user = acquire(state);
-            void* ptrs[8];
-            for (void*& ptr : ptrs) {
-                ptr = user.allocate(4096);
-                if (!ptr) {
-                    return false;
-                }
-            }
-            for (uint i = 0; i < 8; i++) {
-                user.deallocate(ptrs[i * 3 % 8], 4096);
-            }
-            state.test.registry.retire(user.view.tla);
-            return true;
-        },
+        [](KillTest& state) { return allocate_segments_and_retire(state, ArenaCategory::General); },
+        1
+    },
+    Scenario{
+        "allocate_segment_arenas_and_retire",
+        [](KillTest&) {},
+        [](KillTest& state) { return allocate_segments_and_retire(state, ArenaCategory::ShortTerm); },
         1
     },
     Scenario{

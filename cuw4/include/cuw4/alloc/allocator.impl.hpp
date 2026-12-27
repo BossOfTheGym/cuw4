@@ -128,6 +128,8 @@ namespace cuw4 {
         allocator->limits.max_alignment = intpow2(valid_options.allocator.max_alignment_log2);
         allocator->limits.max_pool_size = valid_options.pool.max_size();
         allocator->limits.pool = valid_options.pool;
+        allocator->limits.max_segment_arena_size = valid_options.segment_arena.max_size();
+        allocator->limits.segment_arena = valid_options.segment_arena;
         for (uint32 i = 0; i < num_arena_categories; i++) {
             RegionChunkAllocatorView rca = view.rca(rca_kind((ArenaCategory)i));
             allocator->limits.max_alloc_size[i] = rca ? rca.max_chunk_size() : 0;

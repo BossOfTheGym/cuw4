@@ -20,10 +20,15 @@ namespace cuw4 {
         return category == ArenaCategory::Huge ? RcaKind::Huge : RcaKind::Main;
     }
 
-    // Does the category use pools (or arenas in segments, see conf_segment_arenas) for the sizes they have. A short-lived allocation does not keep an arena for long, and huge pages are not
+    // Does the category use pools for the sizes they have. A short-lived allocation does not keep an arena for long, and huge pages are not
     // for small allocations.
     constexpr bool uses_pools(ArenaCategory category) {
         return category == ArenaCategory::General || category == ArenaCategory::LongTerm;
+    }
+
+    // Does the category use arenas in segments for small allocations. No category uses both them and pools.
+    constexpr bool uses_segment_arenas(ArenaCategory category) {
+        return category == ArenaCategory::ShortTerm;
     }
 
     // Which allocator of the category. The handle of a chunk is SegmentPool for Pool, ArenaSegments for Segment and FastArena for others.
