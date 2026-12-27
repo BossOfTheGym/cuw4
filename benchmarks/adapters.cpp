@@ -185,7 +185,9 @@ namespace bench {
             cuw4.free(ptr, size, alignment);
         }
 
-        Adapter load_cuw4(void* library, bool categories) {
+        enum class Categories { None, Known, ShortTerm };
+
+        Adapter load_cuw4(void* library, Categories categories) {
             load(library, "cuw4_alloc", cuw4.alloc);
             load(library, "cuw4_alloc_short_term", cuw4.alloc_short_term);
             load(library, "cuw4_alloc_long_term", cuw4.alloc_long_term);
@@ -203,7 +205,12 @@ namespace bench {
                 },
                 .version = "",
             };
-            if (categories) {
+            if (categories == Categories::ShortTerm) {
+                for (auto& allocate : adapter.allocate) {
+                    allocate = cuw4_allocate_short_term;
+                }
+            }
+            if (categories == Categories::Known) {
                 adapter.allocate[(uint32_t)Lifetime::Short] = cuw4_allocate_short_term;
                 adapter.allocate[(uint32_t)Lifetime::Long] = cuw4_allocate_long_term;
             }
@@ -225,8 +232,14 @@ namespace bench {
         if (is("cuw3")) {
             return load_cuw3(open_library(library));
         }
-        if (is("cuw4") || is("cuw4-categories")) {
-            return load_cuw4(open_library(library), is("cuw4-categories"));
+        if (is("cuw4")) {
+            return load_cuw4(open_library(library), Categories::None);
+        }
+        if (is("cuw4-categories")) {
+            return load_cuw4(open_library(library), Categories::Known);
+        }
+        if (is("cuw4-short-term")) {
+            return load_cuw4(open_library(library), Categories::ShortTerm);
         }
         fail("unknown allocator: %s", name);
     }
