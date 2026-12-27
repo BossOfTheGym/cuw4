@@ -702,7 +702,7 @@ not fit into the 2500 MiB that were allowed for the measurement.
 
 - Usual scenarios: no difference except `thread-churn`, about 3 % slower in both series, its runs differ by 10 %. `mixed-exchange` differs by up to 40 % from run to run, nothing can be said about it.
 - With `retain = on` and the cache of the tla no difference either. Without the cache `medium-random` is 4 - 5 % slower, runs of the two versions almost do not overlap.
-- The lists alone, when nothing else is done, are 30 - 200 times slower with 4 - 24 threads. A chunk is at least 2 MiB, so a program that uses the memory does not notice even this.
+- The lists alone, when nothing else is done, are 30 - 200 times slower with 4 - 24 threads. A chunk has at least 2 MiB by default, so programs that use the memory notice little of it.
 - With `retain = off` a chunk costs microseconds of `mprotect` and `madvise`, and they compete in the kernel. With 4 threads the direct test is a third slower without splits, with 12 the
   difference is 5 - 8 %, with 24 it is the other way round.
 
