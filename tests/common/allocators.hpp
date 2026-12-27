@@ -38,7 +38,8 @@ namespace cuw4 {
                 .retain = true,
             },
         };
-        options.pool = {.max_size_log2 = 12, .max_half_size_log2 = 12, .segment_size_log2 = 13};
+        options.pool = {.max_size_log2 = 12, .segment_size_log2 = 13};
+        options.segment_arena = {.max_size_log2 = 12, .segment_size_log2 = 13};
         options.diagnostics = {.alloc_shadow = false, .chunk_shadow = false};
         return options;
     }
@@ -69,8 +70,10 @@ namespace cuw4 {
         void* allocate(uint64 size, uint64 alignment = 16, ArenaCategory category = ArenaCategory::General) {
             CUW4_CHECK(view.tla, "a thread without a tla cannot allocate");
             TlaOperationScope scope{view.tla};
-            const PoolSize pool_size = view.allocator->limits.pool_sizes.find(size, alignment);
-            void* ptr = pool_size && is_alignment(alignment) && uses_pools(category) ? view.allocate_from_pools(category, size, pool_size) : nullptr;
+            const AllocatorLimits& limits = view.allocator->limits;
+            const uint64 full = full_size(size, alignment);
+            const bool usual = limits.fits_segments(category, full) && alignment <= limits.max_alignment && is_alignment(alignment);
+            void* ptr = usual ? view.allocate_from_segments(category, size, alignment, full) : nullptr;
             if (!ptr) {
                 ptr = view.allocate(category, size, alignment);
             }
@@ -95,7 +98,7 @@ namespace cuw4 {
                 view.deallocate(ptr, size, alignment);
             } else if (handle->header.owner() != view.tla) {
                 TlaMemoryView::deallocate_remote(view, handle, ptr, size, alignment);
-            } else if (!view.deallocate_to_pools(handle, ptr, size, alignment)) {
+            } else if (!view.deallocate_to_segments(handle, ArenaType::from_raw(handle->header.type()), ptr, size, alignment)) {
                 view.deallocate_own(handle, ptr, size, alignment);
             }
             TlaRegistryView{view.allocator}.maintain(view.tla);

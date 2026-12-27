@@ -9,16 +9,15 @@
 using namespace cuw4;
 
 namespace {
-    constexpr uint64 max_size = uint64{3} << PoolSize::max_shift;
+    constexpr uint64 max_size = uint64{1} << PoolSize::max_shift;
 
     // by definition: tries all sizes
     PoolSize search(const PoolConfig& config, uint64 size, uint64 alignment) {
         PoolSize best;
         for (uint8 i = 0; i < PoolSize::num_sizes; i++) {
             const PoolSize candidate{i};
-            const uint64 limit = candidate.half() ? config.max_half_size_log2 : config.max_size_log2;
-            if (candidate.size() <= intpow2(limit) && limit && candidate.size() >= size && candidate.size() % alignment == 0
-                && (!best || candidate.size() < best.size())) {
+            if (config.max_size_log2 && candidate.size() <= intpow2(config.max_size_log2) && candidate.size() >= size
+                && candidate.size() % alignment == 0 && (!best || candidate.size() < best.size())) {
                 best = candidate;
             }
         }
@@ -26,9 +25,17 @@ namespace {
     }
 
     void expect_same(const PoolConfig& config, uint64 size, uint64 alignment) {
-        ASSERT_EQ(config.find(size, alignment).index, search(config, size, alignment).index)
-            << "size " << size << ", alignment " << alignment << ", limits " << config.max_size_log2 << " and "
-            << config.max_half_size_log2;
+        const PoolSize found = config.find(size, alignment);
+        ASSERT_EQ(found.index, search(config, size, alignment).index)
+            << "size " << size << ", alignment " << alignment << ", limit " << config.max_size_log2;
+        ASSERT_TRUE(!found || found.alignment() >= alignment) << "size " << size << ", alignment " << alignment;
+    }
+
+    template<class Function>
+    void for_all_limits(Function&& function) {
+        for (uint64 limit = 0; limit <= PoolSize::max_shift; limit = limit ? limit + 1 : PoolSize::min_shift) {
+            function(PoolConfig{limit, 30});
+        }
     }
 }
 
@@ -37,7 +44,9 @@ TEST(PoolSize, AllSizes) {
     for (uint8 i = 0; i < PoolSize::num_sizes; i++) {
         const PoolSize size{i};
         EXPECT_TRUE(size);
-        EXPECT_TRUE(PoolSize::create(size.shift(), size.half()) == size);
+        EXPECT_TRUE((size.half() ? PoolSize::half_step(size.shift()) : PoolSize::power(size.shift())) == size);
+        EXPECT_TRUE(PoolSize::at_least(size.size()) == size);
+        EXPECT_EQ(size.size(), uint64{size.half() ? 3u : 1u} << size.shift());
         EXPECT_EQ(size.size() % size.alignment(), 0u);
         EXPECT_NE(size.size() % (2 * size.alignment()), 0u);
         EXPECT_GE(size.alignment(), conf_min_alignment);
@@ -54,126 +63,92 @@ TEST(PoolSize, AllSizes) {
 }
 
 TEST(PoolSize, ConfigError) {
-    EXPECT_EQ(pool_config_error({5, 7, 7}), nullptr);
-    EXPECT_EQ(pool_config_error({20, 22, 22}), nullptr);
-    EXPECT_EQ(pool_config_error({0, 0, 0}), nullptr);
-    EXPECT_EQ(pool_config_error({0, 12, 30}), nullptr);
-    EXPECT_NE(pool_config_error({4, 12, 18}), nullptr);
-    EXPECT_NE(pool_config_error({21, 12, 25}), nullptr);
-    EXPECT_NE(pool_config_error({12, 6, 18}), nullptr);
-    EXPECT_NE(pool_config_error({12, 23, 25}), nullptr);
-    EXPECT_NE(pool_config_error({12, 12, 11}), nullptr);
-    EXPECT_NE(pool_config_error({5, 12, 11}), nullptr);
-    EXPECT_NE(pool_config_error({12, 12, 31}), nullptr);
+    EXPECT_EQ(pool_config_error({5, 7}), nullptr);
+    EXPECT_EQ(pool_config_error({20, 20}), nullptr);
+    EXPECT_EQ(pool_config_error({0, 0}), nullptr);
+    EXPECT_EQ(pool_config_error({12, 30}), nullptr);
+    EXPECT_NE(pool_config_error({4, 18}), nullptr);
+    EXPECT_NE(pool_config_error({21, 25}), nullptr);
+    EXPECT_NE(pool_config_error({12, 11}), nullptr);
+    EXPECT_NE(pool_config_error({12, 31}), nullptr);
 }
 
-TEST(PoolSize, HasTheSizesBelowLimits) {
-    for (uint64 limit : {0, 5, 12, 20}) {
-        for (uint64 half_limit : {0, 7, 12, 22}) {
-            const PoolConfig config{limit, half_limit, 30};
-            EXPECT_EQ(config.enabled(), limit || half_limit);
-            for (uint8 i = 0; i < PoolSize::num_sizes; i++) {
-                const PoolSize size{i};
-                EXPECT_EQ(config.has(size), size.size() <= intpow2(size.half() ? half_limit : limit)) << i;
-            }
+TEST(PoolSize, HasTheSizesBelowLimit) {
+    for_all_limits([](const PoolConfig& config) {
+        EXPECT_EQ(config.enabled(), config.max_size_log2 != 0);
+        uint64 greatest = 0;
+        for (uint8 i = 0; i < PoolSize::num_sizes; i++) {
+            const PoolSize size{i};
+            EXPECT_EQ(config.has(size), config.enabled() && size.size() <= intpow2(config.max_size_log2)) << i;
+            greatest = config.has(size) ? std::max(greatest, size.size()) : greatest;
+        }
+        EXPECT_EQ(config.max_size(), greatest);
+    });
+}
+
+TEST(PoolSize, FullSize) {
+    for (uint64 alignment = 1; alignment <= 1 << 13; alignment *= 2) {
+        for (uint64 size = 1; size <= (1 << 14) + 1; size++) {
+            ASSERT_EQ(full_size(size, alignment), align(size, std::max(alignment, conf_min_alignment))) << size << " " << alignment;
         }
     }
+    EXPECT_EQ(full_size(0, 16), 0u);
+    EXPECT_EQ(full_size(16, 0), 0u);
+    EXPECT_EQ(full_size(~uint64{}, 16), 0u);
+    EXPECT_EQ(full_size(~uint64{} - 5000, uint64{1} << 63), 0u);
 }
 
-// Every pair of limits, every alignment, sizes next to every place where the result may change.
+// Every limit, every alignment, sizes next to every place where the result may change.
 TEST(PoolSize, FindWithAllLimits) {
-    std::set<uint64> sizes{1, max_size + 1, uint64{1} << 63, ~uint64{} - 1, ~uint64{}};
+    std::set<uint64> sizes{1, max_size + 1, uint64{1} << 63, ~uint64{} - 5000, ~uint64{} - 31, ~uint64{} - 1, ~uint64{}};
     for (uint32 shift = 0; shift < 24; shift++) {
         for (uint64 size : {uint64{1} << shift, uint64{3} << shift}) {
             sizes.insert({size - 1 ? size - 1 : 1, size, size + 1});
         }
     }
-    for (uint64 limit = 0; limit <= PoolSize::max_shift; limit = limit ? limit + 1 : PoolSize::min_shift) {
-        for (uint64 half_limit = 0; half_limit <= PoolSize::max_shift + 2; half_limit = half_limit ? half_limit + 1 : 7) {
-            for (uint32 alignment_log2 = 0; alignment_log2 < 64; alignment_log2 += alignment_log2 < 23 ? 1 : 8) {
-                for (uint64 size : sizes) {
-                    ASSERT_NO_FATAL_FAILURE(expect_same({limit, half_limit, 30}, size, intpow2<uint64>(alignment_log2)));
-                }
-            }
-        }
-    }
-}
-
-TEST(PoolSize, FindEverySize) {
-    for (const PoolConfig& config : {PoolConfig{12, 12, 18}, {14, 14, 18}, {15, 15, 18}, {12, 0, 18}, {0, 12, 18}, {10, 14, 18}, {14, 10, 18}}) {
-        for (uint32 alignment_log2 = 0; alignment_log2 <= 15; alignment_log2++) {
-            for (uint64 size = 1; size <= (1 << 15) + 1; size++) {
+    for_all_limits([&](const PoolConfig& config) {
+        for (uint32 alignment_log2 = 0; alignment_log2 < 64; alignment_log2++) {
+            for (uint64 size : sizes) {
                 ASSERT_NO_FATAL_FAILURE(expect_same(config, size, intpow2<uint64>(alignment_log2)));
             }
         }
-    }
+    });
 }
 
-TEST(PoolSize, MaxSize) {
-    for (uint64 max : {0, 5, 7, 12, 20}) {
-        for (uint64 max_half : {0, 7, 12, 13, 14, 22}) {
-            const PoolConfig config{.max_size_log2 = max, .max_half_size_log2 = max_half, .segment_size_log2 = 22};
-            uint64 expected = 0;
-            for (uint8 i = 0; i < PoolSize::num_sizes; i++) {
-                if (config.has(PoolSize{i})) {
-                    expected = std::max<uint64>(expected, PoolSize{i}.size());
-                }
-            }
-            EXPECT_EQ(config.max_size(), expected) << max << " " << max_half;
-            if (expected) {
-                EXPECT_EQ(config.find(expected, 1).size(), expected);
-                EXPECT_FALSE(config.find(expected + 1, 1));
+// all sizes up to the limit and the next one, the limit of the alignment is above the limit of sizes
+TEST(PoolSize, FindEverySize) {
+    for (uint64 limit : {5, 6, 7, 12, 15, 16}) {
+        for (uint64 alignment = 1; alignment <= intpow2(limit + 1); alignment *= 2) {
+            for (uint64 size = 1; size <= intpow2(limit) + 1; size++) {
+                ASSERT_NO_FATAL_FAILURE(expect_same({limit, 18}, size, alignment));
             }
         }
     }
 }
 
-// The table never disagrees with the definition. What it does not know is only what it is not supposed to know.
-TEST(PoolSize, Table) {
-    for (const PoolConfig& config : {PoolConfig{12, 12, 18}, {14, 14, 18}, {12, 0, 18}, {0, 12, 18}, {10, 14, 18}, {14, 10, 18}, {15, 15, 18}, {5, 7, 18}, {}}) {
-        for (uint64 max_alignment : {32, 256, 4096, 8192}) {
-            const PoolSizeTable table = PoolSizeTable::create(config, max_alignment);
-            for (uint32 alignment_log2 = 0; alignment_log2 <= 15; alignment_log2++) {
-                const uint64 alignment = intpow2<uint64>(alignment_log2);
-                for (uint64 size = 1; size <= (1 << 14) + 1; size++) {
-                    const PoolSize found = table.find(size, alignment);
-                    if (found) {
-                        ASSERT_LE(alignment, max_alignment) << size;
-                        ASSERT_EQ(found.index, search(config, size, alignment).index) << "size " << size << ", alignment " << alignment;
-                    } else if (alignment <= 32 && size <= intpow2(PoolSizeTable::max_size_log2)) {
-                        // the alignment is not a restriction, so only what pools do not have is missing
-                        ASSERT_FALSE(config.max_size_log2 && size <= intpow2(config.max_size_log2)) << size;
-                    }
-                }
-                EXPECT_FALSE(table.find(0, alignment));
-            }
-            EXPECT_FALSE(table.find(~uint64{}, 32));
-            EXPECT_FALSE(table.find(32, 0));
-            EXPECT_FALSE(table.find(0, 0));
-            EXPECT_FALSE(table.find(32, uint64{1} << 63));
+// Whoever asks does not check anything before.
+TEST(PoolSize, UnusualRequests) {
+    for_all_limits([](const PoolConfig& config) {
+        for (uint64 alignment = 1; alignment; alignment *= 2) {
+            EXPECT_FALSE(config.find(0, alignment)) << alignment;
+            EXPECT_FALSE(config.find(~uint64{}, alignment)) << alignment;
+            EXPECT_FALSE(config.find(~uint64{} - alignment + 1, alignment)) << alignment;
         }
-    }
+        for (uint64 size : {uint64{0}, uint64{1}, uint64{32}, uint64{100}, max_size, ~uint64{}}) {
+            EXPECT_FALSE(config.find(size, 0)) << size;
+            EXPECT_FALSE(config.find(size, 2 * max_size)) << size;
+            EXPECT_FALSE(config.find(size, uint64{1} << 63)) << size;
+        }
+        // any alignment gives something that exists
+        for (uint64 alignment : {3, 33, 48, 96, 100, 4097}) {
+            const PoolSize found = config.find(100, alignment);
+            EXPECT_TRUE(!found || (config.has(found) && found.size() >= 100)) << alignment;
+        }
+    });
 }
 
-// The hot path: every request up to the size of the table that pools have a size for. The alignment has a limit that is less than the sizes.
-TEST(PoolSize, TableIsComplete) {
-    for (const PoolConfig& config : {PoolConfig{12, 12, 18}, {14, 14, 18}}) {
-        const PoolSizeTable table = PoolSizeTable::create(config, 4096);
-        for (uint64 alignment = 1; alignment <= 4096; alignment *= 2) {
-            for (uint64 size = 1; size <= intpow2(config.max_size_log2); size++) {
-                ASSERT_EQ(table.find(size, alignment).index, config.find(size, alignment).index) << size << ' ' << alignment;
-                ASSERT_TRUE(table.find(size, alignment));
-            }
-        }
-        for (uint64 size = 1; size <= intpow2(config.max_size_log2); size++) {
-            ASSERT_FALSE(table.find(size, 8192)) << size;
-        }
+TEST(PoolSizeDeathTest, AtLeastMisuse) {
+    for (uint64 full : {uint64{0}, uint64{31}, uint64{48}, max_size + 32}) {
+        EXPECT_ASSERT((void)PoolSize::at_least(full), "invalid full size");
     }
-}
-
-TEST(PoolSizeDeathTest, FindMisuse) {
-    const PoolConfig config{12, 12, 18};
-    EXPECT_ASSERT((void)config.find(0, 32), "size is zero");
-    EXPECT_ASSERT((void)config.find(32, 0), "invalid alignment");
-    EXPECT_ASSERT((void)config.find(32, 48), "invalid alignment");
 }

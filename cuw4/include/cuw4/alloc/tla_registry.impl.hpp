@@ -159,7 +159,7 @@ namespace cuw4 {
         }
     }
 
-    [[gnu::noinline]] inline void TlaRegistryView::maintain_periodically_(TlaMemoryView view) {
+    CUW4_RARE_CALL [[gnu::noinline]] inline void TlaRegistryView::maintain_periodically_(TlaMemoryView view) {
         const ReclaimOptions& options = view.allocator->options.reclaim;
         ThreadLocalAllocator* tla = view.tla;
         uint64 num_ops = std::min(tla->ops_until_reclaim, tla->ops_until_cleanup);
@@ -202,6 +202,7 @@ namespace cuw4 {
             // the previous user may be in another process
             for (ArenaSet& set : tla->arenas) {
                 PoolAllocatorView{&set.pools}.unpoison_handles();
+                SegmentArenaAllocatorView{&set.segments}.unpoison_handles();
             }
         }
         return true;

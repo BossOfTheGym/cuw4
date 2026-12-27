@@ -10,8 +10,9 @@
   `cuw4_handle` of the public interface, which is a pointer with a size and an alignment.
 - **Arena**: a chunk that is being divided into allocations, one after another. Allocation moves a pointer called `top`.
   Free only adds the size to a counter. When everything allocated has been freed, the arena starts from the beginning.
-- **Pool**: a chunk that is divided into allocations of a few fixed sizes. The memory of a single allocation is used again as
-  soon as it is freed. The chunk consists of **segments**, 256 KiB by default, all allocations of a segment have one size.
+- **Pool**: a chunk that is divided into allocations of a few fixed sizes. The memory of a single allocation is used again as soon as it is
+  freed. The chunk consists of **segments**, all allocations of a segment have one size.
+- **Arena in a segment**: a small arena in a segment of a chunk, 64 KiB by default. Short-lived allocations are made from them.
 - **Arena store**: a set of arenas and a policy that selects one of them for a request.
 - **Arena allocator**: operations of allocation and free over an arena store. **Pool allocator**: the same over pools.
 - **Thread local allocator (tla)**: the arenas, the pools and the unused chunks of one thread. It lives in shared memory, not in
@@ -55,7 +56,9 @@ the contract, `file.impl.hpp` contains definitions.
 | how memory returns to its owner | [retire_reclaim.hpp](../cuw4/include/cuw4/core/retire_reclaim.hpp) |
 | how chunks are given out | [region_chunk_allocator.hpp](../cuw4/include/cuw4/core/region_chunk_allocator.hpp) |
 | how an arena is selected | [arena_store.hpp](../cuw4/include/cuw4/arena/arena_store.hpp), [arena_list.hpp](../cuw4/include/cuw4/arena/arena_list.hpp), [step_split_bins.hpp](../cuw4/include/cuw4/arena/step_split_bins.hpp) |
-| how a segment is selected | [pool_allocator.hpp](../cuw4/include/cuw4/arena/pool_allocator.hpp) |
+| how a chunk is divided into small arenas | [arena_segments.hpp](../cuw4/include/cuw4/core/arena_segments.hpp) |
+| how a small arena is selected | [segment_arena_allocator.hpp](../cuw4/include/cuw4/arena/segment_arena_allocator.hpp) |
+| how a segment of a pool is selected | [pool_allocator.hpp](../cuw4/include/cuw4/arena/pool_allocator.hpp) |
 | how allocation and free are put together | [tla_view.hpp](../cuw4/include/cuw4/alloc/tla_view.hpp) |
 | what happens after the death of a thread | [tla_registry.hpp](../cuw4/include/cuw4/alloc/tla_registry.hpp), [graveyard.hpp](../cuw4/include/cuw4/core/graveyard.hpp) |
 | what happens on fork | [process.hpp](../cuw4/src/process.hpp) |
@@ -65,7 +68,7 @@ the contract, `file.impl.hpp` contains definitions.
 ```
     tla
      |-- general      small | large | pools
-     |-- short term   small | large
+     |-- short term   small | large | arenas in segments
      |-- long term    small | large | pools
      |-- huge         small | large           chunks from the second rca, if it is enabled
      |-- cached chunks
@@ -77,10 +80,14 @@ Every category has two arena allocators. `small` serves requests whose size and 
 (`size_cutoff_log2`), `large` serves the rest. They differ in their stores: `small` has a plain list and tries a few
 arenas, `large` sorts arenas by the space that is left.
 
-`general` and `long term` also have a pool allocator. It takes the requests that one of its sizes is suitable for, up to 32 KiB by default. This
-is above the limit of `small` arenas, so in these two categories they get only batches. The sizes are powers of two from 32 and half-steps from
-96 (96, 192, ... 24576), the section `[pool]` of the config limits them and can turn pools off. Allocations of `short term` do not live long enough to hold
-an arena, so arenas are better for them: they are faster and do not round sizes up.
+`general` and `long term` also have pools, `short term` has arenas in segments. Both take the requests up to 32 KiB by default, the limits are
+`max_size_log2` in the sections `[pool]` and `[segment_arena]` of the config, 0 turns them off. This is above the limit of `small` arenas, so
+these get only batches.
+
+Sizes of pools are powers of two from 32 and half-steps from 96 (96, 192, ... 24576). Arenas in segments take any size and alignment, there
+are no classes of sizes. Allocations of `short term` do not live long enough to hold an arena, so arenas are better for them: they are faster
+and do not round sizes up. An arena of 64 KiB is empty sooner than one of 2 MiB, so its memory is used again while it is still in the cache,
+and an object that lives longer than expected keeps less memory.
 
 There are two rcas. The main one serves all categories except `huge`. The second one, `rca_huge`, is off by default and
 has its own chunk sizes and page size.
@@ -88,7 +95,7 @@ has its own chunk sizes and page size.
 ## Allocation
 
 1. If the thread has no tla it gets one: a tla of a dead thread if there is any, otherwise a new one.
-2. The category, the size and the alignment select an arena allocator or the pool allocator of the tla.
+2. The category, the size and the alignment select an arena allocator of the tla, its pools or its arenas in segments.
 3. The current arena of its store is tried first. Usually it has space, then nothing else happens.
 4. Otherwise the store looks for another arena.
 5. Otherwise the tla reclaims what other threads have retired and tries again.
@@ -101,7 +108,20 @@ has its own chunk sizes and page size.
 
 Alignment is reached by moving `top` to the next aligned address. The skipped bytes are counted as freed at once.
 
-With pools steps 3 and 4 are different. A chunk of the rca is divided into segments, and a segment serves one size until it is empty.
+Steps 3 and 4 are different for requests that go to segments. For `short term` a segment is an arena:
+
+```
+    chunk   | h | arena            | h | arena            | h | arena            | ...      segments of 64 KiB, h is the handle of the arena
+
+    current ---- the request does not fit ----> full ---- everything in it is freed ----> free ----> current
+```
+
+3. The current arena moves its `top`.
+4. If the request does not fit, the arena is left and nobody looks for space in it anymore. The next one is the arena that became free last.
+   If there is none, it is a segment of the chunk that was never used.
+
+For `general` and `long term` a segment belongs to a pool: a chunk of the rca is divided into segments, and a segment serves one size
+until it is empty.
 
 ```
     pool    | handles | 100 bytes | 1000 bytes   | 100 bytes    | free         | ...        segments of 256 KiB
@@ -132,15 +152,16 @@ A batch has to fit into one chunk. Without diagnostics its price does not depend
 1. The address tells which rca the pointer belongs to, which chunk it is in, and where the chunk handle is. See [memory
    layout](memory-layout.md).
 2. The chunk handle tells the owner of the chunk and the allocator of the tla that the arena or the pool belongs to.
-3. If the owner is the tla of the calling thread, the size is added to the counter of the arena. If nothing in the arena
-   is in use anymore, the arena is reset. The current arena of the store stays in place, any other one gives its chunk
-   to the cache of the tla. The cache is limited: 64 MiB (`cache_size_log2`), or as much as the chunks in use if it is
-   more. What exceeds the limit goes back to the rca, which returns the memory to the system. The size of a
-   cached chunk can be limited too (`max_cached_chunk_size_log2`), by default it is not. Chunks of `[rca_huge]` have a
-   separate cache with the same rule.
-   In a pool the piece goes back to its segment. An empty segment can get any other size, a pool without used segments gives its
-   chunk to the same cache. One empty segment of every size stays in its list, so that nothing goes back and forth
-   when a thread allocates and frees by turns. Other sizes get it when there is no memory for a new chunk.
+3. If the owner is the tla of the calling thread, the size is added to the counter of the arena. If nothing in the arena is in use anymore,
+   the arena is reset. The current arena of the store stays in place, any other one gives its chunk to the cache of the tla. The cache is
+   limited: 64 MiB (`cache_size_log2`), or as much as the chunks in use if it is more. What exceeds the limit goes back to the rca, which
+   returns the memory to the system. The size of a cached chunk can be limited too (`max_cached_chunk_size_log2`), by default it is not.
+   Chunks of `[rca_huge]` have a separate cache with the same rule. The handle of an arena in a segment is at the beginning of the segment:
+   the address with the low bits cleared. If the arena is empty and is not the current one, it becomes free. A chunk whose arenas are all
+   free goes to the same cache, but one such chunk is kept, so that nothing goes back and forth at the border. In a pool the piece goes back
+   to its segment. An empty segment can get any other size, a pool without used segments gives its chunk to the same cache. One empty
+   segment of every size stays in its list, so that nothing goes back and forth when a thread allocates and frees by turns. Other sizes get
+   it when there is no memory for a new chunk.
 4. If the owner is another tla, the memory is retired.
 
 ```
@@ -152,6 +173,8 @@ A batch has to fit into one chunk. Without diagnostics its price does not depend
     thread A    takes the whole list, adds retired bytes of every arena to its counter
 ```
 
+An arena in a segment is retired in the same way, by itself. Its chunk is not involved: it cannot be released while the arena is in use.
+
 A pool has one level more: a piece is linked into the list of its segment, the segment into the list of the pool, and the pool into the list of
 the tla. Every step is done only by whoever finds the previous list empty. The list of a segment knows its
 last piece and their number, so the owner takes back all of them at once.
@@ -162,10 +185,13 @@ A thread reclaims every 256 of its operations (`retired_period`) and when it nee
 ## What this design costs
 
 - Memory inside of an arena is not reused piece by piece. One live allocation keeps the whole chunk, so allocations with
-  different lifetimes should go to different categories. This concerns everything above 32 KiB, batches and the category `short term`.
+  different lifetimes should go to different categories. This concerns everything above 32 KiB and batches.
+- `short term` up to 32 KiB: one live allocation keeps its segment and not the whole chunk. But a chunk returns to the system only as a whole,
+  so a few allocations that live long after all may keep many chunks. If this is what the program does, `general` is better.
+- Handles of arenas in segments have equal offsets, so they compete for a few sets of the cache if there are many arenas.
 - Pools reuse every piece, but round sizes up, by 18 % on average. An allocation from a pool costs more instructions than one from an arena.
   One live allocation keeps its segment for one size and keeps the chunk from the system.
 - What other threads free into pools is linked through the freed memory itself, so the thread that frees writes to it, and the owner reads it from the cache of
   another core when it allocates it again.
-- A thread that uses several categories, or small, large and pool sizes, has at least one chunk for each combination.
-  Pages that were never touched take no memory.
+- A thread that uses several categories, or batches, large sizes and segments, has at least one chunk for each combination. Pages that were
+  never touched take no memory.

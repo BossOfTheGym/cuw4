@@ -381,3 +381,87 @@ TEST(StressThreadLimit, TooManyThreads) {
         return true;
     });
 }
+
+// Pools, arenas in segments and usual arenas in one program. A thread frees a part of its short-lived objects, its neighbour the rest. Of
+// the long-lived ones the neighbour frees a half, the others outlive all threads that have allocated them.
+TEST_P(StressThreads, AllCategoriesTogether) {
+    expect_fresh_success(GetParam().text, [] {
+        start_watchdog();
+        constexpr uint num_threads = 3;
+        // Every size of a pool takes a whole chunk there, and the heap has 30 of them. So many allocations fail, others must not notice it.
+        const bool few_chunks = GetParam().cutoff == 1 << 21;
+        constexpr uint32 num_short_lived = 200;
+        // some sizes are too big for segments
+        auto random_size = [](Random& random) { return random() % 100 ? 1 + random() % 2000 : 1 + random() % (1 << 17); };
+        std::vector<Channel> channels(num_threads);
+        std::vector<Allocation> survivors[num_threads];
+        std::latch finish{num_threads};
+        run_threads(num_threads, [&](uint thread) {
+            Random random{thread + 1};
+            Channel& to_neighbour = channels[thread];
+            Channel& from_neighbour = channels[(thread + 1) % num_threads];
+            std::vector<Allocation> short_lived(num_short_lived);
+            uint64 num_failed = 0;
+            auto free_foreign = [&] {
+                Allocation allocation;
+                while (from_neighbour.try_pop(allocation)) {
+                    allocation.destroy();
+                }
+            };
+            auto pass = [&](const Allocation& allocation) {
+                while (!to_neighbour.try_push(allocation)) {
+                    free_foreign();
+                    std::this_thread::yield();
+                }
+            };
+            for (uint64 i = 0; i < 20000 * test_scale(); i++) {
+                Allocation& allocation = short_lived[random() % num_short_lived];
+                if (allocation && random() % 2) {
+                    pass(allocation);
+                } else if (allocation) {
+                    allocation.destroy();
+                }
+                const cuw4_category category = random() % 2 ? CUW4_CATEGORY_SHORT_TERM : CUW4_CATEGORY_GENERAL;
+                allocation = Allocation::create(category, random_size(random), 16, random());
+                num_failed += !allocation;
+                if (i % 64 == 0) {
+                    Allocation long_lived = Allocation::create(CUW4_CATEGORY_LONG_TERM, random_size(random), 16, random());
+                    if (!long_lived) {
+                        num_failed++;
+                    } else if (i % 128) {
+                        pass(long_lived);
+                    } else {
+                        survivors[thread].push_back(long_lived);
+                    }
+                }
+                free_foreign();
+            }
+            JOB_REQUIRE(num_failed == 0 || few_chunks);
+            for (cuw4_category category : {CUW4_CATEGORY_GENERAL, CUW4_CATEGORY_SHORT_TERM, CUW4_CATEGORY_LONG_TERM}) {
+                JOB_REQUIRE(thread_stats().chunks[category].count != 0 || few_chunks);
+            }
+            for (Allocation& allocation : short_lived) {
+                if (allocation) {
+                    pass(allocation);
+                }
+            }
+            to_neighbour.closed = true;
+            while (!from_neighbour.closed) {
+                free_foreign();
+                std::this_thread::yield();
+            }
+            free_foreign();
+            finish.arrive_and_wait();
+        });
+        std::vector<Allocation> all;
+        for (std::vector<Allocation>& allocations : survivors) {
+            all.insert(all.end(), allocations.begin(), allocations.end());
+        }
+        require_no_overlaps(all);
+        for (Allocation& allocation : all) {
+            allocation.destroy();
+        }
+        require_everything_returned(GetParam().retain);
+        return true;
+    });
+}

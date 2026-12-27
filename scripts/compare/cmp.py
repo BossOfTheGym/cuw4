@@ -4,8 +4,9 @@
 One file of a library can be 5 % slower than its own copy in every run, probably because of its physical pages. So every library is
 measured with several copies of its file, runs go in random order, the result is the median over copies of their medians.
 
-usage: cmp.py -b <build>/benchmarks/bench_speed [-n rounds] [-k copies] [-m ms] [--counters] -l name=library[:config] ... -s scenario:threads:cpus ...
+usage: cmp.py -b <build>/benchmarks/bench_speed [-n rounds] [-k copies] [-m ms] [--counters] -l name=library[:config][@adapter] ... -s scenario:threads:cpus ...
     library      glibc is a library too, tcmalloc and tbbmalloc are found by the name: tcmalloc=/usr/lib/libtcmalloc_minimal.so.4
+    adapter      how the library is used, see benchmarks/adapters.hpp: short=libcuw4.so@cuw4-short-term. By default the name tells it
     cpus         0,1,2 or 0-5, thread i takes the cpu number i. Name them: it matters if threads share one L3
     --counters   also cycles and instructions of the program per object, only for scenarios where all threads do the same work
 """
@@ -29,8 +30,8 @@ def cpu_list(text):
 
 
 def run(args, library, scenario, threads, cpus):
-    name, copy, config = library
-    allocator = name if name in ("glibc", "tcmalloc", "tbbmalloc") else "cuw4"
+    name, copy, config, adapter = library
+    allocator = adapter or (name if name in ("glibc", "tcmalloc", "tbbmalloc") else "cuw4")
     env = {key: value for key, value in os.environ.items() if key != "CUW4_CONFIG"}
     if config:
         env["CUW4_CONFIG"] = os.path.abspath(config)
@@ -68,11 +69,12 @@ def main():
         libraries = {}
         for library in args.libraries:
             name, _, path = library.partition("=")
+            path, _, adapter = path.partition("@")
             path, _, config = path.partition(":")
             copies = [f"{directory}/{name}-{i}.so" for i in range(args.copies)] if path else ["-"]
             for copy in copies if path else []:
                 shutil.copy(path, copy)
-            libraries[name] = [(name, copy, config) for copy in copies]
+            libraries[name] = [(name, copy, config, adapter) for copy in copies]
 
         for case in args.scenarios:
             scenario, threads, cpus = case.split(":")

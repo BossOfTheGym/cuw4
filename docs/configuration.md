@@ -28,8 +28,9 @@ Mistakes are never fatal. They are reported to stderr:
 
 - a malformed line, an unknown key or a value that cannot be parsed is ignored;
 - if values of a section are out of limits or contradict each other, the whole section is replaced by its defaults;
-- if `[pool]` does not fit `[rca]` and `[allocator]`, and its defaults do not fit them either, pools are turned off. This
-  happens to a config without `[pool]` if chunks are smaller than 256 KiB: set `segment_size_log2` too.
+- if `[pool]` does not fit `[rca]` and `[allocator]`, and its defaults do not fit them either, pools are turned off. This happens to a
+  config without `[pool]` if chunks are smaller than 256 KiB: set `segment_size_log2` too. The same with `[segment_arena]` if chunks are
+  smaller than 64 KiB.
 
 ```
 cuw4: warning: bad.conf:3: malformed line, expected key = value
@@ -42,15 +43,16 @@ cuw4: warning: options: section [allocator] is replaced by its defaults: max_thr
 | --- | --- |
 | share the heap with forked children | `[allocator] heap_sharing = shared` |
 | allocations bigger than 64 MiB | `[rca] max_chunk_size_log2`, up to 30 (1 GiB) |
-| alignment greater than 4096 | `[allocator] max_alignment_log2`, up to the smallest chunk, above 256 KiB also `[pool] segment_size_log2` |
+| alignment greater than 4096 | `[allocator] max_alignment_log2`, up to the smallest chunk, also `segment_size_log2` of `[segment_arena]` above 64 KiB and of `[pool]` above 256 KiB |
 | more threads | `[allocator] max_threads` |
 | less reserved address space | `[rca] region_size_log2` |
 | more memory in chunks of one size | `[rca] region_size_log2`, up to 42 |
 | less memory kept by threads | `[allocator] cache_size_log2`, zero turns the cache off, see [benchmarks](benchmarks.md) for the price |
 | big chunks not kept by threads | `[allocator] max_cached_chunk_size_log2` |
 | memory freed by other threads comes back sooner | `[reclaim] retired_period` |
-| less memory if objects of 32 - 256 KiB die in random order | `[pool] max_size_log2 = 18`, `max_half_size_log2 = 18`, see [below](#limit-of-pools) |
-| no pools, everything is in arenas | `[pool] max_size_log2 = 0`, `max_half_size_log2 = 0` |
+| less memory if objects of 32 - 256 KiB die in random order | `[pool] max_size_log2 = 18`, see [below](#limit-of-pools) |
+| no pools, `cuw4_alloc` and `cuw4_alloc_long_term` use only arenas | `[pool] max_size_log2 = 0` |
+| short-term allocations in arenas of whole chunks | `[segment_arena] max_size_log2 = 0`, see [below](#short-term-allocations) |
 | find an error in the program | `[diagnostics]`, see [diagnostics](diagnostics.md) |
 
 There can be at most 8 chunk sizes: `max_chunk_size_log2 - min_chunk_size_log2` is at most 7. A region must have at
@@ -59,10 +61,10 @@ least one chunk of the greatest size per split: `region_size_log2` is at least `
 ## Limit of pools
 
 Memory of a single object is reused only in pools. An arena is reused when everything in it is freed, so objects of random lifetimes hold
-several times more memory than is in use. By default pools take everything up to 32 KiB, both limits are 15. A higher limit helps if bigger objects die in random order.
+several times more memory than is in use. By default pools take everything up to 32 KiB, `max_size_log2` is 15. It is the limit of all sizes, half-steps included. A higher limit helps if bigger objects die in random order.
 MiB of resident memory for 64 MiB of objects, one thread:
 
-| `max_size_log2`, `max_half_size_log2` (15 was not measured here) | 12 | 13 | 14 | 16 | 17 | 18 | glibc |
+| `max_size_log2` (15 was not measured here) | 12 | 13 | 14 | 16 | 17 | 18 | glibc |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | objects of 1 - 16 KiB | 398 | 280 | 84 | 84 | 86 | 86 | 67 |
 | objects of 16 B - 256 KiB | 316 | 310 | 296 | 238 | 186 | 112 | 81 |
@@ -73,6 +75,17 @@ whole huge pages of 2 MiB if the system gives them to every program.
 
 Bigger segments are of no use: with `segment_size_log2 = 20` a thread that has a few objects of every size takes 20 MiB instead of 8 with transparent huge
 pages, and many threads become slower.
+
+## Short-term allocations
+
+`cuw4_alloc_short_term` takes memory from arenas in segments of 64 KiB, `[segment_arena]`. An arena is used again when everything in it is
+freed. Requests above `max_size_log2` go to usual arenas, which take a chunk of 2 MiB or more each. `max_size_log2 = 0` sends all of them
+there.
+
+`segment_size_log2` is a compromise. A bigger segment is changed less often, but it is empty later, so more memory is walked through and one
+object that lives long after all keeps more of it. With 256 KiB small objects are as fast as with 64 KiB or a few percent faster. Objects of
+1 - 16 KiB are slower with several threads, and if one of 1000 objects lives long, 170 MiB are held instead of 64. The numbers are in
+[DESIGN](../plan/DESIGN.md), stage 24.
 
 ## Huge pages
 

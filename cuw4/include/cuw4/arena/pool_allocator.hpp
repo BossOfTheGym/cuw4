@@ -74,9 +74,9 @@ namespace cuw4 {
 
         // Static for the same reason as ArenaAllocatorView::allocate_slow_.
         // The first segment of the size that is not full, it is in its list. nullptr if there is none.
-        static SegmentChunkPool* find_segment_(PoolAllocator* pools, PoolSize pool_size);
+        CUW4_RARE_CALL static SegmentChunkPool* find_segment_(PoolAllocator* pools, PoolSize pool_size);
         // Something was given back to the segment. Returns the segment pool if it is not needed anymore.
-        static SegmentPool* place_segment_(PoolAllocator* pools, SegmentPool* pool, SegmentChunkPool* segment);
+        CUW4_RARE_CALL static SegmentPool* place_segment_(PoolAllocator* pools, SegmentPool* pool, SegmentChunkPool* segment);
 
         // The segment is empty and in no list, it goes back to its segment pool. Returns the segment pool if it is not needed anymore.
         SegmentPool* release_segment_(SegmentPool* pool, SegmentChunkPool* segment);

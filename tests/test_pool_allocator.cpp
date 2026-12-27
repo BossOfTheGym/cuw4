@@ -19,7 +19,7 @@ using namespace cuw4;
 
 namespace {
     // powers of two up to 4 KiB and half-steps up to 3 KiB
-    constexpr PoolConfig sizes{.max_size_log2 = 12, .max_half_size_log2 = 12, .segment_size_log2 = 12};
+    constexpr PoolConfig sizes{.max_size_log2 = 12, .segment_size_log2 = 12};
 
     // 8 segments of 4 KiB, handles take 1 KiB of the first one
     constexpr SegmentPoolChunkConfig small{.chunk_size_log2 = 15, .segment_size_log2 = 12};

@@ -106,7 +106,8 @@ stays usable in any case. But some memory is not recovered:
   allocations in these chunks can still be used, but freeing them returns nothing. `tlas_corrupted` in the statistics
   counts such tlas.
 - If the thread was cleaning up after a dead one, that tla is lost too.
-- If the thread was freeing memory of another tla, this arena or this segment pool may never be reused. The tla itself continues to work.
+- If the thread was freeing memory of another tla, this arena or this segment pool may never be reused, and an arena in a segment keeps its
+  chunk. The tla itself continues to work.
 - A chunk that was being taken from the rca or returned to it is lost.
 
 A process that is stopped (`SIGSTOP`, a debugger) is not dead. If it was cleaning up after a dead thread at that

@@ -7,8 +7,8 @@ all stores. So to add an allocator means to write a store and connect it to the 
 This guide adds an allocator for tiny allocations, up to 64 bytes. Its store looks through all arenas and takes the
 first one that has enough space. All code is complete.
 
-By default such requests of `cuw4_alloc` and `cuw4_alloc_long_term` go to [pools](architecture.md#what-a-tla-contains) and never reach
-arenas. The new allocator gets those of `cuw4_alloc_short_term`, and all of them if pools are turned off in the config.
+By default such requests go to [pools and arenas in segments](architecture.md#what-a-tla-contains) and never reach these arenas. The new
+allocator gets them if `max_size_log2` is 0 in `[pool]` and `[segment_arena]` of the config.
 
 ## 1. Write the store
 
@@ -188,10 +188,10 @@ The header of a chunk stores a type, which tells what allocator of the tla the c
 and kind. In `arena_category.hpp` add a kind and increment the number of kinds:
 
 ```cpp
-    // which allocator of the category, the handle of a chunk is SegmentPool for Pool and FastArena for others
-    enum class ArenaKind : uint32 { Small, Large, Pool, Tiny };
+    // Which allocator of the category. The handle of a chunk is SegmentPool for Pool, ArenaSegments for Segment and FastArena for others.
+    enum class ArenaKind : uint32 { Small, Large, Pool, Segment, Tiny };
 
-    inline constexpr uint32 num_arena_kinds = 4;
+    inline constexpr uint32 num_arena_kinds = 5;
 ```
 
 ## 4. Put the store into the tla
@@ -204,6 +204,7 @@ and kind. In `arena_category.hpp` add a kind and increment the number of kinds:
         StepSplitBins large{};
         FirstFitArenas tiny{};
         PoolAllocator pools{};
+        SegmentArenaAllocator segments{};
     };
 ```
 
@@ -214,6 +215,7 @@ created even if it looks like it has nothing to initialize:
             if (!ArenaListView::create(Memory::from(&set.small))
                 || !FirstFitArenasView::create(Memory::from(&set.tiny))
                 || !PoolAllocatorView::create(Memory::from(&set.pools))
+                || !SegmentArenaAllocatorView::create(Memory::from(&set.segments))
                 || !StepSplitBinsView::create(Memory::from(&set.large), {.max_arena_size_log2 = config.max_chunk_size_log2[i]})) {
                 return {};
             }

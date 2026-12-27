@@ -26,10 +26,15 @@ namespace cuw4 {
         return category == ArenaCategory::General || category == ArenaCategory::LongTerm;
     }
 
-    // which allocator of the category, the handle of a chunk is SegmentPool for Pool and FastArena for others
-    enum class ArenaKind : uint32 { Small, Large, Pool };
+    // Does the category use arenas in segments for small allocations. No category uses both them and pools.
+    constexpr bool uses_segment_arenas(ArenaCategory category) {
+        return category == ArenaCategory::ShortTerm;
+    }
 
-    inline constexpr uint32 num_arena_kinds = 3;
+    // Which allocator of the category. The handle of a chunk is SegmentPool for Pool, ArenaSegments for Segment and FastArena for others.
+    enum class ArenaKind : uint32 { Small, Large, Pool, Segment };
+
+    inline constexpr uint32 num_arena_kinds = 4;
 
     // Type of a chunk stored in its header, tells what its handle is and which allocator it belongs to.
     struct ArenaType {

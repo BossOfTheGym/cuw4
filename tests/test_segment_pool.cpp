@@ -17,9 +17,9 @@
 using namespace cuw4;
 
 namespace {
-    constexpr PoolSize size_32 = PoolSize::create(5, false);
-    constexpr PoolSize size_96 = PoolSize::create(5, true);
-    constexpr PoolSize size_1024 = PoolSize::create(10, false);
+    constexpr PoolSize size_32 = PoolSize::power(5);
+    constexpr PoolSize size_96 = PoolSize::half_step(5);
+    constexpr PoolSize size_1024 = PoolSize::power(10);
 
     // 8 segments of 4 KiB, handles take 2 KiB of the first one
     constexpr SegmentPoolChunkConfig small{.chunk_size_log2 = 15, .segment_size_log2 = 12};
@@ -132,7 +132,7 @@ TEST(SegmentPool, AcquireAndRelease) {
 }
 
 TEST(SegmentPool, Full) {
-    constexpr PoolSize size_4096 = PoolSize::create(12, false);
+    constexpr PoolSize size_4096 = PoolSize::power(12);
     SegmentPoolRoot root;
     SegmentPoolChunk chunk{&root, small};
     SegmentPoolView view = chunk.view();
@@ -153,7 +153,7 @@ TEST(SegmentPool, Full) {
 
 // Nothing is left of the previous size.
 TEST(SegmentPool, AnotherSize) {
-    constexpr PoolSize size_4096 = PoolSize::create(12, false);
+    constexpr PoolSize size_4096 = PoolSize::power(12);
     for (bool shadow : {false, true}) {
         SegmentPoolRoot root;
         SegmentPoolChunk chunk{&root, with_shadow(small, shadow)};
@@ -193,7 +193,7 @@ TEST(SegmentPool, AnotherSize) {
 
 // Handles take 2 KiB of the first segment of 4 KiB, so there is no place for 4 KiB, but there is one for smaller sizes.
 TEST(SegmentPool, SegmentWithoutPlaceIsSkipped) {
-    constexpr PoolSize size_4096 = PoolSize::create(12, false);
+    constexpr PoolSize size_4096 = PoolSize::power(12);
     SegmentPoolRoot root;
     SegmentPoolChunk chunk{&root, small};
     SegmentPoolView view = chunk.view();
@@ -495,12 +495,12 @@ static void test_random_operations(const PoolConfig& sizes, const SegmentPoolChu
 TEST(SegmentPool, RandomOperations) {
     for (bool shadow : {false, true}) {
         SCOPED_TRACE(shadow);
-        test_random_operations({12, 12, 14}, {17, 14, 0, shadow}, 3, 4096);
-        test_random_operations({10, 0, 12}, {15, 12, 512, shadow}, 4, 1024);
-        test_random_operations({0, 12, 13}, {16, 13, 64, shadow}, 4, 3072);
-        test_random_operations({14, 14, 15}, {18, 15, 0, shadow}, 3, 1 << 14);
-        test_random_operations({9, 9, 10}, {13, 10, 0, shadow}, 8, 512); // handles take a whole segment
-        test_random_operations({9, 9, 12}, {12, 12, 0, shadow}, 16, 512); // one segment
+        test_random_operations({12, 14}, {17, 14, 0, shadow}, 3, 4096);
+        test_random_operations({10, 12}, {15, 12, 512, shadow}, 4, 1024);
+        test_random_operations({12, 13}, {16, 13, 64, shadow}, 4, 3072);
+        test_random_operations({14, 15}, {18, 15, 0, shadow}, 3, 1 << 14);
+        test_random_operations({9, 10}, {13, 10, 0, shadow}, 8, 512); // handles take a whole segment
+        test_random_operations({9, 12}, {12, 12, 0, shadow}, 16, 512); // one segment
     }
 }
 
@@ -553,7 +553,7 @@ TEST(SegmentPoolDeathTest, InvalidFree) {
 // Without the shadow a free by another thread cannot be compared with others, the owner finds out during reclamation.
 TEST(SegmentPoolDeathTest, DoubleRetireWithoutShadow) {
     for (uint32 num_between : {0, 1, 5}) {
-        SegmentPoolUser user{{12, 12, 12}, 1, small};
+        SegmentPoolUser user{{12, 12}, 1, small};
         std::vector<void*> ptrs;
         for (uint32 i = 0; i < 10; i++) {
             ptrs.push_back(user.allocate(96, 32));
@@ -597,7 +597,7 @@ TEST(SegmentPool, DoubleRetireAtOnce) {
 }
 
 TEST(SegmentPoolDeathTest, WriteAfterRetire) {
-    SegmentPoolUser user{{12, 12, 12}, 1, small};
+    SegmentPoolUser user{{12, 12}, 1, small};
     std::vector<void*> ptrs;
     for (uint32 i = 0; i < 10; i++) {
         ptrs.push_back(user.allocate(96, 32));
@@ -727,7 +727,7 @@ static void test_concurrent_retire(bool shadow) {
         uint64 value;
     };
 
-    SegmentPoolUser user{{10, 10, 12}, 3, with_shadow(small, shadow)};
+    SegmentPoolUser user{{10, 12}, 3, with_shadow(small, shadow)};
     std::atomic<Content*> slots[num_slots]{};
     std::atomic<bool> done{false};
     uint64 num_reclaimed = 0;
@@ -810,7 +810,7 @@ TEST(SegmentPool, ConcurrentRetireWithShadow) {
 // retired, and it becomes empty as soon as the second one arrives: it is released and used for another size at once.
 TEST(SegmentPool, SegmentIsReusedRightAfterRetire) {
     constexpr uint64 num_rounds = 100000;
-    SegmentPoolUser user{{9, 9, 10}, 1, {.chunk_size_log2 = 10, .segment_size_log2 = 10, .with_shadow = true}};
+    SegmentPoolUser user{{9, 10}, 1, {.chunk_size_log2 = 10, .segment_size_log2 = 10, .with_shadow = true}};
     struct alignas(conf_cacheline) Slot {
         std::atomic<void*> ptr;
         uint64 size;

@@ -21,6 +21,8 @@
 #include "cuw4/base/bits.hpp"
 #include "cuw4/base/sanitizers.hpp"
 #include "cuw4/base/typedefs.hpp"
+#include "cuw4/core/arena_segments.hpp"
+#include "cuw4/core/fast_arena.hpp"
 
 // JOB_CHECK for any thread and any function
 #define JOB_REQUIRE(cond) \
@@ -240,7 +242,9 @@ inline cuw4::uint64 used_chunks(const cuw4_allocator_stats_t& stats) {
     return used_chunks(stats.rca) + used_chunks(stats.rca_huge);
 }
 
-// Only a pool gives out a single chunk again while its neighbour lives. A test of pools must not pass because its config turns them off.
+// A test of pools or of arenas in segments must not pass because its config turns them off. The calling thread must have nothing in use.
+
+// Only a pool gives out a single chunk again while its neighbour lives.
 inline bool pools_are_used() {
     void* neighbours[] = {cuw4_alloc(100, 16), cuw4_alloc(100, 16), cuw4_alloc(100, 16)};
     cuw4_free(neighbours[1], 100, 16);
@@ -250,6 +254,13 @@ inline bool pools_are_used() {
         cuw4_free(ptr, 100, 16);
     }
     return reused;
+}
+
+// The first allocation of an arena in a segment is right behind the handle, the one of a usual arena is at the beginning of a chunk.
+inline bool segment_arenas_are_used() {
+    void* first = cuw4_alloc_short_term(100, 16);
+    cuw4_free(first, 100, 16);
+    return first && cuw4::modpow2((cuw4::uintptr)first, cuw4::min_arena_segment_size_log2) == sizeof(cuw4::FastArena);
 }
 
 // All memory is freed, all other threads are dead: everything must be in the rca.

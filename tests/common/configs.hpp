@@ -11,7 +11,7 @@ struct TestConfig {
     const char* text;
     cuw4::uint64 cutoff = 1 << 14;
     bool retain = false; // of the main rca
-    bool pools = true;
+    bool segments = true; // pools and arenas in segments
 };
 
 inline void PrintTo(const TestConfig& config, std::ostream* out) {
@@ -71,13 +71,15 @@ inline constexpr TestConfig test_configs[] = {
         "splits_log2 = 3\n"
         "[pool]\n"
         "max_size_log2 = 12\n"
-        "max_half_size_log2 = 12\n"
+        "segment_size_log2 = 14\n"
+        "[segment_arena]\n"
+        "max_size_log2 = 12\n"
         "segment_size_log2 = 14\n"
         CUW4_TEST_SMALL_HUGE CUW4_TEST_FREQUENT_RECLAIM,
         1 << 5,
     },
     // the cutoff and the maximum alignment are equal to the smallest chunk, chunks are never decommitted or cached,
-    // sizes of pools do not end where the table of sizes does
+    // pools and arenas in segments have sizes above their default limits, a segment is the smallest chunk
     {
         "RetainNoCache",
         "[allocator]\n"
@@ -90,8 +92,10 @@ inline constexpr TestConfig test_configs[] = {
         "splits_log2 = 0\n"
         "retain = on\n"
         "[pool]\n"
-        "max_size_log2 = 16\n"
-        "max_half_size_log2 = 17\n"
+        "max_size_log2 = 17\n"
+        "segment_size_log2 = 21\n"
+        "[segment_arena]\n"
+        "max_size_log2 = 17\n"
         "segment_size_log2 = 21\n"
         CUW4_TEST_SMALL_HUGE,
         1 << 21,
@@ -122,9 +126,9 @@ inline constexpr TestConfig test_configs[] = {
         1 << 14,
         true,
     },
-    // small sizes go to arenas as well
+    // everything is in usual arenas
     {
-        "NoPools",
+        "NoSegments",
         "[allocator]\n"
         "size_cutoff_log2 = 10\n"
         "[rca]\n"
@@ -134,7 +138,8 @@ inline constexpr TestConfig test_configs[] = {
         "splits_log2 = 2\n"
         "[pool]\n"
         "max_size_log2 = 0\n"
-        "max_half_size_log2 = 0\n"
+        "[segment_arena]\n"
+        "max_size_log2 = 0\n"
         CUW4_TEST_SMALL_HUGE CUW4_TEST_FREQUENT_RECLAIM CUW4_TEST_DIAGNOSTICS,
         1 << 10,
         false,

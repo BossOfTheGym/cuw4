@@ -28,6 +28,16 @@ namespace cuw4 {
         std::memcpy(chunk, &next, sizeof(next));
     }
 
+    // clang would keep the view in memory if it were made by the caller.
+
+    CUW4_RARE_CALL inline void record_alloc_(void* memory, AllocRecord* records, void* chunk, uint64 size) {
+        AllocShadowView{memory, records}.record_alloc(chunk, size);
+    }
+
+    CUW4_RARE_CALL inline void record_free_(void* memory, AllocRecord* records, void* chunk, uint64 size) {
+        AllocShadowView{memory, records}.record_free(chunk, size);
+    }
+
     // Division by d * 2^s, d is odd: if n is a multiple the product n * d^-1 modulo 2^32 is n / d and the rotation gives the quotient.
     // Both operations are bijections and quotients of all multiples take the numbers up to (2^32 - 1) / (d * 2^s), so anything else gives
     // a greater number. A segment has less than 2^32 bytes, so it is greater than the number of any chunk.
@@ -42,7 +52,7 @@ namespace cuw4 {
     inline void SegmentRange::begin_use(void* chunk, uint64 requested_size) const {
         CUW4_ASSERT(requested_size && requested_size <= size.size(), "size does not fit into a chunk");
         if (records) [[unlikely]] {
-            AllocShadowView{memory, records}.record_alloc(chunk, requested_size);
+            record_alloc_(memory, records, chunk, requested_size);
         }
         poison_memory(chunk, sizeof(void*)); // the link, a request may be smaller
         unpoison_memory(chunk, requested_size);
@@ -53,7 +63,7 @@ namespace cuw4 {
         CUW4_CHECK(number(chunk) - first < bound - first, "invalid free: there is no allocation of a pool at this address");
         CUW4_CHECK(pool_size == size, "invalid free: memory was allocated with another size or alignment");
         if (records) [[unlikely]] {
-            AllocShadowView{memory, records}.record_free(chunk, requested_size);
+            record_free_(memory, records, chunk, requested_size);
         }
         poison_memory(chunk, size.size());
         unpoison_memory(chunk, sizeof(void*));
@@ -90,7 +100,8 @@ namespace cuw4 {
         return {segment};
     }
 
-    inline void* SegmentChunkPoolView::take() {
+    // always_inline: otherwise the view is passed through memory
+    [[gnu::always_inline]] inline void* SegmentChunkPoolView::take() {
         void* chunk = segment->free;
         if (chunk) [[likely]] {
             segment->free = load_chunk_link(chunk);

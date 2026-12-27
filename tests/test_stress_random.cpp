@@ -18,8 +18,10 @@ namespace {
 
 INSTANTIATE_TEST_SUITE_P(Config, StressRandom, testing::ValuesIn(test_configs), [](const auto& info) { return info.param.name; });
 
-TEST_P(StressRandom, PoolsAreUsed) {
-    expect_fresh_success(GetParam().text, [] { return pools_are_used() == GetParam().pools; });
+TEST_P(StressRandom, SegmentsAreUsed) {
+    expect_fresh_success(GetParam().text, [] {
+        return pools_are_used() == GetParam().segments && segment_arenas_are_used() == GetParam().segments;
+    });
 }
 
 // A model knows all live allocations and finds every overlap immediately.
@@ -92,7 +94,9 @@ namespace {
         "splits_log2 = 1\n"
         "[pool]\n"
         "max_size_log2 = 12\n"
-        "max_half_size_log2 = 12\n"
+        "segment_size_log2 = 13\n"
+        "[segment_arena]\n"
+        "max_size_log2 = 12\n"
         "segment_size_log2 = 13\n";
 
     // Allocates until there is no memory.

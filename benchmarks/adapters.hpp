@@ -22,7 +22,8 @@ namespace bench {
         const char* version;    // empty if the library does not tell
     };
 
-    // Names: glibc, tcmalloc, tbbmalloc, cuw3, cuw4, cuw4-categories. The last one uses the lifetimes.
+    // Names: glibc, tcmalloc, tbbmalloc, cuw3, cuw4, cuw4-categories, cuw4-short-term. cuw4-categories uses the lifetimes, cuw4-short-term
+    // calls cuw4_alloc_short_term for everything.
     // The library is ignored for glibc. Fails if it cannot be loaded.
     Adapter load_adapter(const char* name, const char* library);
 }

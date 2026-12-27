@@ -182,14 +182,16 @@ TEST(Rca, Layout) {
     RcaLayout layout = rca_layout(small_config(), no_diagnostics);
     EXPECT_EQ(layout.regions_size, 3u << 17);
     EXPECT_EQ(layout.regions_alignment, 1u << 14);
-    EXPECT_EQ(layout.handles_size, 56 * conf_handle_size);
-    EXPECT_EQ(layout.links_size, 56 * sizeof(uint32));
+    // 56 chunks and 8 indexes that are not used
+    EXPECT_EQ(layout.handles_size, 64 * conf_handle_size);
+    EXPECT_EQ(layout.links_size, 64 * sizeof(uint32));
     EXPECT_EQ(layout.shadow_size, 0u);
     EXPECT_EQ(layout.owners_size, 0u);
 
     layout = rca_layout(small_config(), all_diagnostics);
-    EXPECT_EQ(layout.shadow_size, 56 * vmem_page_size());
-    EXPECT_EQ(layout.owners_size, 56 * sizeof(void*));
+    // every region has as much as the first one
+    EXPECT_EQ(layout.shadow_size, 3 * 32 * vmem_page_size());
+    EXPECT_EQ(layout.owners_size, 64 * sizeof(void*));
 
     testing::internal::CaptureStderr();
     EXPECT_EQ(rca_layout({}, no_diagnostics).regions_size, 0u);
@@ -551,7 +553,7 @@ TEST_P(RcaDeathTest, ChunkShadow) {
     rca->chunk_shadow().set_owner(chunk.location.handle, &owner);
     EXPECT_EQ(rca->chunk_shadow().owner(rca->locate(chunk.memory).location.handle), &owner);
     EXPECT_DEATH(rca->chunk_shadow().set_owner(chunk.location.handle, &owner), "chunk already has an owner");
-    EXPECT_DEATH(rca->chunk_shadow().owner(56), "invalid handle");
+    EXPECT_DEATH(rca->chunk_shadow().owner(64), "invalid handle");
     rca->chunk_shadow().reset_owner(chunk.location.handle, &owner);
 }
 

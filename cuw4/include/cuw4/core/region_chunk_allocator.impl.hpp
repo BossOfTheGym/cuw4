@@ -19,10 +19,10 @@ namespace cuw4 {
             .regions_size = specs.regions_size(),
             // enough for huge pages too: a page is not greater than a chunk
             .regions_alignment = intpow2(config.max_chunk_size_log2),
-            .handles_size = specs.num_handles * conf_handle_size,
-            .links_size = specs.num_handles * sizeof(uint32),
+            .handles_size = specs.num_handles() * conf_handle_size,
+            .links_size = specs.num_handles() * sizeof(uint32),
             .shadow_size = specs.shadows_size,
-            .owners_size = diagnostics.chunk_shadow ? specs.num_handles * sizeof(void*) : 0,
+            .owners_size = diagnostics.chunk_shadow ? specs.num_handles() * sizeof(void*) : 0,
         };
     }
 
@@ -86,7 +86,7 @@ namespace cuw4 {
             return {};
         }
 
-        Chunk chunk = chunk_(rca->specs.locate_handle(region, handle));
+        Chunk chunk = chunk_(rca->specs.locate_handle(handle));
         RegionPoolCounters& counters = pools.pool(chunk.location).counters;
         if (!committed) {
             if (!commit_(chunk)) {
@@ -130,16 +130,21 @@ namespace cuw4 {
 
     inline void* RegionChunkAllocatorView::locate_handle(const void* ptr) const {
         CUW4_ASSERT(owns(ptr), "pointer does not belong to the rca");
-        return handle_(rca->specs.locate((uint64)subptr(ptr, rca->regions)));
+        void* handle = handle_(rca->specs.find_handle((uint64)subptr(ptr, rca->regions)));
+        if (!handle) {
+            // removes the check from a caller that has nullptr for foreign pointers
+            __builtin_unreachable();
+        }
+        return handle;
     }
 
-    inline void* RegionChunkAllocatorView::handle_(const ChunkLocation& location) const {
-        return advance_ptr(rca->handles, (ptrdiff)(location.handle * conf_handle_size));
+    inline void* RegionChunkAllocatorView::handle_(uint64 handle) const {
+        return advance_ptr(rca->handles, (ptrdiff)(handle * conf_handle_size));
     }
 
     inline bool RegionChunkAllocatorView::owns(const void* ptr) const {
-        // pointers below the regions wrap around
-        return (uintptr)ptr - (uintptr)rca->regions < rca->specs.regions_size();
+        // Pointers below the regions wrap around. The region is compared and not the offset: locate needs it too.
+        return divpow2((uintptr)ptr - (uintptr)rca->regions, rca->specs.region_size_log2) < rca->specs.num_regions;
     }
 
     inline RcaStats RegionChunkAllocatorView::stats() const {
@@ -162,11 +167,11 @@ namespace cuw4 {
         Chunk chunk{
             .memory = advance_ptr(rca->regions, (ptrdiff)specs.chunk_offset(location)),
             .size = intpow2(specs.chunk_size_log2(location.region)),
-            .handle = {handle_(location), conf_handle_size},
+            .handle = {handle_(location.handle), conf_handle_size},
             .location = location,
         };
         if (rca->shadow) {
-            uint64 shadow_size = intpow2((uint64)specs.regions[location.region].shadow_size_log2);
+            uint64 shadow_size = intpow2(specs.shadow_size_log2(location.region));
             chunk.shadow = {advance_ptr(rca->shadow, (ptrdiff)specs.shadow_offset(location)), shadow_size};
         }
         return chunk;

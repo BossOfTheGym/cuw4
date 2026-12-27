@@ -13,6 +13,7 @@ any settings:
 - the freed range crosses the end of the chunk or, if the chunk belongs to the calling thread, of the memory that was
   allocated from it;
 - more memory is freed in an arena than was allocated;
+- the memory is from a segment that was never used;
 - the memory is from a pool, and nothing that the pool gives out begins at the address, or the size and the alignment lead to another
   size of pools;
 - more pieces of a segment of a pool are freed than are in use, or other threads free a piece twice before its owner takes it back.

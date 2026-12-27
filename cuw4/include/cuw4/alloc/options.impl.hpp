@@ -40,8 +40,10 @@ namespace cuw4 {
         visit("rca_huge", "retain", options.rca_huge.config.retain);
 
         visit("pool", "max_size_log2", options.pool.max_size_log2);
-        visit("pool", "max_half_size_log2", options.pool.max_half_size_log2);
         visit("pool", "segment_size_log2", options.pool.segment_size_log2);
+
+        visit("segment_arena", "max_size_log2", options.segment_arena.max_size_log2);
+        visit("segment_arena", "segment_size_log2", options.segment_arena.segment_size_log2);
 
         visit("diagnostics", "alloc_shadow", options.diagnostics.alloc_shadow);
         visit("diagnostics", "chunk_shadow", options.diagnostics.chunk_shadow);
@@ -125,6 +127,17 @@ namespace cuw4 {
         return nullptr;
     }
 
+    // for a section that divides chunks into segments, the other sections are valid
+    constexpr const char* segment_size_error_(uint64 segment_size_log2, const CommonOptions& common, const RcaConfig& rca) {
+        if (segment_size_log2 < common.max_alignment_log2) {
+            return "segment_size_log2 is less than max_alignment_log2 of [allocator]";
+        }
+        if (segment_size_log2 > rca.min_chunk_size_log2) {
+            return "segment_size_log2 is greater than min_chunk_size_log2 of [rca]";
+        }
+        return nullptr;
+    }
+
     // The other sections are valid.
     constexpr const char* pool_options_error_(const PoolConfig& pool, const CommonOptions& common, const RcaConfig& rca) {
         if (!pool.enabled()) {
@@ -133,11 +146,8 @@ namespace cuw4 {
         if (const char* error = pool_config_error(pool)) {
             return error;
         }
-        if (pool.segment_size_log2 < common.max_alignment_log2) {
-            return "segment_size_log2 is less than max_alignment_log2 of [allocator]";
-        }
-        if (pool.segment_size_log2 > rca.min_chunk_size_log2) {
-            return "segment_size_log2 is greater than min_chunk_size_log2 of [rca]";
+        if (const char* error = segment_size_error_(pool.segment_size_log2, common, rca)) {
+            return error;
         }
         const SegmentLayout layout{
             .chunk_size = (uint32)intpow2(rca.min_chunk_size_log2),
@@ -147,6 +157,19 @@ namespace cuw4 {
             return "the smallest chunk of [rca] has no room for the greatest size of [pool] behind the handles of segments";
         }
         return nullptr;
+    }
+
+    // The other sections are valid.
+    constexpr const char* segment_arena_options_error_(
+        const SegmentArenaConfig& arena, const CommonOptions& common, const RcaConfig& rca
+    ) {
+        if (!arena.enabled()) {
+            return nullptr;
+        }
+        if (const char* error = segment_arena_config_error(arena)) {
+            return error;
+        }
+        return segment_size_error_(arena.segment_size_log2, common, rca);
     }
 
     // the least size in the limits above
@@ -162,10 +185,14 @@ namespace cuw4 {
         "invalid build-time defaults of [allocator], CUW4_ALLOCATOR_*, size_cutoff_log2 and max_alignment_log2 must not exceed "
         "CUW4_MIN_CHUNK_SIZE_LOG2"
     );
-    // The defaults of [pool] do not have to fit any valid rca, only the default one.
+    // The defaults of [pool] and [segment_arena] do not have to fit any valid rca, only the default one.
     static_assert(
         !pool_options_error_(AllocatorOptions{}.pool, CommonOptions{}, AllocatorOptions{}.rca),
         "invalid build-time defaults of [pool], CUW4_POOL_*, they must fit the defaults of [rca] and [allocator]"
+    );
+    static_assert(
+        !segment_arena_options_error_(AllocatorOptions{}.segment_arena, CommonOptions{}, AllocatorOptions{}.rca),
+        "invalid build-time defaults of [segment_arena], CUW4_SEGMENT_ARENA_*, they must fit the defaults of [rca] and [allocator]"
     );
 
     template<class Section>
@@ -178,9 +205,24 @@ namespace cuw4 {
         }
     }
 
+    // Turns the feature of the section off if its defaults are not valid either.
+    template<class Section>
+    void validate_optional_section_(
+        const char* name, const char* feature, const char* error, const char* defaults_error, Section& section, const Section& defaults
+    ) {
+        if (error && defaults_error) {
+            RawMessage message;
+            message.append("options: ").append(feature).append(" are turned off: ").append(error);
+            warn(message.text());
+            section = {};
+        } else {
+            validate_section_(name, error, section, defaults);
+        }
+    }
+
     inline void validate_options(AllocatorOptions& options) {
         const AllocatorOptions defaults;
-        auto& [allocator, reclaim, rca, rca_huge, pool, diagnostics] = options; // [diagnostics] has only switches
+        auto& [allocator, reclaim, rca, rca_huge, pool, segment_arena, diagnostics] = options; // [diagnostics] has only switches
         validate_section_("reclaim", reclaim_options_error_(reclaim), reclaim, defaults.reclaim);
         validate_section_("rca", rca_options_error_(rca), rca, defaults.rca);
         validate_section_("rca_huge", rca_options_error_(rca_huge.config), rca_huge, defaults.rca_huge);
@@ -192,15 +234,14 @@ namespace cuw4 {
         }
         validate_section_("allocator", common_options_error_(allocator, min_chunk_size_log2), allocator, defaults.allocator);
 
-        const char* pool_error = pool_options_error_(pool, allocator, rca);
-        if (pool_error && pool_options_error_(defaults.pool, allocator, rca)) {
-            RawMessage message;
-            message.append("options: pools are turned off: ").append(pool_error);
-            warn(message.text());
-            pool = {};
-        } else {
-            validate_section_("pool", pool_error, pool, defaults.pool);
-        }
+        validate_optional_section_(
+            "pool", "pools", pool_options_error_(pool, allocator, rca), pool_options_error_(defaults.pool, allocator, rca),
+            pool, defaults.pool
+        );
+        validate_optional_section_(
+            "segment_arena", "arenas in segments", segment_arena_options_error_(segment_arena, allocator, rca),
+            segment_arena_options_error_(defaults.segment_arena, allocator, rca), segment_arena, defaults.segment_arena
+        );
     }
 
     inline AllocatorOptions parse_options(std::string_view text, const char* source) {

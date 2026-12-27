@@ -1,6 +1,8 @@
 #include "cuw4/alloc/allocator.hpp"
 
 #include <cstring>
+#include <initializer_list>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -46,16 +48,45 @@ TEST(AllocatorLimits, PoolSize) {
     TestAllocator test{options};
     const AllocatorLimits& limits = test.view.allocator->limits;
     for (ArenaCategory category : {ArenaCategory::General, ArenaCategory::LongTerm}) {
-        EXPECT_EQ(limits.pool_size(category, 100, 16), PoolSize::create(7, false));
-        EXPECT_EQ(limits.pool_size(category, 100, 32), PoolSize::create(7, false));
-        EXPECT_EQ(limits.pool_size(category, 4096, 4096), PoolSize::create(12, false));
+        EXPECT_EQ(limits.pool_size(category, 100, 16), PoolSize::power(7));
+        EXPECT_EQ(limits.pool_size(category, 100, 32), PoolSize::power(7));
+        EXPECT_EQ(limits.pool_size(category, 4096, 4096), PoolSize::power(12));
         EXPECT_FALSE(limits.pool_size(category, 4097, 16));
+    }
+    // the hot path asks before anything is checked
+    for (auto [size, alignment] : std::initializer_list<std::pair<uint64, uint64>>{
+        {0, 16}, {100, 0}, {0, 0}, {4097, 16}, {16, 8192}, {16, uint64{1} << 63}, {~uint64{}, 16}, {~uint64{} - 100, 4096}, {uint64{1} << 63, 32},
+    }) {
+        EXPECT_FALSE(limits.pool_size(size, alignment)) << size << " " << alignment;
     }
     EXPECT_FALSE(limits.pool_size(ArenaCategory::ShortTerm, 100, 16));
     EXPECT_FALSE(limits.pool_size(ArenaCategory::Huge, 100, 16));
     options.pool = {};
     TestAllocator without_pools{options};
     EXPECT_FALSE(without_pools.view.allocator->limits.pool_size(ArenaCategory::General, 100, 16));
+}
+
+// Pools and arenas in segments have limits of their own.
+TEST(AllocatorLimits, FitsSegments) {
+    using enum ArenaCategory;
+    AllocatorOptions options = small_options();
+    options.pool.max_size_log2 = 10;
+    options.segment_arena.max_size_log2 = 11;
+    TestAllocator test{options};
+    const AllocatorLimits& limits = test.view.allocator->limits;
+    for (auto [category, max_size] : {std::pair{General, 1024}, std::pair{LongTerm, 1024}, std::pair{ShortTerm, 2048}}) {
+        EXPECT_TRUE(limits.fits_segments(category, 32));
+        EXPECT_TRUE(limits.fits_segments(category, (uint64)max_size));
+        EXPECT_FALSE(limits.fits_segments(category, (uint64)max_size + 32));
+        // full size of an invalid request
+        EXPECT_FALSE(limits.fits_segments(category, 0));
+    }
+    EXPECT_FALSE(limits.fits_segments(Huge, 32));
+
+    options.segment_arena = {};
+    TestAllocator without_arenas{options};
+    EXPECT_TRUE(without_arenas.view.allocator->limits.fits_segments(General, 32));
+    EXPECT_FALSE(without_arenas.view.allocator->limits.fits_segments(ShortTerm, 32));
 }
 
 TEST(AllocatorLayout, PartsDoNotOverlap) {

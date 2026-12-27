@@ -38,7 +38,9 @@ namespace {
         "splits_log2 = 3\n"
         "[pool]\n"
         "max_size_log2 = 12\n"
-        "max_half_size_log2 = 12\n"
+        "segment_size_log2 = 13\n"
+        "[segment_arena]\n"
+        "max_size_log2 = 12\n"
         "segment_size_log2 = 13\n"
         CUW4_TEST_SMALL_HUGE
         "[reclaim]\n"
@@ -75,7 +77,7 @@ namespace {
 
     bool kill_processes(uint64 heap) {
         start_watchdog();
-        JOB_CHECK(pools_are_used());
+        JOB_CHECK(pools_are_used() && segment_arenas_are_used());
         constexpr uint64 size_limit = 1 << 18;
         constexpr uint num_processes = 3;
         // tsan takes synchronization through another process for a race, a process with one thread has nothing to be confused with
@@ -220,17 +222,42 @@ namespace {
         JOB_REQUIRE(allocation);
     }
 
-    // With kill_config a segment pool has 3 chunks of this size in 2 segments.
-    constexpr uint64 pooled_size = 4096;
+    // With kill_config a segment pool has 3 chunks of this size in 2 segments. An arena in a segment has place for one.
+    constexpr uint64 segment_test_size = 4096;
 
-    // of two segment pools, a child knows the addresses
-    void* pooled[5];
+    // of several chunks of the rca, a child knows the addresses
+    void* left_segments[5];
 
+    template<Allocation::AllocFunction alloc>
     void leave_segments(Allocation&) {
-        for (void*& ptr : pooled) {
-            ptr = cuw4_alloc(pooled_size, 16);
+        for (void*& ptr : left_segments) {
+            ptr = alloc(segment_test_size, 16);
             JOB_REQUIRE(ptr);
         }
+    }
+
+    bool free_left_segments(Allocation&) {
+        for (void* ptr : left_segments) {
+            cuw4_free(ptr, segment_test_size, 16);
+        }
+        return true;
+    }
+
+    // segments and chunks with segments are created, become full, come back and are released
+    template<Allocation::AllocFunction alloc>
+    bool use_segments(Allocation&) {
+        void* ptrs[8];
+        for (void*& ptr : ptrs) {
+            ptr = alloc(segment_test_size, 16);
+            if (!ptr) {
+                return false;
+            }
+        }
+        for (uint32 i = 0; i < 8; i++) {
+            cuw4_free(ptrs[i * 3 % 8], segment_test_size, 16);
+        }
+        cuw4_reclaim();
+        return true;
     }
 
     // the thread that has allocated the memory is dead
@@ -252,27 +279,10 @@ INSTANTIATE_TEST_SUITE_P(Scenario, KillEveryPoint, testing::Values(
         cuw4_reclaim();
         return true;
     }},
-    // segments and segment pools are created, become full, come back and are released
-    Scenario{"segments", nothing, [](Allocation&) {
-        void* ptrs[8];
-        for (void*& ptr : ptrs) {
-            ptr = cuw4_alloc(pooled_size, 16);
-            if (!ptr) {
-                return false;
-            }
-        }
-        for (uint32 i = 0; i < 8; i++) {
-            cuw4_free(ptrs[i * 3 % 8], pooled_size, 16);
-        }
-        cuw4_reclaim();
-        return true;
-    }},
-    Scenario{"free_segments_of_parent", leave_segments, [](Allocation&) {
-        for (void* ptr : pooled) {
-            cuw4_free(ptr, pooled_size, 16);
-        }
-        return true;
-    }},
+    Scenario{"pools", nothing, use_segments<cuw4_alloc>},
+    Scenario{"free_pools_of_parent", leave_segments<cuw4_alloc>, free_left_segments},
+    Scenario{"segment_arenas", nothing, use_segments<cuw4_alloc_short_term>},
+    Scenario{"free_segment_arenas_of_parent", leave_segments<cuw4_alloc_short_term>, free_left_segments},
     Scenario{"batch", nothing, [](Allocation&) {
         for (uint64 count : {3, 20}) {
             auto* batch = (char*)cuw4_alloc_batch(count, 100, 256);
@@ -325,7 +335,7 @@ TEST_P(KillEveryPoint, LossIsLimited) {
         const Scenario& scenario = GetParam();
         // the heap is in use already
         cuw4_free(cuw4_alloc(16, 16), 16, 16);
-        JOB_CHECK(pools_are_used());
+        JOB_CHECK(pools_are_used() && segment_arenas_are_used());
 
         Allocation allocation;
         scenario.prepare(allocation);

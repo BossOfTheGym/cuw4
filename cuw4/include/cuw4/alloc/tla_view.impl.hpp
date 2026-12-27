@@ -31,7 +31,8 @@ namespace cuw4 {
         switch (type.kind) {
             case ArenaKind::Small: return function(ArenaAllocatorView<ArenaListView>{{&set.small}});
             case ArenaKind::Large: return function(ArenaAllocatorView<StepSplitBinsView>{{&set.large}});
-            case ArenaKind::Pool: break;
+            case ArenaKind::Pool:
+            case ArenaKind::Segment: break;
         }
         CUW4_ABORT("invalid kind of an arena");
     }
@@ -42,10 +43,21 @@ namespace cuw4 {
         if (!limits.allow(category, size, alignment)) [[unlikely]] {
             return nullptr;
         }
-        const PoolSize pool_size = limits.pool_size(category, size, alignment);
-        if (!pool_size) {
+        if (!limits.fits_segments(category, full_size(size, alignment))) {
             return allocate_from_arenas_(category, size, alignment);
         }
+        if (uses_segment_arenas(category)) {
+            SegmentArenaAllocatorView arenas = segments_(category);
+            void* ptr = arenas.allocate(size, alignment);
+            if (!ptr) {
+                ptr = allocate_slow_(*this, arenas, {category, ArenaKind::Segment}, size, alignment);
+            }
+            if (ptr) {
+                add_amount_(tla->stats.operations.allocated, align(size, conf_min_alignment));
+            }
+            return ptr;
+        }
+        const PoolSize pool_size = limits.pool_size(size, alignment);
         PoolAllocatorView pools = pools_(category);
         void* ptr = pools.allocate(size, pool_size);
         if (!ptr) {
@@ -57,8 +69,18 @@ namespace cuw4 {
         return ptr;
     }
 
-    [[gnu::always_inline]] inline void* TlaMemoryView::allocate_from_pools(ArenaCategory category, uint64 size, PoolSize pool_size) {
-        CUW4_ASSERT(uses_pools(category) && pool_size, "request does not go to pools");
+    [[gnu::always_inline]] inline void* TlaMemoryView::allocate_from_segments(
+        ArenaCategory category, uint64 size, uint64 alignment, uint64 full
+    ) {
+        CUW4_ASSERT(allocator->limits.fits_segments(category, full), "request does not go to segments");
+        if (uses_segment_arenas(category)) {
+            void* ptr = segments_(category).allocate(size, alignment);
+            if (ptr) [[likely]] {
+                add_amount_(tla->stats.operations.allocated, align(size, conf_min_alignment));
+            }
+            return ptr;
+        }
+        const PoolSize pool_size = PoolSize::at_least(full);
         void* ptr = pools_(category).allocate(size, pool_size);
         if (ptr) [[likely]] {
             add_amount_(tla->stats.operations.allocated, pool_size.size());
@@ -116,6 +138,11 @@ namespace cuw4 {
         return chunk ? pools.allocate_from(create_segment_pool_(chunk, type), size, pool_size) : nullptr;
     }
 
+    inline void* TlaMemoryView::allocate_from_new_(SegmentArenaAllocatorView arenas, ArenaType type, uint64 size, uint64 alignment) {
+        Chunk chunk = acquire_chunk_(type.category, intpow2(allocator->limits.segment_arena.segment_size_log2));
+        return chunk ? arenas.allocate_from(create_arena_segments_(chunk, type), size, alignment) : nullptr;
+    }
+
     inline void* TlaMemoryView::allocate_batch(ArenaCategory category, uint64 count, uint64 size, uint64 alignment) {
         BatchLayout batch = allocator->limits.batch_layout(category, count, size, alignment);
         void* ptr = batch ? allocate_from_arenas_(category, batch.total_size(), alignment) : nullptr;
@@ -138,13 +165,32 @@ namespace cuw4 {
         return rca.owns(ptr) ? (ChunkHandle*)rca.locate_handle(ptr) : nullptr;
     }
 
-    [[gnu::always_inline]] inline bool TlaMemoryView::deallocate_to_pools(ChunkHandle* handle, void* ptr, uint64 size, uint64 alignment) {
+    [[gnu::always_inline]] inline void TlaMemoryView::deallocate_to_segment_arena_(
+        ArenaCategory category, ArenaSegments* chunk, void* ptr, uint64 size
+    ) {
+        if (ArenaSegments* released = segments_(category).deallocate(chunk, ptr, size)) [[unlikely]] {
+            release_chunk_(*this, ArenaSegmentsView{released}.memory());
+        }
+        add_amount_(tla->stats.operations.freed, align(size, conf_min_alignment));
+    }
+
+    [[gnu::always_inline]] inline bool TlaMemoryView::deallocate_to_segments(
+        ChunkHandle* handle, ArenaType type, void* ptr, uint64 size, uint64 alignment
+    ) {
         CUW4_ASSERT(is_alignment(alignment) && is_aligned(ptr, alignment), "invalid free: pointer is not aligned");
-        const ArenaType type = ArenaType::from_raw(handle->header.type());
-        const PoolSize pool_size = allocator->limits.pool_sizes.find(size, alignment);
-        if (type.kind != ArenaKind::Pool || !pool_size) [[unlikely]] {
+        // unlikely: pools go straight on, so the other kind costs them nothing
+        if (type.kind != ArenaKind::Pool) [[unlikely]] {
+            if (type.kind != ArenaKind::Segment) [[unlikely]] {
+                return false;
+            }
+            deallocate_to_segment_arena_(type.category, (ArenaSegments*)handle, ptr, size ? size : 1);
+            return true;
+        }
+        const uint64 full = full_size(size, alignment);
+        if (!allocator->limits.fits_pools(full)) [[unlikely]] {
             return false;
         }
+        const PoolSize pool_size = PoolSize::at_least(full);
         SegmentPool* released = pools_(type.category).deallocate((SegmentPool*)handle, ptr, size, pool_size);
         if (released) [[unlikely]] {
             release_chunk_(*this, SegmentPoolView{released}.memory());
@@ -183,6 +229,10 @@ namespace cuw4 {
             add_amount_(tla->stats.operations.freed, pool_size.size());
             return;
         }
+        if (type.kind == ArenaKind::Segment) {
+            deallocate_to_segment_arena_(type.category, (ArenaSegments*)handle, ptr, size);
+            return;
+        }
         auto* arena = (FastArena*)handle;
         FastArena* released = with_arenas_(type, [&](auto arenas) { return arenas.deallocate(arena, ptr, size); });
         if (released) [[unlikely]] {
@@ -203,11 +253,16 @@ namespace cuw4 {
         CUW4_CHECK(owner, "invalid free: chunk is not in use");
         RetireReclaimPtr previous;
         uint64 bytes;
-        if (ArenaType::from_raw(header.type()).kind == ArenaKind::Pool) {
+        const ArenaKind kind = ArenaType::from_raw(header.type()).kind;
+        if (kind == ArenaKind::Pool) {
             const PoolSize pool_size = view.allocator->limits.pool_size(size, alignment);
             previous = retire_chunk({(SegmentPool*)handle}, ptr, size, pool_size);
             bytes = pool_size.size();
         } else {
+            if (kind == ArenaKind::Segment) {
+                // the arena is retired, not the chunk
+                handle = &ArenaSegmentsView{(ArenaSegments*)handle}.shared_arena(ptr)->chunk;
+            }
             previous = FastArenaView{(FastArena*)handle}.retire(ptr, size);
             bytes = align(size, conf_min_alignment);
         }
@@ -253,9 +308,12 @@ namespace cuw4 {
             }
 
             ArenaType type = ArenaType::from_raw(handle->header.type());
-            uint64 bytes = type.kind == ArenaKind::Pool
-                ? reclaim_segment_pool_((SegmentPool*)handle, type)
-                : reclaim_arena_((FastArena*)handle, type);
+            uint64 bytes;
+            switch (type.kind) {
+                case ArenaKind::Pool: bytes = reclaim_segment_pool_((SegmentPool*)handle, type); break;
+                case ArenaKind::Segment: bytes = reclaim_segment_arena_((FastArena*)handle, type); break;
+                default: bytes = reclaim_arena_((FastArena*)handle, type); break;
+            }
             add_amount_(tla->stats.operations.reclaimed, bytes);
         }
         return num_reclaimed;
@@ -279,6 +337,18 @@ namespace cuw4 {
         return bytes;
     }
 
+    inline uint64 TlaMemoryView::reclaim_segment_arena_(FastArena* arena, ArenaType type) {
+        const uint64 used = arena->top - arena->freed;
+        // small arenas are in chunks of the main rca, see uses_segment_arenas
+        auto* chunk = (ArenaSegments*)find_handle(arena);
+        ArenaSegments* released = segments_(type.category).reclaim(chunk, arena);
+        const uint64 bytes = used - (arena->top - arena->freed);
+        if (released) {
+            release_chunk_(*this, ArenaSegmentsView{released}.memory());
+        }
+        return bytes;
+    }
+
     inline void TlaMemoryView::release_idle() {
         for (uint32 i = 0; i < num_arena_categories; i++) {
             const auto category = (ArenaCategory)i;
@@ -290,6 +360,9 @@ namespace cuw4 {
             }
             while (SegmentPool* idle = pools_(category).take_idle()) {
                 release_chunk_(*this, SegmentPoolView{idle}.memory());
+            }
+            while (ArenaSegments* idle = segments_(category).take_idle()) {
+                release_chunk_(*this, ArenaSegmentsView{idle}.memory());
             }
         }
         for (uint32 kind = 0; kind < num_rcas; kind++) {
@@ -394,7 +467,21 @@ namespace cuw4 {
         return pool.pool;
     }
 
-    [[gnu::noinline]] inline void TlaMemoryView::release_chunk_(TlaMemoryView view, const void* memory) {
+    inline ArenaSegments* TlaMemoryView::create_arena_segments_(const Chunk& chunk, ArenaType type) {
+        ArenaSegmentsView segments = ArenaSegmentsView::create(chunk.handle, {
+            .owner = tla,
+            .type = type.raw(),
+            .memory = chunk.memory,
+            .memory_size = chunk.size,
+            .segment_size_log2 = allocator->limits.segment_arena.segment_size_log2,
+            .shadow = chunk.shadow,
+        });
+        CUW4_CHECK(segments, "cannot divide a chunk into arenas");
+        add_amount_(tla->stats.memory.chunks[(uint32)type.category], chunk.size);
+        return segments.segments;
+    }
+
+    CUW4_RARE_CALL [[gnu::noinline]] inline void TlaMemoryView::release_chunk_(TlaMemoryView view, const void* memory) {
         auto [allocator, tla] = view;
         CUW4_ASSERT(ThreadLocalAllocatorView{tla}.busy(), "operation outside of its scope");
         RegionChunkAllocatorView rca = AllocatorView{allocator}.find_rca(memory);

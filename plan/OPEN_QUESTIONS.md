@@ -96,7 +96,7 @@ not measured. Pools change the picture, and the smallest chunk must not be less 
 The owner decided on 32 KiB (15) after the final comparison, see "limit of pools" in `DESIGN.md`. Below is what was known before it.
 
 16 KiB solves objects of 1 - 16 KiB: 398 -> 84 MiB of memory, 3000 -> 135 ns with 12 threads. If objects of up to 256 KiB die in random order it hardly helps:
-`mixed-replacement` 316 -> 296 MiB, glibc 81. With `max_size_log2 = 18` and `max_half_size_log2 = 18` it takes 112 MiB, and `medium-random` with 12 threads 182 ns instead of 1161.
+`mixed-replacement` 316 -> 296 MiB, glibc 81. With a limit of 18 it takes 112 MiB, and `medium-random` with 12 threads 182 ns instead of 1161.
 
 The price: `medium-lifo` with one thread 119 ns instead of 79, `mixed-pipe` 70 instead of 49. Programs with a few objects take the same memory. The config is enough,
 no code has to change. All numbers are in `DESIGN.md`, "limit of pools".

@@ -29,6 +29,7 @@
 #include "cuw4/arena/arena_allocator.hpp"
 #include "cuw4/arena/arena_list.hpp"
 #include "cuw4/arena/pool_allocator.hpp"
+#include "cuw4/arena/segment_arena_allocator.hpp"
 #include "cuw4/arena/step_split_bins.hpp"
 #include "cuw4/core/graveyard.hpp"
 #include "cuw4/core/retire_reclaim.hpp"
@@ -41,7 +42,9 @@ namespace cuw4 {
     struct ArenaSet {
         ArenaList small{};
         StepSplitBins large{};
-        PoolAllocator pools{}; // empty if the category does not use them
+        // empty if the category does not use them, see arena_category.hpp
+        PoolAllocator pools{};
+        SegmentArenaAllocator segments{};
     };
 
     // Handle of a chunk that is kept by the tla but not in use, replaces the one of its last user. The header is empty, so a free into the

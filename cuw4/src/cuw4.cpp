@@ -39,16 +39,17 @@ namespace {
         return ptr;
     }
 
-    // always_inline: the category is a constant in every function of the interface, it decides if there are pools
+    // always_inline: the category is a constant in every function of the interface, it decides what segments there are
     [[gnu::always_inline]] inline void* allocate(ArenaCategory category, uint64 size, uint64 alignment) {
         ThreadLocalAllocator* tla = thread_state.tla;
-        if (uses_pools(category) && tla) [[likely]] {
+        if ((uses_pools(category) || uses_segment_arenas(category)) && tla) [[likely]] {
             TlaMemoryView view{current_allocator(), tla};
-            // what the table knows is within the limits, except for an alignment that is not a power of two
-            const PoolSize pool_size = view.allocator->limits.pool_sizes.find(size, alignment);
-            if (pool_size && is_alignment(alignment)) [[likely]] {
+            // a size that fits is allowed, zero does not fit
+            const AllocatorLimits& limits = view.allocator->limits;
+            const uint64 full = full_size(size, alignment);
+            if (limits.fits_segments(category, full) && alignment <= limits.max_alignment && is_alignment(alignment)) [[likely]] {
                 TlaOperationScope scope{tla};
-                if (void* ptr = view.allocate_from_pools(category, size, pool_size)) [[likely]] {
+                if (void* ptr = view.allocate_from_segments(category, size, alignment, full)) [[likely]] {
                     TlaRegistryView{view.allocator}.maintain(tla);
                     return ptr;
                 }
@@ -148,13 +149,14 @@ void cuw4_free(void* ptr, uint64_t size, uint64_t alignment) {
         deallocate_any(ptr, size, alignment);
         return;
     }
-    if (handle->header.owner() != tla) {
+    const ChunkHeader header = handle->header;
+    if (header.owner() != tla) {
         deallocate_remote(handle, ptr, size, alignment);
         return;
     }
     {
         TlaOperationScope scope{tla};
-        if (view.deallocate_to_pools(handle, ptr, size, alignment)) [[likely]] {
+        if (view.deallocate_to_segments(handle, ArenaType::from_raw(header.type()), ptr, size, alignment)) [[likely]] {
             TlaRegistryView{view.allocator}.maintain(tla);
             return;
         }

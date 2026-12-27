@@ -67,6 +67,10 @@ namespace {
         {"small-pair", "16 B - 1 KiB, free right after allocation", Pattern::Lifo, small, 1, 4096, false},
         {"small-lifo", "16 B - 1 KiB, 1024 objects, last allocated is freed first", Pattern::Lifo, small, 1024, 4096, false},
         {"small-fifo", "16 B - 1 KiB, 1024 objects, first allocated is freed first", Pattern::Fifo, small, 1024, 4096, false},
+        // what a request to a server does with its memory
+        {"small-request-100", "16 B - 1 KiB, 100 objects, first allocated is freed first", Pattern::Fifo, small, 100, 4000, false},
+        {"small-request-1000", "16 B - 1 KiB, 1000 objects, first allocated is freed first", Pattern::Fifo, small, 1000, 4000, false},
+        {"small-request-10000", "16 B - 1 KiB, 10000 objects, first allocated is freed first", Pattern::Fifo, small, 10'000, 10'000, false},
         {"small-random", "16 B - 1 KiB, 10000 objects, a random one is replaced", Pattern::Random, small, 10'000, 4096, true},
         {"small-random-big-heap", "16 B - 1 KiB, 200000 objects, a random one is replaced", Pattern::Random, small, 200'000, 4096, false},
         {"small-align64", "16 B - 1 KiB aligned to 64 B, 10000 objects, a random one is replaced", Pattern::Random, aligned(small, 6, 6),

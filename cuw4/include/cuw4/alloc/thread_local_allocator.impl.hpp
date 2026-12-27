@@ -20,7 +20,8 @@ namespace cuw4 {
             ArenaSet& set = tla->arenas[i];
             if (!ArenaListView::create(Memory::from(&set.small))
                 || !StepSplitBinsView::create(Memory::from(&set.large), {.max_arena_size_log2 = config.max_chunk_size_log2[i]})
-                || !PoolAllocatorView::create(Memory::from(&set.pools))) {
+                || !PoolAllocatorView::create(Memory::from(&set.pools))
+                || !SegmentArenaAllocatorView::create(Memory::from(&set.segments))) {
                 return {};
             }
         }

@@ -15,7 +15,8 @@ written for the first time.
 
 - **allocator**: options, limits, state of both rcas, the graveyard.
 - **handles, links**: a handle of 192 bytes and a link of 4 bytes for every chunk that can ever exist, also links of
-  tlas. If the chunk shadow is on, there is also an owner pointer per chunk.
+  tlas. If the chunk shadow is on, there is also an owner pointer per chunk. The beginning of these arrays is not used, see
+  [below](#from-a-pointer-to-its-arena-or-pool).
 - **tlas**: a slot per possible thread, `max_threads` in total.
 - **alloc shadows**: records of allocations, a quarter of the size of the regions, only if `alloc_shadow` is on. See [diagnostics](diagnostics.md).
 - **regions**: the chunks. The regions of `rca_huge` exist only if it is enabled.
@@ -23,7 +24,7 @@ written for the first time.
 The layout is computed in one place, `allocator_layout` in
 [allocator.impl.hpp](../cuw4/include/cuw4/alloc/allocator.impl.hpp).
 
-With the default config the area takes 384 GiB of addresses, almost all of them are the 6 regions of 64 GiB. About 8 MiB
+With the default config the area takes 384 GiB of addresses, almost all of them are the 6 regions of 64 GiB. About 12 MiB
 are committed at once, most of this is handles that take no physical memory until their chunks are used.
 
 ## Regions
@@ -51,14 +52,34 @@ All sizes are powers of two, so this is a subtraction and a few shifts:
 ```
     offset = ptr - beginning of regions
     region = offset >> region_size_log2
-    chunk  = (offset mod region size) >> (min_chunk_size_log2 + region)
-    handle = first handle of the region + chunk
+    handle = ((offset mod region size) + region size) >> (min_chunk_size_log2 + region)
 ```
 
-The chunk handle is a `FastArena` or a `SegmentPool`, the type in its first word tells which. Both have three cachelines: the first one is only
-read, by all threads, the second one is used only by the owner, the third one is written by threads that free memory of others. See
-[chunk_handle.hpp](../cuw4/include/cuw4/core/chunk_handle.hpp), [fast_arena.hpp](../cuw4/include/cuw4/core/fast_arena.hpp) and
-[segment_pool.hpp](../cuw4/include/cuw4/core/segment_pool.hpp).
+`handle` is an index in one array, there is a handle for every chunk. If a region has `n` chunks, the added region size becomes `n` after the
+shift, so the chunks of the region have the indexes from `n` to `2n - 1`. The next region has two times less chunks, its indexes end where
+these ones begin:
+
+```
+    index   0      1024       2048       4096       8192       16384      32768              65536
+            | -    | region 5 | region 4 | region 3 | region 2 | region 1 | region 0         |
+             unused  64 MiB     32 MiB     16 MiB     8 MiB      4 MiB      2 MiB chunks
+```
+
+There is one handle for every chunk and no gaps between regions. Only the indexes below the last region are not used, as many as it has chunks:
+192 KiB of 12 MiB with the default config, nobody touches them, so they take no physical memory. If an rca has one chunk size, they are a half of the array.
+
+The way back needs no region: the highest bit of the index tells it, the rest is the number of the chunk in the region.
+
+The chunk handle is a `FastArena`, a `SegmentPool` or an `ArenaSegments`, the type in its first word tells which. An `ArenaSegments` leads
+to the small arena:
+
+```
+    arena = ptr with the low bits cleared, segment_size_log2 of them
+```
+
+A `FastArena` and a `SegmentPool` have three cachelines: the first one is only read, by all threads, the second one is used only by the
+owner, the third one is written by threads that free memory of others. See [chunk_handle.hpp](../cuw4/include/cuw4/core/chunk_handle.hpp),
+[fast_arena.hpp](../cuw4/include/cuw4/core/fast_arena.hpp) and [segment_pool.hpp](../cuw4/include/cuw4/core/segment_pool.hpp).
 
 A pointer belongs to an rca if the offset is less than the size of all its regions. Both rcas are checked, the main one
 first.
@@ -74,8 +95,18 @@ The chunk of an arena contains only allocations, there are no headers between th
 
 Sizes are rounded up to 32 bytes. Padding appears only where an alignment requires it.
 
-The chunk of a pool is divided into segments, `segment_size_log2`, 256 KiB by default. Their handles are at the beginning, 256 bytes
-each, 2 KiB in a chunk of 2 MiB:
+The chunk with arenas in segments, `[segment_arena]`, consists of segments of `segment_size_log2`, 64 KiB by default. Each has its handle at
+the beginning, a `FastArena` of 192 bytes:
+
+```
+    | handle | allocations ...  | handle | allocations ...  | ... |
+    0                           64 KiB                            2 MiB
+```
+
+A segment is not touched until it is used for the first time.
+
+The chunk of a pool is divided into segments too, `segment_size_log2` of `[pool]`, 256 KiB by default. Their handles are at the beginning of
+the chunk, 256 bytes each, 2 KiB in a chunk of 2 MiB:
 
 ```
     | handles | segment 0 (the rest of it) | segment 1            | ... | segment 7            |
