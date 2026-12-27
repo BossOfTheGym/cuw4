@@ -41,7 +41,7 @@ namespace cuw4 {
         store_chunk_link(chunk, nullptr);
         list->head = next;
         list->count--;
-        begin_chunk_use(list->pool->memory, list->pool->records, chunk, size);
+        begin_chunk_use(list->pool->memory, list->recorded ? list->pool->records : nullptr, chunk, size);
         return chunk;
     }
 
@@ -50,6 +50,8 @@ namespace cuw4 {
         auto* deferred = new (pool->reserved) DeferredLists{};
         for (DeferredList& list : deferred->lists) {
             list.pool = pool;
+            list.recorded = pool->records != nullptr;
+            list.limit = deferred_limit(size_(&list), pool->layout.segment_size());
         }
         list_push_head(&pools->pools, &pool->list_entry);
         void* chunk = allocate(size, pool_size);
@@ -74,7 +76,7 @@ namespace cuw4 {
     // While a thread only allocates every operation comes here, so the usual case has no calls.
     CUW4_RARE_CALL [[gnu::noinline]] inline DeferredList* PoolAllocatorView::refill_(PoolAllocator* pools, PoolSize size) {
         DeferredList* list = pools->current[size.index];
-        if (!list->old && list->available) [[likely]] {
+        if (list->available) [[likely]] {
             SegmentChunkPoolView segment{SegmentPoolView{list->pool}.segment_at(list->first)};
             if (segment.size() == size && !segment.full()) [[likely]] {
                 pools->any_deferred = 1;
@@ -89,7 +91,7 @@ namespace cuw4 {
     [[gnu::noinline]] inline DeferredList* PoolAllocatorView::refill_slow_(PoolAllocator* pools, PoolSize size) {
         PoolAllocatorView view{pools};
         DeferredList*& current = pools->current[size.index];
-        if (!current->old && !current->available) {
+        if (!current->available) {
             DeferredList* next = nullptr;
             if (ListEntry* entry = list_pop_head(&pools->listed[size.index])) {
                 next = cuw4_field_to_obj(entry, DeferredList, list_entry);
@@ -106,9 +108,6 @@ namespace cuw4 {
         }
         pools->any_deferred = 1;
         if (!current->head) {
-            current->head = std::exchange(current->old, nullptr);
-        }
-        if (!current->head) {
             take_portion_(current, find_segment_(current));
         }
         set_current_threshold_(current);
@@ -119,8 +118,8 @@ namespace cuw4 {
         PoolAllocatorView view{pools};
         pools->any_deferred = 1;
         // if nothing is in use place_ takes care of the whole list
-        if (list->count >= limit_(list) && (list->count < list->taken || view.keeps_last_segment_(list))) {
-            view.drop_(list, deferred_portion(limit_(list)));
+        if (list->count >= list->limit && (list->count < list->taken || view.keeps_last_segment_(list))) {
+            view.drop_(list, deferred_portion(list->limit));
         }
         view.place_(list);
         return SegmentPoolView{list->pool}.empty() ? list->pool : nullptr;
@@ -152,13 +151,13 @@ namespace cuw4 {
         } else if (current) {
             set_current_threshold_(list);
         } else {
-            list->threshold = std::min(limit_(list), list->taken);
+            list->threshold = std::min(list->limit, list->taken);
         }
     }
 
     inline void PoolAllocatorView::set_current_threshold_(DeferredList* list) {
         // it may have everything if there is only one segment, more than that is an error
-        list->threshold = std::min(limit_(list), list->taken + (list->num_segments == 1));
+        list->threshold = std::min(list->limit, list->taken + (list->num_segments == 1));
     }
 
     inline SegmentChunkPoolView PoolAllocatorView::find_segment_(DeferredList* list) {
@@ -178,8 +177,8 @@ namespace cuw4 {
 
     inline void PoolAllocatorView::take_portion_(DeferredList* list, SegmentChunkPoolView segment) {
         CUW4_ASSERT(!list->head, "there is something in the list");
-        const uint32 portion = deferred_portion(limit_(list));
-        const ChunkList taken = segment.take_list(limit_(list) - portion, portion);
+        const uint32 portion = deferred_portion(list->limit);
+        const ChunkList taken = segment.take_list(list->limit - portion, portion);
         list->head = taken.head;
         list->count = taken.count;
         list->taken += taken.count;
@@ -191,10 +190,7 @@ namespace cuw4 {
         uint32 left = std::min(count, list->count);
         while (left > 0) {
             // neighbours in the list are often from one segment, they go back together
-            if (!list->old) {
-                list->old = std::exchange(list->head, nullptr);
-            }
-            void* head = list->old;
+            void* head = list->head;
             CUW4_CHECK(head, "deferred chunks are lost");
             SegmentChunkPool* segment = pool.segment(head);
             void* tail = head;
@@ -205,7 +201,7 @@ namespace cuw4 {
                 next = load_chunk_link(next);
                 length++;
             }
-            list->old = next;
+            list->head = next;
             list->count -= length;
             left -= length;
             SegmentChunkPoolView{segment}.put_list(head, tail, length);
@@ -227,7 +223,6 @@ namespace cuw4 {
         const PoolSize size = size_(list);
         list->available += list->taken;
         list->head = nullptr;
-        list->old = nullptr;
         list->count = 0;
         list->taken = 0;
         bool keep = is_current_(list);

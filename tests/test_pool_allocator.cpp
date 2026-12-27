@@ -150,14 +150,12 @@ namespace {
     void check_chunks(const DeferredList* list) {
         SegmentPoolView pool{list->pool};
         std::set<void*> chunks;
-        for (void* head : {list->head, list->old}) {
-            for (void* chunk = head; chunk; chunk = load_chunk_link(chunk)) {
-                ASSERT_TRUE(chunks.insert(chunk).second) << "a chunk is deferred twice";
-                SegmentChunkPoolView segment{pool.segment(chunk)};
-                ASSERT_TRUE(segment.in_use());
-                ASSERT_EQ(segment.size(), PoolAllocatorView::size_(list));
-                ASSERT_LT(segment.segment->range.number(chunk) - segment.segment->range.first, segment.capacity());
-            }
+        for (void* chunk = list->head; chunk; chunk = load_chunk_link(chunk)) {
+            ASSERT_TRUE(chunks.insert(chunk).second) << "a chunk is deferred twice";
+            SegmentChunkPoolView segment{pool.segment(chunk)};
+            ASSERT_TRUE(segment.in_use());
+            ASSERT_EQ(segment.size(), PoolAllocatorView::size_(list));
+            ASSERT_LT(segment.segment->range.number(chunk) - segment.segment->range.first, segment.capacity());
         }
         ASSERT_EQ(chunks.size(), list->count);
     }
