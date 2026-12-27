@@ -175,10 +175,9 @@ namespace cuw4 {
     }
 
     [[gnu::always_inline]] inline bool TlaMemoryView::deallocate_to_segments(
-        ChunkHandle* handle, void* ptr, uint64 size, uint64 alignment
+        ChunkHandle* handle, ArenaType type, void* ptr, uint64 size, uint64 alignment
     ) {
         CUW4_ASSERT(is_alignment(alignment) && is_aligned(ptr, alignment), "invalid free: pointer is not aligned");
-        const ArenaType type = ArenaType::from_raw(handle->header.type());
         // unlikely: pools go straight on, so the other kind costs them nothing
         if (type.kind != ArenaKind::Pool) [[unlikely]] {
             if (type.kind != ArenaKind::Segment) [[unlikely]] {

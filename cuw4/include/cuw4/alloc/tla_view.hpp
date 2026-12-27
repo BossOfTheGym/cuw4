@@ -51,9 +51,9 @@ namespace cuw4 {
         // Hot paths of the two functions above: a small request that a segment of the tla has a place for, a free into a segment of the tla.
         // nullptr or false: nothing has been done, call the function above. An allocation also gets the full_size of the request, it must
         // satisfy AllocatorLimits::fits_segments. The alignment must be valid.
-        // A free is the same as deallocate_own, see below.
+        // A free is the same as deallocate_own, see below. The type is the one in the header: the caller has just read it to find the owner.
         [[nodiscard]] void* allocate_from_segments(ArenaCategory category, uint64 size, uint64 alignment, uint64 full);
-        [[nodiscard]] bool deallocate_to_segments(ChunkHandle* handle, void* ptr, uint64 size, uint64 alignment);
+        [[nodiscard]] bool deallocate_to_segments(ChunkHandle* handle, ArenaType type, void* ptr, uint64 size, uint64 alignment);
 
         // Parts of deallocate, so that nothing is done twice after the hot path.
         // Handle of the chunk the pointer belongs to if it is a chunk of the main rca, otherwise nullptr.
