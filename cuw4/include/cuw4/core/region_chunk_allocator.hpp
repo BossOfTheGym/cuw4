@@ -109,9 +109,8 @@ namespace cuw4 {
         // Falsy view if the config is invalid.
         static RegionChunkAllocatorView create(Memory memory, const RegionChunkAllocatorConfig& config);
 
-        // Hint is any number that differs between threads, it reduces contention. Empty chunk if the region is exhausted, if
-        // there is no memory or if there is no such region.
-        [[nodiscard]] Chunk allocate(uint32 region, uint32 hint);
+        // Empty chunk if the region is exhausted, if there is no memory or if there is no such region.
+        [[nodiscard]] Chunk allocate(uint32 region);
         void deallocate(const Chunk& chunk);
 
         // Chunk that contains the pointer, the pointer must belong to the rca. Does not tell if the chunk is in use.

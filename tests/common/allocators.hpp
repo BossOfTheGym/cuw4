@@ -23,7 +23,6 @@ namespace cuw4 {
             .region_size_log2 = 24,
             .min_chunk_size_log2 = 14,
             .max_chunk_size_log2 = 21,
-            .splits_log2 = 2,
             .page_size_log2 = 12,
             .retain = false,
         };
@@ -33,7 +32,6 @@ namespace cuw4 {
                 .region_size_log2 = 23,
                 .min_chunk_size_log2 = 21,
                 .max_chunk_size_log2 = 21,
-                .splits_log2 = 0,
                 .page_size_log2 = 21,
                 .retain = true,
             },

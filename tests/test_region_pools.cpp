@@ -14,7 +14,7 @@ using namespace cuw4;
 namespace {
     constexpr uint32 null_handle = RegionPoolsView::null_handle;
 
-    // regions of 32, 16 and 8 chunks, their handles are [32, 64), [16, 32) and [8, 16), 4 splits
+    // regions of 32, 16 and 8 chunks, their handles are [32, 64), [16, 32) and [8, 16)
     struct RegionPoolsTest : testing::Test {
         RegionPoolsTest() {
             RegionPoolsView::create(&pools, specs);
@@ -22,14 +22,14 @@ namespace {
 
         // by the number of the chunk in the region
         ChunkLocation locate(uint32 region, uint32 chunk) const {
-            return specs.locate_handle(specs.first_handle(region, 0) + chunk);
+            return specs.locate_handle(specs.first_handle(region) + chunk);
         }
 
         // takes everything that is not committed
-        std::vector<uint32> drain(uint32 region, uint32 hint) {
+        std::vector<uint32> drain(uint32 region) {
             std::vector<uint32> handles;
-            for (uint32 handle = view.take_not_committed(region, hint); handle != null_handle;
-                 handle = view.take_not_committed(region, hint)) {
+            for (uint32 handle = view.take_not_committed(region); handle != null_handle;
+                 handle = view.take_not_committed(region)) {
                 handles.push_back(handle);
             }
             return handles;
@@ -42,7 +42,7 @@ namespace {
         }
 
         RegionSpecs specs = RegionSpecs::create(
-            {.region_size_log2 = 17, .min_chunk_size_log2 = 12, .max_chunk_size_log2 = 14, .splits_log2 = 2, .page_size_log2 = 12},
+            {.region_size_log2 = 17, .min_chunk_size_log2 = 12, .max_chunk_size_log2 = 14, .page_size_log2 = 12},
             {}
         );
         // zero would be a valid link
@@ -55,57 +55,53 @@ namespace {
 }
 
 TEST_F(RegionPoolsTest, FreshChunksAreGivenOutInOrder) {
-    EXPECT_EQ(drain(0, 0), range(32, 64));
-    EXPECT_EQ(drain(1, 0), range(16, 32));
-    EXPECT_EQ(drain(2, 0), range(8, 16));
+    EXPECT_EQ(drain(0), range(32, 64));
+    EXPECT_EQ(drain(1), range(16, 32));
+    EXPECT_EQ(drain(2), range(8, 16));
     for (uint32 region = 0; region < 3; region++) {
-        EXPECT_EQ(view.take_not_committed(region, 0), null_handle);
-        EXPECT_EQ(view.take_committed(region, 0), null_handle);
+        EXPECT_EQ(view.take_not_committed(region), null_handle);
+        EXPECT_EQ(view.take_committed(region), null_handle);
     }
 }
 
-TEST_F(RegionPoolsTest, HintSelectsFirstSplit) {
-    EXPECT_EQ(view.take_not_committed(0, 0), 32u);
-    EXPECT_EQ(view.take_not_committed(0, 1), 40u);
-    EXPECT_EQ(view.take_not_committed(0, 6), 48u);
-    EXPECT_EQ(view.take_not_committed(0, 0xFFFFFFFF), 56u);
-    // the rest is found from any split
-    EXPECT_EQ(drain(0, 0xFFFFFFFF).size(), 28u);
-    EXPECT_EQ(view.take_not_committed(0, 1), null_handle);
-}
-
 TEST_F(RegionPoolsTest, CommittedAndDecommittedChunksAreNotMixed) {
-    drain(0, 0);
+    drain(0);
     view.put_committed(locate(0, 3));
     view.put_decommitted(locate(0, 4));
-    EXPECT_EQ(view.take_committed(1, 0), null_handle);
-    EXPECT_EQ(view.take_committed(0, 2), 35u);
-    EXPECT_EQ(view.take_committed(0, 2), null_handle);
-    EXPECT_EQ(view.take_not_committed(0, 2), 36u);
-    EXPECT_EQ(view.take_not_committed(0, 2), null_handle);
+    EXPECT_EQ(view.take_committed(1), null_handle);
+    EXPECT_EQ(view.take_committed(0), 35u);
+    EXPECT_EQ(view.take_committed(0), null_handle);
+    EXPECT_EQ(view.take_not_committed(0), 36u);
+    EXPECT_EQ(view.take_not_committed(0), null_handle);
 }
 
 TEST_F(RegionPoolsTest, ReleasedChunksAreUsedBeforeFreshOnes) {
-    EXPECT_EQ(view.take_not_committed(0, 0), 32u);
-    EXPECT_EQ(view.take_not_committed(0, 0), 33u);
+    EXPECT_EQ(view.take_not_committed(0), 32u);
+    EXPECT_EQ(view.take_not_committed(0), 33u);
     view.put_decommitted(locate(0, 0));
-    EXPECT_EQ(view.take_not_committed(0, 0), 32u);
-    EXPECT_EQ(view.take_not_committed(0, 0), 34u);
+    EXPECT_EQ(view.take_not_committed(0), 32u);
+    EXPECT_EQ(view.take_not_committed(0), 34u);
 }
 
-TEST_F(RegionPoolsTest, ChunkReturnsToItsSplit) {
-    drain(0, 0);
+TEST_F(RegionPoolsTest, LastReleasedIsFirst) {
+    drain(0);
     view.put_decommitted(locate(0, 31));
     view.put_decommitted(locate(0, 0));
     view.put_decommitted(locate(0, 8));
-    EXPECT_EQ(view.take_not_committed(0, 1), 40u);
-    EXPECT_EQ(view.take_not_committed(0, 1), 63u);
-    EXPECT_EQ(view.take_not_committed(0, 1), 32u);
+    // another region
+    drain(2);
+    view.put_decommitted(locate(2, 7));
+    EXPECT_EQ(view.take_not_committed(0), 40u);
+    EXPECT_EQ(view.take_not_committed(0), 32u);
+    EXPECT_EQ(view.take_not_committed(0), 63u);
+    EXPECT_EQ(view.take_not_committed(0), null_handle);
+    EXPECT_EQ(view.take_not_committed(2), 15u);
+    EXPECT_EQ(view.take_not_committed(2), null_handle);
 }
 
 TEST_F(RegionPoolsDeathTest, InvalidRegion) {
-    EXPECT_ASSERT((void)view.take_committed(3, 0), "invalid region");
-    EXPECT_ASSERT((void)view.take_not_committed(3, 0), "invalid region");
+    EXPECT_ASSERT((void)view.take_committed(3), "invalid region");
+    EXPECT_ASSERT((void)view.take_not_committed(3), "invalid region");
 }
 
 // Threads take, hold and put chunks of a region that is always close to exhaustion.
@@ -134,7 +130,7 @@ TEST_F(RegionPoolsTest, ChunkHasOneHolder) {
         };
         for (uint i = 0; i < num_operations; i++) {
             if (held.size() < max_held && random() % 3) {
-                uint32 handle = random() % 2 ? view.take_committed(0, thread) : view.take_not_committed(0, thread);
+                uint32 handle = random() % 2 ? view.take_committed(0) : view.take_not_committed(0);
                 if (handle != null_handle) {
                     num_errors += holders[handle] != 0;
                     holders[handle] = thread + 1;
@@ -150,8 +146,8 @@ TEST_F(RegionPoolsTest, ChunkHasOneHolder) {
     });
     EXPECT_EQ(num_errors, 0u);
 
-    std::vector<uint32> handles = drain(0, 0);
-    for (uint32 handle = view.take_committed(0, 0); handle != null_handle; handle = view.take_committed(0, 0)) {
+    std::vector<uint32> handles = drain(0);
+    for (uint32 handle = view.take_committed(0); handle != null_handle; handle = view.take_committed(0)) {
         handles.push_back(handle);
     }
     std::sort(handles.begin(), handles.end());

@@ -10,7 +10,6 @@
 // * A region of n chunks takes the indexes [n, 2n) in the array of handles. The next region has two times less chunks, so its
 //   indexes end where these ones begin: the ranges do not overlap and have no gaps. Indexes below the last region are not used.
 //   It is the numeration of nodes of a binary heap, where a region is a level.
-// * A region is divided into 2^splits_log2 equal parts of consecutive chunks. Every part has at least one chunk.
 // * All offsets are in bytes from the beginning of the corresponding memory.
 
 #include "cuw4/base/bits.hpp"
@@ -45,10 +44,10 @@ namespace cuw4 {
         uint64 shadow_size_log2(uint32 region) const;
         uint64 shadow_offset(const ChunkLocation& location) const;
 
-        // split that the chunk belongs to
-        uint32 split(const ChunkLocation& location) const;
-        // split == num_splits() gives the end of the last split
-        uint32 first_handle(uint32 region, uint32 split) const;
+        // Handles of the region are [first, 2 * first), it has as many chunks.
+        uint32 first_handle(uint32 region) const {
+            return (uint32)intpow2(num_chunks_log2(region));
+        }
 
         uint64 chunk_size_log2(uint32 region) const {
             return min_chunk_size_log2 + region;
@@ -61,10 +60,6 @@ namespace cuw4 {
         // of all regions, the indexes that are not used are included
         uint64 num_handles() const {
             return 2 * intpow2(num_chunks_log2(0));
-        }
-
-        uint32 num_splits() const {
-            return uint32{1} << splits_log2;
         }
 
         uint64 regions_size() const {
@@ -80,7 +75,6 @@ namespace cuw4 {
         uint64 region_size_log2{};
         uint64 region_size{};
         uint64 min_chunk_size_log2{};
-        uint64 splits_log2{};
         uint64 min_shadow_size_log2{}; // a page
         uint64 shadows_size{};         // of all regions, zero if they are off
     };

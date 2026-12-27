@@ -276,8 +276,7 @@ TEST(ApiThreads, BatchFromMemoryOfDeadThreads) {
         "[rca]\n"
         "region_size_log2 = 22\n"
         "min_chunk_size_log2 = 21\n"
-        "max_chunk_size_log2 = 22\n"
-        "splits_log2 = 0\n";
+        "max_chunk_size_log2 = 22\n";
     expect_fresh_success(config, [] {
         void* own = cuw4_alloc_long_term(16, 16);
         void* piece = nullptr;

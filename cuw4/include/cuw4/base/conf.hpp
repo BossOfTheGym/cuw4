@@ -32,9 +32,8 @@ namespace cuw4 {
     // low bits of a pointer to a chunk owner are used to store data
     inline constexpr uint64 conf_owner_alignment = 64;
 
-    // rca: one region per chunk size, a region is divided into splits to reduce contention
+    // rca: one region per chunk size
     inline constexpr uint64 conf_max_regions = 8;
-    inline constexpr uint64 conf_max_splits_log2 = 4;
     inline constexpr uint64 conf_max_chunk_size_log2 = 30;
 
     // Tunable constants.
@@ -94,7 +93,6 @@ namespace cuw4 {
     inline constexpr uint64 conf_default_rca_region_size_log2 = CUW4_RCA_REGION_SIZE_LOG2;
     inline constexpr uint64 conf_default_rca_min_chunk_size_log2 = CUW4_RCA_MIN_CHUNK_SIZE_LOG2;
     inline constexpr uint64 conf_default_rca_max_chunk_size_log2 = CUW4_RCA_MAX_CHUNK_SIZE_LOG2;
-    inline constexpr uint64 conf_default_rca_splits_log2 = CUW4_RCA_SPLITS_LOG2;
     inline constexpr bool conf_default_rca_retain = CUW4_RCA_RETAIN;
 
     inline constexpr bool conf_default_rca_huge_enabled = CUW4_RCA_HUGE_ENABLED;
@@ -102,7 +100,6 @@ namespace cuw4 {
     inline constexpr uint64 conf_default_rca_huge_region_size_log2 = CUW4_RCA_HUGE_REGION_SIZE_LOG2;
     inline constexpr uint64 conf_default_rca_huge_min_chunk_size_log2 = CUW4_RCA_HUGE_MIN_CHUNK_SIZE_LOG2;
     inline constexpr uint64 conf_default_rca_huge_max_chunk_size_log2 = CUW4_RCA_HUGE_MAX_CHUNK_SIZE_LOG2;
-    inline constexpr uint64 conf_default_rca_huge_splits_log2 = CUW4_RCA_HUGE_SPLITS_LOG2;
     inline constexpr bool conf_default_rca_huge_retain = CUW4_RCA_HUGE_RETAIN;
 
     inline constexpr uint64 conf_default_pool_max_size_log2 = CUW4_POOL_MAX_SIZE_LOG2;

@@ -72,22 +72,22 @@ namespace cuw4 {
         return mapped ? VMemPages::HugeTlb : VMemPages::Regular;
     }
 
-    inline Chunk RegionChunkAllocatorView::allocate(uint32 region, uint32 hint) {
+    inline Chunk RegionChunkAllocatorView::allocate(uint32 region) {
         if (region >= num_regions()) {
             return {};
         }
         RegionPoolsView pools = pools_();
-        uint32 handle = rca->keep_committed ? pools.take_committed(region, hint) : pools.null_handle;
+        uint32 handle = rca->keep_committed ? pools.take_committed(region) : pools.null_handle;
         bool committed = handle != pools.null_handle;
         if (!committed) {
-            handle = pools.take_not_committed(region, hint);
+            handle = pools.take_not_committed(region);
         }
         if (handle == pools.null_handle) {
             return {};
         }
 
         Chunk chunk = chunk_(rca->specs.locate_handle(handle));
-        RegionPoolCounters& counters = pools.pool(chunk.location).counters;
+        RegionPoolCounters& counters = pools.pool(region).counters;
         if (!committed) {
             if (!commit_(chunk)) {
                 pools.put_decommitted(chunk.location);
@@ -109,7 +109,7 @@ namespace cuw4 {
         CUW4_CHECK(chunk.memory == located.memory && chunk.location.handle == located.location.handle, "invalid chunk");
 
         RegionPoolsView pools = pools_();
-        RegionPoolCounters& counters = pools.pool(located.location).counters;
+        RegionPoolCounters& counters = pools.pool(located.location.region).counters;
         if (rca->sharing == HeapSharing::Private) {
             poison_memory(located.handle.ptr, located.handle.size);
         }
@@ -151,13 +151,8 @@ namespace cuw4 {
         const RegionSpecs& specs = rca->specs;
         RcaStats stats{.num_regions = specs.num_regions};
         for (uint32 region = 0; region < specs.num_regions; region++) {
-            RcaRegionStats& region_stats = stats.regions[region];
-            region_stats.total = intpow2(specs.num_chunks_log2(region));
-            for (uint32 split = 0; split < specs.num_splits(); split++) {
-                RegionPoolCounters counters = copy_counters(rca->pools.pools[region][split].counters);
-                region_stats.used += counters.used;
-                region_stats.committed += counters.committed;
-            }
+            RegionPoolCounters counters = copy_counters(rca->pools.pools[region].counters);
+            stats.regions[region] = {specs.first_handle(region), counters.used, counters.committed};
         }
         return stats;
     }

@@ -21,7 +21,6 @@ namespace cuw4 {
             .region_size_log2 = config.region_size_log2,
             .region_size = intpow2(config.region_size_log2),
             .min_chunk_size_log2 = config.min_chunk_size_log2,
-            .splits_log2 = config.splits_log2,
             // shadows are committed separately
             .min_shadow_size_log2 = intlog2(vmem_page_size()),
         };
@@ -49,13 +48,13 @@ namespace cuw4 {
     inline ChunkLocation RegionSpecs::locate(uint64 offset) const {
         uint32 handle = (uint32)find_handle(offset);
         uint32 region = (uint32)divpow2(offset, region_size_log2);
-        return {region, handle - first_handle(region, 0), handle};
+        return {region, handle - first_handle(region), handle};
     }
 
     inline ChunkLocation RegionSpecs::locate_handle(uint32 handle) const {
-        CUW4_ASSERT(first_handle((uint32)num_regions - 1, 0) <= handle && handle < num_handles(), "invalid handle");
+        CUW4_ASSERT(first_handle((uint32)num_regions - 1) <= handle && handle < num_handles(), "invalid handle");
         uint32 region = (uint32)(num_chunks_log2(0) - intlog2(handle));
-        return {region, handle - first_handle(region, 0), handle};
+        return {region, handle - first_handle(region), handle};
     }
 
     inline uint64 RegionSpecs::chunk_offset(const ChunkLocation& location) const {
@@ -73,14 +72,5 @@ namespace cuw4 {
         uint64 region_shadows_size_log2 = num_chunks_log2(0) + shadow_size_log2(0);
         return mulpow2((uint64)location.region, region_shadows_size_log2)
             + mulpow2((uint64)location.chunk, shadow_size_log2(location.region));
-    }
-
-    inline uint32 RegionSpecs::split(const ChunkLocation& location) const {
-        return (uint32)divpow2(location.chunk, num_chunks_log2(location.region) - splits_log2);
-    }
-
-    inline uint32 RegionSpecs::first_handle(uint32 region, uint32 split) const {
-        // the number of chunks in the region is the first index, it is as many splits as there are
-        return (uint32)mulpow2((uint64)num_splits() + split, num_chunks_log2(region) - splits_log2);
     }
 }

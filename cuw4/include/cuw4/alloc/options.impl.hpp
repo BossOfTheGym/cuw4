@@ -28,7 +28,6 @@ namespace cuw4 {
         visit("rca", "region_size_log2", options.rca.region_size_log2);
         visit("rca", "min_chunk_size_log2", options.rca.min_chunk_size_log2);
         visit("rca", "max_chunk_size_log2", options.rca.max_chunk_size_log2);
-        visit("rca", "splits_log2", options.rca.splits_log2);
         visit("rca", "retain", options.rca.retain);
 
         visit("rca_huge", "enabled", options.rca_huge.enabled);
@@ -36,7 +35,6 @@ namespace cuw4 {
         visit("rca_huge", "region_size_log2", options.rca_huge.config.region_size_log2);
         visit("rca_huge", "min_chunk_size_log2", options.rca_huge.config.min_chunk_size_log2);
         visit("rca_huge", "max_chunk_size_log2", options.rca_huge.config.max_chunk_size_log2);
-        visit("rca_huge", "splits_log2", options.rca_huge.config.splits_log2);
         visit("rca_huge", "retain", options.rca_huge.config.retain);
 
         visit("pool", "max_size_log2", options.pool.max_size_log2);

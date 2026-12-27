@@ -44,8 +44,7 @@ inline constexpr TestConfig test_configs[] = {
         "BigChunks",
         "[rca]\n"
         "region_size_log2 = 25\n"
-        "max_chunk_size_log2 = 24\n"
-        "splits_log2 = 1\n",
+        "max_chunk_size_log2 = 24\n",
     },
     {
         "Shared",
@@ -53,7 +52,6 @@ inline constexpr TestConfig test_configs[] = {
         "[rca]\n"
         "region_size_log2 = 25\n"
         "max_chunk_size_log2 = 24\n"
-        "splits_log2 = 0\n"
         CUW4_TEST_SMALL_HUGE,
     },
     // chunks of 16 KiB ... 2 MiB, rare paths are frequent, 160 MiB
@@ -68,7 +66,6 @@ inline constexpr TestConfig test_configs[] = {
         "region_size_log2 = 24\n"
         "min_chunk_size_log2 = 14\n"
         "max_chunk_size_log2 = 21\n"
-        "splits_log2 = 3\n"
         "[pool]\n"
         "max_size_log2 = 12\n"
         "segment_size_log2 = 14\n"
@@ -86,7 +83,6 @@ inline constexpr TestConfig test_configs[] = {
         "[rca]\n"
         "region_size_log2 = 25\n"
         "max_chunk_size_log2 = 24\n"
-        "splits_log2 = 0\n"
         "retain = on\n"
         "[pool]\n"
         "max_size_log2 = 17\n"
@@ -95,7 +91,7 @@ inline constexpr TestConfig test_configs[] = {
         1 << 21,
         true,
     },
-    // all splits, both shadows
+    // both shadows
     {
         "Diagnostics",
         "[allocator]\n"
@@ -104,7 +100,6 @@ inline constexpr TestConfig test_configs[] = {
         "region_size_log2 = 25\n"
         "min_chunk_size_log2 = 18\n"
         "max_chunk_size_log2 = 21\n"
-        "splits_log2 = 4\n"
         CUW4_TEST_SMALL_HUGE CUW4_TEST_FREQUENT_RECLAIM CUW4_TEST_DIAGNOSTICS,
         1 << 10,
     },
@@ -114,7 +109,6 @@ inline constexpr TestConfig test_configs[] = {
         "[rca]\n"
         "region_size_log2 = 25\n"
         "max_chunk_size_log2 = 23\n"
-        "splits_log2 = 2\n"
         "retain = on\n"
         CUW4_TEST_SMALL_HUGE CUW4_TEST_DIAGNOSTICS,
         1 << 14,
@@ -129,7 +123,6 @@ inline constexpr TestConfig test_configs[] = {
         "region_size_log2 = 25\n"
         "min_chunk_size_log2 = 18\n"
         "max_chunk_size_log2 = 21\n"
-        "splits_log2 = 2\n"
         "[pool]\n"
         "max_size_log2 = 0\n"
         CUW4_TEST_SMALL_HUGE CUW4_TEST_FREQUENT_RECLAIM CUW4_TEST_DIAGNOSTICS,

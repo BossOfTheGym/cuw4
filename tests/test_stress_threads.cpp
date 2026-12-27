@@ -220,7 +220,6 @@ namespace {
         "[rca]\n"
         "region_size_log2 = 25\n"
         "max_chunk_size_log2 = 24\n"
-        "splits_log2 = 0\n"
         "[rca_huge]\n"
         "enabled = on\n"
         "page_size_log2 = 12\n"

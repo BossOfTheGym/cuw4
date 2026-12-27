@@ -362,7 +362,7 @@ namespace cuw4 {
             return chunk;
         }
 
-        chunk = search([&](uint32 region) { return rca.allocate(region, tla->id); });
+        chunk = search([&](uint32 region) { return rca.allocate(region); });
         if (chunk && rca.chunk_shadow()) {
             rca.chunk_shadow().set_owner(chunk.location.handle, tla);
         }

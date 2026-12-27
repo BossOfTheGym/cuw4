@@ -142,8 +142,7 @@ namespace {
         "max_threads = 4\n"
         "[rca]\n"
         "region_size_log2 = 25\n"
-        "max_chunk_size_log2 = 24\n"
-        "splits_log2 = 0\n";
+        "max_chunk_size_log2 = 24\n";
 }
 
 // Every process continues the work of its parent, which dies at once. Slots of tlas are enough only if they are reused.

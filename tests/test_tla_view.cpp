@@ -1029,7 +1029,6 @@ TEST(TlaViewDiagnostics, RecordsOfPreviousUsers) {
             .region_size_log2 = 21,
             .min_chunk_size_log2 = 21,
             .max_chunk_size_log2 = 21,
-            .splits_log2 = 0,
             .page_size_log2 = 12,
             .retain = config.retain,
         };

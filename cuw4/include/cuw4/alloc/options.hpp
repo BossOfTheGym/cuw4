@@ -44,7 +44,6 @@ namespace cuw4 {
             .region_size_log2 = conf_default_rca_huge_region_size_log2,
             .min_chunk_size_log2 = conf_default_rca_huge_min_chunk_size_log2,
             .max_chunk_size_log2 = conf_default_rca_huge_max_chunk_size_log2,
-            .splits_log2 = conf_default_rca_huge_splits_log2,
             .page_size_log2 = conf_default_rca_huge_page_size_log2,
             .retain = conf_default_rca_huge_retain,
         };
@@ -58,7 +57,6 @@ namespace cuw4 {
             .region_size_log2 = conf_default_rca_region_size_log2,
             .min_chunk_size_log2 = conf_default_rca_min_chunk_size_log2,
             .max_chunk_size_log2 = conf_default_rca_max_chunk_size_log2,
-            .splits_log2 = conf_default_rca_splits_log2,
             .page_size_log2 = 12,
             .retain = conf_default_rca_retain,
         };

@@ -104,14 +104,12 @@ namespace {
         "rca/region_size_log2 = 36",
         "rca/min_chunk_size_log2 = 21",
         "rca/max_chunk_size_log2 = 26",
-        "rca/splits_log2 = 4",
         "rca/retain = off",
         "rca_huge/enabled = off",
         "rca_huge/page_size_log2 = 30",
         "rca_huge/region_size_log2 = 36",
         "rca_huge/min_chunk_size_log2 = 30",
         "rca_huge/max_chunk_size_log2 = 30",
-        "rca_huge/splits_log2 = 0",
         "rca_huge/retain = on",
         "pool/max_size_log2 = 15",
         "pool/segment_size_log2 = 18",
@@ -169,16 +167,16 @@ TEST(Options, EveryKeyIsParsed) {
         "[allocator]\nheap_sharing = shared\nmax_threads = 7\nsize_cutoff_log2 = 10\nmax_alignment_log2 = 16\n"
         "cache_size_log2 = 0\nmax_cached_chunk_size_log2 = 20\n"
         "[reclaim]\nretired_period = 1\ndead_period = 2\nmax_arenas_per_reclaim = 3\n"
-        "[rca]\nregion_size_log2 = 30\nmin_chunk_size_log2 = 16\nmax_chunk_size_log2 = 22\nsplits_log2 = 3\nretain = on\n"
+        "[rca]\nregion_size_log2 = 30\nmin_chunk_size_log2 = 16\nmax_chunk_size_log2 = 22\nretain = on\n"
         "[rca_huge]\nenabled = on\npage_size_log2 = 21\nregion_size_log2 = 35\nmin_chunk_size_log2 = 25\n"
-        "max_chunk_size_log2 = 28\nsplits_log2 = 1\nretain = off\n"
+        "max_chunk_size_log2 = 28\nretain = off\n"
         "[pool]\nmax_size_log2 = 14\nsegment_size_log2 = 16\n"
         "[diagnostics]\nalloc_shadow = on\nchunk_shadow = on\n",
         [](AllocatorOptions& options) {
             options.allocator = {HeapSharing::Shared, 7, 10, 16, 0, 20};
             options.reclaim = {1, 2, 3};
-            options.rca = {30, 16, 22, 3, 12, true};
-            options.rca_huge = {true, {35, 25, 28, 1, 21, false}};
+            options.rca = {30, 16, 22, 12, true};
+            options.rca_huge = {true, {35, 25, 28, 21, false}};
             options.pool = {14, 16};
             options.diagnostics = {true, true};
         }
@@ -226,6 +224,19 @@ TEST(Options, UnknownKeyIsIgnored) {
         "cuw4: warning: test.conf:3: unknown key: [rca] max_threads = 2\n"
         "cuw4: warning: test.conf:4: unknown key: [rca] page_size_log2 = 21\n"
         "cuw4: warning: test.conf:6: unknown key: [other] retain = on\n"
+    );
+}
+
+// the key was removed, configs of older versions may have it
+TEST(Options, SplitsAreUnknown) {
+    auto [options, warnings] = parse("[rca]\nsplits_log2 = 4\nretain = on\n[rca_huge]\nsplits_log2 = 0\n");
+    AllocatorOptions expected;
+    expected.rca.retain = true;
+    EXPECT_EQ(dump(options), dump(expected));
+    EXPECT_EQ(
+        warnings,
+        "cuw4: warning: test.conf:2: unknown key: [rca] splits_log2 = 4\n"
+        "cuw4: warning: test.conf:5: unknown key: [rca_huge] splits_log2 = 0\n"
     );
 }
 
@@ -280,15 +291,13 @@ TEST(Options, InvalidRcaSection) {
         expect_invalid(
             section, "min_chunk_size_log2 = 18\nmax_chunk_size_log2 = 26", "there are more than 8 chunk sizes"
         );
-        expect_invalid(section, "splits_log2 = 5", "splits_log2 is greater than 4");
-        expect_invalid(section, "splits_log2 = " + huge_value, "splits_log2 is greater than 4");
         expect_invalid(
             section, "region_size_log2 = " + to_text(conf_max_region_size_log2 + 1),
             "region_size_log2 is greater than " + to_text(conf_max_region_size_log2)
         );
         expect_invalid(
-            section, "region_size_log2 = 30\nmin_chunk_size_log2 = 30\nmax_chunk_size_log2 = 30\nsplits_log2 = 1",
-            "region_size_log2 is less than max_chunk_size_log2 + splits_log2, some splits have no chunks"
+            section, "region_size_log2 = 29\nmin_chunk_size_log2 = 30\nmax_chunk_size_log2 = 30",
+            "region_size_log2 is less than max_chunk_size_log2"
         );
     }
     expect_invalid("rca_huge", "page_size_log2 = 11", "page_size_log2 is less than 12");
@@ -301,7 +310,7 @@ TEST(Options, InvalidRcaSection) {
 // Every section that [pool] depends on is given, so its defaults are valid and replace it.
 TEST(Options, InvalidPoolSection) {
     const std::string others = "[allocator]\nsize_cutoff_log2 = 12\nmax_alignment_log2 = 12\n"
-        "[rca]\nregion_size_log2 = 30\nmin_chunk_size_log2 = 21\nmax_chunk_size_log2 = 26\nsplits_log2 = 4\n[pool]\n";
+        "[rca]\nregion_size_log2 = 30\nmin_chunk_size_log2 = 21\nmax_chunk_size_log2 = 26\n[pool]\n";
     auto expect_replaced = [&](const std::string& keys, const std::string& reason) {
         auto [options, warnings] = parse(others + keys);
         EXPECT_EQ(dump(options), dump(parse(others).options)) << keys;
@@ -359,11 +368,11 @@ TEST(Options, LimitsAreInclusive) {
     expect_valid(
         "[allocator]\nheap_sharing = private\nmax_threads = 1048576\nsize_cutoff_log2 = 21\nmax_alignment_log2 = 21\n"
         "cache_size_log2 = 30\nmax_cached_chunk_size_log2 = 30\n"
-        "[rca]\nregion_size_log2 = 30\nmin_chunk_size_log2 = 21\nmax_chunk_size_log2 = 26\nsplits_log2 = 4\nretain = on\n"
+        "[rca]\nregion_size_log2 = 30\nmin_chunk_size_log2 = 21\nmax_chunk_size_log2 = 26\nretain = on\n"
         "[pool]\nmax_size_log2 = 20\nsegment_size_log2 = 21\n",
         [](AllocatorOptions& options) {
             options.allocator = {HeapSharing::Private, 1 << 20, 21, 21, 30, 30};
-            options.rca = {30, 21, 26, 4, 12, true};
+            options.rca = {30, 21, 26, 12, true};
             options.pool = {20, 21};
         }
     );
@@ -371,18 +380,18 @@ TEST(Options, LimitsAreInclusive) {
         "[allocator]\nheap_sharing = private\nmax_threads = 1\nsize_cutoff_log2 = 5\nmax_alignment_log2 = 5\n"
         "cache_size_log2 = 0\nmax_cached_chunk_size_log2 = 0\n"
         "[rca]\nregion_size_log2 = " + to_text(conf_max_region_size_log2) + "\nmin_chunk_size_log2 = "
-            + to_text(conf_min_chunk_size_log2) + "\nmax_chunk_size_log2 = 21\nsplits_log2 = 0\nretain = off\n"
+            + to_text(conf_min_chunk_size_log2) + "\nmax_chunk_size_log2 = 21\nretain = off\n"
         "[pool]\nmax_size_log2 = 5\nsegment_size_log2 = 9\n",
         [](AllocatorOptions& options) {
             options.allocator = {HeapSharing::Private, 1, 5, 5, 0, 0};
-            options.rca = {conf_max_region_size_log2, conf_min_chunk_size_log2, 21, 0, 12, false};
+            options.rca = {conf_max_region_size_log2, conf_min_chunk_size_log2, 21, 12, false};
             options.pool = {5, 9}; // a segment has to be bigger than its handle
         }
     );
 }
 
 TEST(Options, OtherSectionsSurviveInvalidOne) {
-    auto [options, warnings] = parse("[rca]\nsplits_log2 = 9\n[allocator]\nmax_threads = 5\n[rca_huge]\nenabled = on\n");
+    auto [options, warnings] = parse("[rca]\nmax_chunk_size_log2 = 31\n[allocator]\nmax_threads = 5\n[rca_huge]\nenabled = on\n");
     AllocatorOptions expected;
     expected.allocator.max_threads = 5;
     expected.rca_huge.enabled = true;
