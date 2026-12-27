@@ -1043,12 +1043,13 @@ TEST(TlaViewDiagnostics, RecordsOfPreviousUsers) {
                 while (void* ptr = users[i].allocate(size, 16, size % 3 ? General : LongTerm)) {
                     allocated.push_back(ptr);
                 }
-                // all powers of two of these sizes divide a segment, so only the handles are lost
+                // all powers of two of these sizes divide a segment, so only what is taken at the beginning is lost
                 const PoolSize pool_size = test.view.allocator->limits.pool_size(size, 16);
                 const uint64 num_handles = max_chunk >> options.pool.segment_size_log2;
                 ASSERT_EQ(!!pool_size, config.pools && size <= 100);
                 if (pool_size) {
-                    ASSERT_EQ(allocated.size(), (max_chunk - num_handles * sizeof(SegmentChunkPool)) / pool_size.size());
+                    const uint64 taken = num_handles * sizeof(SegmentChunkPool) + PoolAllocator::reserved_size;
+                    ASSERT_EQ(allocated.size(), (max_chunk - align(taken, pool_size.size())) / pool_size.size());
                 } else {
                     ASSERT_GE(allocated.size(), max_chunk / align(size, 32));
                     ASSERT_EQ(allocated[0], chunk_memory(test.view, allocated[0]));

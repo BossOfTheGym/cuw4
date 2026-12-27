@@ -33,6 +33,7 @@ namespace cuw4 {
         void* memory{};
         AllocRecord* records{}; // nullptr if diagnostics are off
         SegmentLayout layout{};
+        void* reserved{}; // place behind the handles of segments, see segment_layout.hpp
 
         // Used by the owner thread only, when a whole segment is given out or released.
         alignas(conf_cacheline) ListEntry list_entry{}; // for whoever keeps the pool
@@ -76,9 +77,16 @@ namespace cuw4 {
             return segment;
         }
 
-        // all handles of the pool, see the top of the file
+        // Handle of a segment by its number, see segment_layout.hpp. It is zeroed if nobody uses the segment.
+        SegmentChunkPool* segment_at(uint32 index) const {
+            SegmentChunkPool* segment = segment_(index);
+            unpoison_memory(segment, sizeof(SegmentChunkPool));
+            return segment;
+        }
+
+        // all handles of the pool and the reserved place, see the top of the file
         void unpoison_handles() const {
-            unpoison_memory(pool->memory, pool->layout.handles_size());
+            unpoison_memory(pool->memory, pool->layout.taken_size());
         }
 
         // no segment is in use
@@ -101,6 +109,11 @@ namespace cuw4 {
 
         void* memory() const {
             return pool->memory;
+        }
+
+        // not initialized by the pool, except that it is not poisoned
+        void* reserved() const {
+            return pool->reserved;
         }
 
         const SegmentLayout& layout() const {

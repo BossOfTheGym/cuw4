@@ -289,9 +289,7 @@ namespace cuw4 {
                     release_chunk_(*this, FastArenaView{idle}.memory());
                 }
             }
-            while (SegmentPool* idle = pools_(category).take_idle()) {
-                release_chunk_(*this, SegmentPoolView{idle}.memory());
-            }
+            pools_(category).release_idle([&](SegmentPool* pool) { release_chunk_(*this, SegmentPoolView{pool}.memory()); });
         }
         for (uint32 kind = 0; kind < num_rcas; kind++) {
             trim_cache_((RcaKind)kind, 0);
@@ -388,6 +386,7 @@ namespace cuw4 {
             .memory = chunk.memory,
             .memory_size = chunk.size,
             .segment_size_log2 = allocator->limits.pool.segment_size_log2,
+            .reserved_size = PoolAllocator::reserved_size,
             .shadow = chunk.shadow,
         });
         CUW4_CHECK(pool, "cannot create a segment pool in a chunk");

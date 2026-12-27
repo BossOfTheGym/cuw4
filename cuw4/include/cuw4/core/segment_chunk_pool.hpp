@@ -18,6 +18,7 @@
 //
 // Two steps of a free are separate, so that a chunk can be kept somewhere else than in its segment, which considers it to be in use:
 //     allocate = take + begin_use         deallocate = end_use + put
+// See pool_allocator.hpp, it keeps chunks in lists of its own.
 //
 // Threads: everything is called by the owner thread. Other threads read shared_range and use the fields for retirement, see
 // segment_retire.hpp. Every free of another thread reads the range and writes to the word, so they are far from each other.
@@ -36,6 +37,9 @@ namespace cuw4 {
     // removed, see segment_retire.hpp.
     void* load_chunk_link(const void* chunk);
     void store_chunk_link(void* chunk, void* next);
+
+    // The memory is given to the program: a record in the allocation shadow of `memory` if there is one, poisoning.
+    void begin_chunk_use(void* memory, AllocRecord* records, void* chunk, uint64 size);
 
     // Chunks of a segment. Does not change while the segment is in use.
     struct SegmentRange {
@@ -86,6 +90,11 @@ namespace cuw4 {
         uint32 end{};
     };
 
+    struct ChunkList {
+        void* head{};
+        uint32 count{};
+    };
+
     struct SegmentChunkPoolView {
         // Falsy view if the config is invalid. Everything that was in the handle is lost.
         static SegmentChunkPoolView create(Memory handle, const SegmentChunkPoolConfig& config);
@@ -98,8 +107,14 @@ namespace cuw4 {
         // nullptr if the segment is full, the content of the chunk must not be accessed yet
         [[nodiscard]] void* take();
         void put(void* chunk);
+        // Up to max_count chunks that were used before, linked without marks, the last link is nullptr. If there are none, one chunk that was
+        // never used: until it is given out a free of it has to be found. Empty if the segment is full.
+        [[nodiscard]] ChunkList take_list(uint32 max_count);
         // A list that is already linked. There is nothing after the tail, whatever its link is.
         void put_list(void* head, void* tail, uint32 count);
+
+        // Everything that is in use is given back at once, wherever it is. The segment is as good as new.
+        void reset();
 
         void begin_use(void* chunk, uint64 size) const {
             segment->range.begin_use(chunk, size);
@@ -113,9 +128,19 @@ namespace cuw4 {
             return segment->num_used;
         }
 
+        // false if the segment belongs to nobody
+        bool in_use() const {
+            return segment->range.memory;
+        }
+
+        // number of all chunks
+        uint32 capacity() const {
+            return segment->range.end - segment->range.first;
+        }
+
         // all chunks are in use
         bool full() const {
-            return segment->num_used == segment->range.end - segment->range.first;
+            return segment->num_used == capacity();
         }
 
         // nothing is in use

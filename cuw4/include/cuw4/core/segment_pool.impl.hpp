@@ -51,6 +51,7 @@ namespace cuw4 {
         pool->memory = config.memory;
         pool->records = shadow.records;
         pool->layout = layout;
+        pool->reserved = advance_ptr(config.memory, layout.handles_size());
         pool->top = layout.first_segment();
         list_init(&pool->free);
         return {pool};

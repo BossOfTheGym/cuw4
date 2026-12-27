@@ -38,6 +38,14 @@ namespace cuw4 {
         AllocShadowView{memory, records}.record_free(chunk, size);
     }
 
+    [[gnu::always_inline]] inline void begin_chunk_use(void* memory, AllocRecord* records, void* chunk, uint64 size) {
+        if (records) [[unlikely]] {
+            record_alloc_(memory, records, chunk, size);
+        }
+        poison_memory(chunk, sizeof(void*)); // the link, a request may be smaller
+        unpoison_memory(chunk, size);
+    }
+
     // Division by d * 2^s, d is odd: if n is a multiple the product n * d^-1 modulo 2^32 is n / d and the rotation gives the quotient.
     // Both operations are bijections and quotients of all multiples take the numbers up to (2^32 - 1) / (d * 2^s), so anything else gives
     // a greater number. A segment has less than 2^32 bytes, so it is greater than the number of any chunk.
@@ -51,11 +59,7 @@ namespace cuw4 {
 
     inline void SegmentRange::begin_use(void* chunk, uint64 requested_size) const {
         CUW4_ASSERT(requested_size && requested_size <= size.size(), "size does not fit into a chunk");
-        if (records) [[unlikely]] {
-            record_alloc_(memory, records, chunk, requested_size);
-        }
-        poison_memory(chunk, sizeof(void*)); // the link, a request may be smaller
-        unpoison_memory(chunk, requested_size);
+        begin_chunk_use(memory, records, chunk, requested_size);
     }
 
     inline void SegmentRange::end_use(void* chunk, uint64 requested_size, PoolSize pool_size, uint32 bound) const {
@@ -128,6 +132,45 @@ namespace cuw4 {
         store_chunk_link(tail, segment->free);
         segment->free = head;
         segment->num_used -= count;
+    }
+
+    inline ChunkList SegmentChunkPoolView::take_list(uint32 max_count) {
+        if (!segment->free) {
+            void* chunk = max_count ? take() : nullptr;
+            if (!chunk) {
+                return {};
+            }
+            store_chunk_link(chunk, nullptr);
+            return {chunk, 1};
+        }
+        ChunkList list;
+        void* next = segment->free;
+        void* last = nullptr;
+        while (next && list.count < max_count) {
+            void* chunk = next;
+            next = load_chunk_link(chunk);
+            if (last) {
+                store_chunk_link(last, chunk);
+            } else {
+                list.head = chunk;
+            }
+            last = chunk;
+            list.count++;
+        }
+        if (last) {
+            store_chunk_link(last, nullptr);
+        }
+        segment->free = next;
+        segment->num_used += list.count;
+        return list;
+    }
+
+    inline void SegmentChunkPoolView::reset() {
+        const SegmentRange& range = segment->range;
+        poison_memory(range.chunk(range.first), (segment->top - range.first) * range.size.size());
+        segment->free = nullptr;
+        segment->top = range.first;
+        segment->num_used = 0;
     }
 
     inline void* SegmentChunkPoolView::allocate(uint64 size) {
