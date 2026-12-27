@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstring>
 #include <iterator>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -37,6 +38,11 @@ namespace {
         "[diagnostics]\n"
         "alloc_shadow = on\n"
         "chunk_shadow = on\n";
+
+    constexpr const char* no_pools_config =
+        "[pool]\n"
+        "max_size_log2 = 0\n"
+        "max_half_size_log2 = 0\n";
 }
 
 TEST(Api, AnySizeAndAlignment) {
@@ -85,6 +91,16 @@ TEST(Api, RequestsOutOfLimits) {
     EXPECT_EQ(cuw4_alloc(cuw4_max_alloc_size() + 1, 16), nullptr);
     EXPECT_EQ(cuw4_alloc(~uint64{}, 16), nullptr);
     EXPECT_EQ(cuw4_alloc(16, cuw4_max_alignment() * 2), nullptr);
+    // the pool of the size exists and has free pieces
+    for (uint64 size : {1, 100, 1000, 4096}) {
+        void* ptr = cuw4_alloc(size, 16);
+        ASSERT_NE(ptr, nullptr);
+        for (uint64 alignment : {0, 3, 17, 33, 48, 96, 4095}) {
+            EXPECT_EQ(cuw4_alloc(size, alignment), nullptr) << size << " " << alignment;
+            EXPECT_EQ(cuw4_alloc_long_term(size, alignment), nullptr) << size << " " << alignment;
+        }
+        cuw4_free(ptr, size, 16);
+    }
     EXPECT_EQ(cuw4_alloc(16, 0), nullptr);
     EXPECT_EQ(cuw4_alloc(16, 48), nullptr);
     EXPECT_EQ(cuw4_alloc_huge(cuw4_max_alloc_size_huge() + 1, 16), nullptr);
@@ -202,8 +218,9 @@ TEST(Api, CategoriesHaveOwnChunks) {
 }
 
 // Counters have different values, so none of them can be confused with another one.
-TEST(Api, Stats) {
-    expect_fresh_success(huge_config, [] {
+// Bytes are counted by what an allocation takes: the size of the pool or the size rounded up to the minimum alignment.
+static void check_stats(const std::string& config, uint64 taken_by_300) {
+    expect_fresh_success(config, [&] {
         cuw4_thread_stats_t empty = thread_stats();
         JOB_CHECK(empty.allocated.count == 0 && empty.chunks[0].count == 0);
         JOB_CHECK(allocator_stats().rca.num_regions == 0);
@@ -229,7 +246,7 @@ TEST(Api, Stats) {
         cuw4_thread_stats_t stats = thread_stats();
         JOB_CHECK(stats.allocated.count == 7 && stats.allocated.bytes == 6 * 128 + (1 << 21));
         JOB_CHECK(stats.freed.count == 3 && stats.freed.bytes == 2 * 128 + (1 << 21));
-        JOB_CHECK(stats.freed_remotely.count == 1 && stats.freed_remotely.bytes == 320);
+        JOB_CHECK(stats.freed_remotely.count == 1 && stats.freed_remotely.bytes == taken_by_300);
         JOB_CHECK(stats.reclaimed.count == 1 && stats.reclaimed.bytes == 128);
         JOB_CHECK(stats.chunks[CUW4_CATEGORY_GENERAL].count == 1 && stats.chunks[CUW4_CATEGORY_GENERAL].bytes == 1 << 21);
         JOB_CHECK(stats.chunks[CUW4_CATEGORY_LONG_TERM].count == 0);
@@ -250,6 +267,14 @@ TEST(Api, Stats) {
         JOB_CHECK(all.tlas_alive == 1 && all.tlas_free == 1 && all.chunks[CUW4_CATEGORY_GENERAL].count == 1);
         return true;
     });
+}
+
+TEST(Api, Stats) {
+    check_stats(huge_config, 384);
+}
+
+TEST(Api, StatsWithoutPools) {
+    check_stats(std::string{huge_config} + no_pools_config, 320);
 }
 
 TEST(Api, ReclaimReturnsMemory) {
@@ -303,8 +328,21 @@ TEST(Api, Diagnostics) {
     expect_fresh_death(diagnostics_config, [] { cuw4_free(cuw4_alloc(100, 16), 200, 16); }, "size");
     // the first address of an allocation is known to the shadow, addresses inside are not
     expect_fresh_death(diagnostics_config, [] {
+        cuw4_free((char*)cuw4_alloc_short_term(100, 16) + 32, 32, 16);
+    }, "there is no allocation at this address");
+    expect_fresh_death(std::string{diagnostics_config} + no_pools_config, [] {
         cuw4_free((char*)cuw4_alloc(100, 16) + 32, 32, 16);
     }, "there is no allocation at this address");
+    // pools know where chunks begin even without the shadow
+    for (const char* config : {diagnostics_config, ""}) {
+        expect_fresh_death(config, [] {
+            cuw4_free((char*)cuw4_alloc(100, 16) + 32, 32, 16);
+        }, "there is no allocation of a pool at this address");
+        expect_fresh_death(config, [] {
+            void* ptr = cuw4_alloc(100, 16);
+            std::thread{[&] { cuw4_free((char*)ptr + 32, 100, 16); }}.join();
+        }, "there is no allocation of a pool at this address");
+    }
     // freed by two other threads at once, the owner has not noticed any of the frees yet
     expect_fresh_death(diagnostics_config, [] {
         void* ptr = cuw4_alloc(100, 16);

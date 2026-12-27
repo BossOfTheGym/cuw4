@@ -1,6 +1,6 @@
 # cuw4: design of the second iteration
 
-Pools. Agreed with the owner on 2026-12-26. What is built has moved to `DESIGN.md`: the allocation shadow, batches.
+Pools. Agreed with the owner on 2026-12-26. What is built has moved to `DESIGN.md`: the allocation shadow, batches, pools without order of segments.
 Requirements are in `TASK.md`, stages in `PLAN.md`.
 
 **(c)** marks a decision of the coordinator that the owner has not confirmed explicitly. It may be changed if there is a reason, with a note
@@ -20,90 +20,21 @@ Built and measured on 2026-12-26, **not merged**: branch `experiment/chunk-order
 
 ## Pools
 
-### Terms
+Built, the variant "simple": see "segment pools", "pool allocator", "tla" and "glue" in `DESIGN.md`. Two things differ from what was designed here, both were slower
+as designed, the numbers are in "pool allocator":
 
-| name | what |
-| --- | --- |
-| chunk of the rca | what `RegionChunkAllocator` gives |
-| segment | part of it of a fixed size, `segment_size_log2` (18) |
-| chunk (of a pool) | one allocation |
-| `PoolAllocator` | in the tla, one per category: segment pools and lists of segments by size |
-| `SegmentPool` | handle of a chunk of the rca, 128 bytes, in the usual place outside of the chunk |
-| `SegmentChunkPool` | handle of a segment, 128 bytes, at the beginning of the chunk of the rca |
+- there is no cache of chunks, a segment stays in its list when it becomes full or empty;
+- one empty segment per size is kept, not one per `PoolAllocator`.
 
-### Sizes
+`huge` stays on arenas for now, it is going to be reconsidered, see `OPEN_QUESTIONS.md`, question 5.
 
-    size      = (half ? 3 : 1) << a,    a = 5 ... 20
-    alignment = 1 << a
-    powers of two: 32, 64, 128, ...     half-steps: 96, 192, 384, ...
-
-There is no size 48: its natural alignment is 16, less than the minimum. Sizes from 33 to 64 bytes go to 64.
-
-The bin of a request: the smallest suitable size in either set, then the smaller one of the two. Both the size and the alignment must fit. No search:
-`k = ceil(log2(max(size, alignment)))` gives `1 << k`; the only half-step that can be better is `3 << (k - 2)`.
-If a set has no suitable size within its limit only the other one is considered. If both have none the request goes to arenas.
-
-On the sizes of the benchmarks (log-uniform) rounding costs about 39 % with powers of two alone and 18 % with half-steps.
-
-(c) Section `[pool]`:
-
-| key | default | meaning |
-| --- | --- | --- |
-| `max_size_log2` | 12 | the greatest power of two, 0 turns the set off |
-| `max_half_size_log2` | 12 | half-steps below this power of two, so up to 3 KiB, 0 turns the set off |
-| `segment_size_log2` | 18 | not less than the maximum alignment, not greater than the smallest chunk of the rca |
-
-Pools serve `general` and `long_term`. `short_term` and (c) `huge` stay on arenas. `huge` is going to be reconsidered, see
-`OPEN_QUESTIONS.md`, question 5.
-
-### Layout
-
-    chunk of the rca:  | handles of all segments [ranges of variant 2] | chunks of segment 0 ... | segment 1 | segment 2 | ...
-
-- Segment = `(ptr - chunk) >> segment_size_log2`, its handle has the same number.
-- Chunks are numbered from the beginning of the segment: `address = segment + number * size`. The first number that can be used is stored in the
-  handle: 0, or the first one behind the handles. So the formula is the same for all segments and alignment follows by itself.
-- A segment without a single usable chunk is skipped for this size. A segment that is completely taken by handles is never used, neither is its handle.
-
-### Handles
-
-`SegmentPool` and `FastArena` begin with the same fields: header, retire word, next retired. The list of retired chunks in the tla contains both, the
-type in the header tells them apart (a new `ArenaKind` or similar).
-
-- `SegmentPool`. Shared line: common fields, memory, size. Private line: list entry, free segments, first segment never used, number of segments in use.
-- `SegmentChunkPool`. Shared line: retire word (list of chunks), next retired, `a`, the half bit, the first number. It changes only while the segment is empty.
-  Private line: list entry, head of free chunks, `top`, number of allocated chunks, capacity, a copy of what the owner needs from the first line.
-- Free chunks are linked through their own memory, 8 bytes at the beginning. Under asan the link must be readable while the rest is poisoned.
-
-### Operations
-
-Allocate: cached chunk of this size -> first segment of the list of this size -> free or cached empty segment -> new chunk of the rca.
-
-Batches bypass pools, their chunks cannot be divided. `TlaMemoryView::allocate_batch` calls `allocate` now, with pools it needs only the part that
-goes to arenas.
-
-Free by the owner: shadow, then the only cached chunk of this size if the place is empty, otherwise the list of the segment. The segment was full: it goes
-back to the list. The segment became empty: it is cached if there is no cached one, otherwise it returns to its segment pool. The segment pool
-became empty: its chunk goes to the usual cache of chunks.
-
-Free by another thread: the owner is read first, then shadow, then `retire_ptr(chunk)` to the segment. Whoever raises the flag of the segment retires it
-to the segment pool, whoever raises the flag of the segment pool retires it to the tla. See the contract in `core/retire_reclaim.hpp`, there is just one
-more level.
-
-Reclaim by the owner: the same way back, the next link is read before the flag is reset. Reclaimed chunks go to the lists of segments, never to the
-cache.
-
-- (c) The cache is one chunk per size and one segment per `PoolAllocator`. `release_idle` gives up both.
-- A cached chunk is "freed" for the shadow, but its segment counts it as used.
-- (c) Statistics of pools count the size of the bin, not of the request: a retired list knows nothing else.
-- An invalid free without the shadow: at least check that the address is on a chunk boundary, not below the first number, and that the bin of the request is
-  the bin of the segment.
+Two parts are left to try, each is an experiment on top of what is built.
 
 ### Variants
 
-Both have the same common part, only `PoolAllocator` and the ranges differ.
+Both have the same common part, only `PoolAllocator` and the ranges differ. The places where a segment gets into a list are `find_segment_` and `place_segment_`.
 
-1. **simple**: segments of a size are in one list in any order. New segments come from the first segment pool that has a free one.
+1. **simple**, built: segments of a size are in one list in any order. New segments come from the first segment pool that has a free one.
 2. **grouped**: a list of a size consists of ranges, a range is all segments of one segment pool in this list. A segment is always put next to the others of its
    segment pool, wherever its range is. The segment pool knows the head and the tail of each of its ranges (null if there is none).
    - `list_internal`, operations on a range: add before, add after, erase, previous, next (nullptr if the neighbour is not in the range). The
@@ -112,7 +43,8 @@ Both have the same common part, only `PoolAllocator` and the ranges differ.
 
 ### Direct retire
 
-An experiment on top of the variant "simple", independent of the choice between the two variants.
+An experiment on top of the variant "simple", independent of the choice between the two variants. Call sites: `TlaMemoryView::deallocate_remote` and
+`PoolAllocatorView::reclaim`.
 
     now:     chunk -> segment -> segment pool -> tla
     direct:  chunk -> segment pool -> tla
@@ -123,9 +55,12 @@ An experiment on top of the variant "simple", independent of the choice between 
   size in its handle, and puts the chunk into the list of the segment. The size cannot change meanwhile: until then the chunk counts as used, so its
   segment is not empty.
 - `SegmentChunkPool` loses the retire word and the link to the next retired one. Other threads only read its shared line, for the check of the bin.
+  Only `core/segment_retire.hpp` and an assert in `SegmentPoolView::release` use these fields, giving out chunks does not depend on them.
 - The list may be long: up to 65536 chunks in 2 MiB, two millions in 64 MiB, before it was at most 8192 per segment. So a reclaim is limited by the number of
   chunks, not only of segment pools. (c) The rest stays in a private field of the segment pool and its flag stays raised, the contract of
   `core/retire_reclaim.hpp` allows this. The segment pool is postponed in the tla as now.
+
+Since then the chain with segments has lost the walk, which the direct one cannot avoid: its list has chunks of different segments.
 
 Expected gain: one atomic operation less for the first free into a segment, less code, no writes of other threads to handles of segments.
 Expected loss: all threads that free into one chunk of the rca compete for one word instead of one per segment. The bigger the chunk, the worse.
@@ -134,5 +69,5 @@ Expected loss: all threads that free into one chunk of the rca compete for one w
 
 - Handles have the same offset in every chunk, so with many chunks they compete for the same sets of the cache. Look at `small-random-big-heap`. If it is
   visible, shift the beginning of handles from chunk to chunk.
-- Reclaim walks over freed chunks, they are not in the cache.
+- (gone) Reclaim walked over freed chunks, 30 - 90 ns each if they came from a core with another L3. Now a list comes back as a whole, see "segment pools" in `DESIGN.md`.
 - Objects of 16 bytes take 32 now.

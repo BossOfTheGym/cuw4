@@ -5,19 +5,21 @@
 // Resources form a hierarchy, a parent is split into children:
 //
 //     root (tla) <- arena <- allocation
+//     root (tla) <- segment pool <- segment <- allocation
 //
 // A resource lives as long as any of its children is in use, the root outlives everything. Only the owner of the root works
 // with the resources directly. Other threads retire what they free, the owner reclaims it later.
 //
 // Every parent has a RetireReclaimPtr, an atomic word that holds the retired content:
-// * the head of the list of retired children (arenas of a root), or
+// * the head of the list of retired children (chunks of a root, segments, allocations of a segment), or
 // * the amount of retired data, if there is no need to tell children apart (bytes of an arena).
+// A parent that knows its children by numbers may pack a list of them into the data, see segment_retire.hpp.
 // The parent is retired if the word is not zero.
 //
 // The word is changed by one atomic operation, so exactly one thread sees that it was zero before:
-// * A list is changed by a loop with compare-and-swap. The word also has a flag in its lowest bit, it is raised together with
-//   the first child. A word with an empty list and the raised flag is retired: this is how the owner takes the list and keeps
-//   the parent for itself.
+// * A list, packed or not, is changed by a loop with compare-and-swap. The word also has a flag in its lowest bit, it is raised
+//   together with the first child. A word with an empty list and the raised flag is retired: this is how the owner takes the
+//   list and keeps the parent for itself.
 // * An amount is never zero, so it needs no flag and a single fetch_add is enough, it cannot fail. The flag must not be a separate
 //   operation: between the two of them another thread could retire the parent and the owner could release it.
 //
@@ -103,6 +105,10 @@ namespace cuw4 {
 
         // one atomic operation, the amount must not be zero
         [[nodiscard]] RetireReclaimPtr retire_data(uint64 amount);
+
+        // Same for any other data: uint64 update(uint64 data) returns what the word has to hold instead, it may be called several times.
+        template<class Backoff, class Update>
+        [[nodiscard]] RetireReclaimPtr retire_update(Backoff&& backoff, Update&& update);
 
         // Is there any content. Only a hint: may be called by any thread, does not synchronize with anything.
         bool any_retired() const;

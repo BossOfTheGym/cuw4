@@ -7,4 +7,9 @@ namespace cuw4 {
             __builtin_ia32_pause();
         }
     };
+
+    // The next attempt is made at once.
+    struct NoBackoff {
+        void operator()() const {}
+    };
 }

@@ -9,7 +9,8 @@ These rules hold for any allocator built from the core. The terms are explained 
 **A pointer is enough to find the metadata.** Any address inside of a chunk gives the chunk handle with a few shifts
 (`RegionChunkAllocatorView::locate`). `owns` tells if the address belongs to the rca, it must be checked first.
 
-**A chunk handle starts with a header.** `ChunkHeader` contains the address of the owner and a small number, the type.
+**All chunk handles have a common beginning.** `ChunkHandle`: a header and the link to the next retired
+chunk. The retire word is not there: every kind of a handle has its own. So an owner has one list of retired chunks, whatever they are divided into. `ChunkHeader` contains the address of the owner and a small number, the type.
 The owner is aligned to 64 bytes, its low 6 bits store the type, so there are at most 64 types. What the type means is
 up to the allocator.
 
@@ -25,7 +26,8 @@ may be about to retire memory to it.
 
 **An arena must not be touched after it was retired, unless the caller was the first.** `FastArenaView::retire` returns
 the previous state. If the arena was not retired yet, the caller must put it into the list of its owner. Otherwise the
-owner may already have released it. Read the address of the owner before `retire`.
+owner may already have released it. Read the address of the owner before `retire`. The same is true for a segment pool and
+`retire_chunk`.
 
 **A retired amount is never zero.** The arena is retired if its word is not zero, there is no separate flag, so one
 atomic addition is enough for a free by another thread. An amount of zero would leave the arena "not retired", therefore
@@ -33,7 +35,8 @@ it aborts. A list of retired arenas still needs a flag and a loop, see
 [retire_reclaim.hpp](../cuw4/include/cuw4/core/retire_reclaim.hpp).
 
 **What was passed to allocate is passed to free.** An arena does not store sizes of allocations. Without diagnostics it
-only checks that the memory is inside of the used part, is aligned to 32, and that no more was freed than allocated.
+only checks that the memory is inside of the used part, is aligned to 32, and that no more was freed than allocated. A
+segment checks that a chunk begins at the address and that the size and the alignment lead to its size.
 
 **Memory comes from the caller.** `create` functions get memory for the object and for everything it manages, and do not
 release it. What must be committed or zeroed in advance is written in the header. There are no `destroy` functions where
@@ -87,6 +90,6 @@ int main() {
 ## What the allocator adds
 
 The core does not know about tlas and categories. `TlaMemoryView` defines the owner (a tla), the types (category and
-arena allocator) and the policy of chunks. It assumes that every chunk handle is a `FastArena`. An allocator with
-another kind of chunk handle has to keep `ChunkHeader` first, fit into 192 bytes, and select the right code by the type
-both when it frees its own memory and when it retires.
+kind) and the policy of chunks. The kind tells what the chunk handle is: a `FastArena` for two kinds of arenas, a `SegmentPool` for
+pools. An allocator with another kind of chunk handle has to keep `ChunkHandle` first and `next_retired` where all handles have it, fit into 192 bytes,
+and select the right code by the type when it frees its own memory, when it retires and when it reclaims.

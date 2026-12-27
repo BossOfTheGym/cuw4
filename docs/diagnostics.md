@@ -12,10 +12,13 @@ any settings:
 - the pointer is not aligned to 32 bytes;
 - the freed range crosses the end of the chunk or, if the chunk belongs to the calling thread, of the memory that was
   allocated from it;
-- more memory is freed in an arena than was allocated.
+- more memory is freed in an arena than was allocated;
+- the memory is from a pool, and nothing that the pool gives out begins at the address, or the size and the alignment lead to another
+  size of pools;
+- more pieces of a segment of a pool are freed than are in use, or other threads free a piece twice before its owner takes it back.
 
-This is cheap and incomplete. In particular a double free or a wrong size usually goes unnoticed at first. Then the
-arena is reset too early and memory that is still in use is given to somebody else.
+This is cheap and incomplete. In particular a double free usually goes unnoticed at first, in arenas a wrong size as well. Then the
+arena is reset too early, or the pool gives the same piece out twice, and memory that is still in use is given to somebody else.
 
 `CUW4_ENABLE_CHECKS` is a build option, on by default in all build types. It adds checks of internal invariants and of
 the alignment passed to `cuw4_free`. The checks above do not depend on it.
@@ -63,6 +66,7 @@ when a chunk is taken or released.
 
 - The global statistics count chunks, not allocations. Allocations are counted only per thread, and only for the calling
   one.
+- Bytes of allocations are what they take: the size of the pool, or the size rounded up to 32 bytes in arenas.
 - `committed` greater than `used` in a region: chunks are retained by the rca.
 - `cached_chunks`: memory that threads keep for themselves.
 - `postponed_arenas` that stays above zero: a thread does not keep up with what others free for it,
@@ -75,7 +79,9 @@ With `CUW4_ENABLE_ASAN` the library tells AddressSanitizer which memory is alloc
 `-fsanitize=address` too. Then these errors are reported as `use-after-poison`:
 
 - access to freed memory, until it is allocated again;
-- access beyond the end of an allocation, if it does not hit the next one. There are no gaps between allocations.
+- access beyond the end of an allocation, if it does not hit the next one. There are no gaps between allocations of arenas, in pools
+  the rest of the piece is a gap.
+- the first 8 bytes of a freed allocation of a pool are an exception, access to them is not reported: the link to the next one is there.
 
 If the program is built with asan and the library without it, nothing in the memory of cuw4 is reported.
 

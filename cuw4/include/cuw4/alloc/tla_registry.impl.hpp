@@ -9,6 +9,7 @@
 #include "cuw4/atomic/counter.hpp"
 #include "cuw4/base/assert.hpp"
 #include "cuw4/base/ptr.hpp"
+#include "cuw4/base/sanitizers.hpp"
 
 namespace cuw4 {
     inline ThreadLocalAllocator* grave_to_tla_(GraveyardEntry* entry) {
@@ -197,6 +198,12 @@ namespace cuw4 {
         }
         // tells the others that the lock is not held by the thread that has used the tla
         view.set_state(TlaState::Cleaning);
+        if constexpr (conf_asan_enabled) {
+            // the previous user may be in another process
+            for (ArenaSet& set : tla->arenas) {
+                PoolAllocatorView{&set.pools}.unpoison_handles();
+            }
+        }
         return true;
     }
 

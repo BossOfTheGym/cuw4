@@ -11,6 +11,7 @@ struct TestConfig {
     const char* text;
     cuw4::uint64 cutoff = 1 << 14;
     bool retain = false; // of the main rca
+    bool pools = true;
 };
 
 inline void PrintTo(const TestConfig& config, std::ostream* out) {
@@ -68,10 +69,15 @@ inline constexpr TestConfig test_configs[] = {
         "min_chunk_size_log2 = 14\n"
         "max_chunk_size_log2 = 21\n"
         "splits_log2 = 3\n"
+        "[pool]\n"
+        "max_size_log2 = 12\n"
+        "max_half_size_log2 = 12\n"
+        "segment_size_log2 = 14\n"
         CUW4_TEST_SMALL_HUGE CUW4_TEST_FREQUENT_RECLAIM,
         1 << 5,
     },
-    // the cutoff and the maximum alignment are equal to the smallest chunk, chunks are never decommitted or cached
+    // the cutoff and the maximum alignment are equal to the smallest chunk, chunks are never decommitted or cached,
+    // sizes of pools do not end where the table of sizes does
     {
         "RetainNoCache",
         "[allocator]\n"
@@ -83,6 +89,10 @@ inline constexpr TestConfig test_configs[] = {
         "max_chunk_size_log2 = 24\n"
         "splits_log2 = 0\n"
         "retain = on\n"
+        "[pool]\n"
+        "max_size_log2 = 16\n"
+        "max_half_size_log2 = 17\n"
+        "segment_size_log2 = 21\n"
         CUW4_TEST_SMALL_HUGE,
         1 << 21,
         true,
@@ -111,5 +121,23 @@ inline constexpr TestConfig test_configs[] = {
         CUW4_TEST_SMALL_HUGE CUW4_TEST_DIAGNOSTICS,
         1 << 14,
         true,
+    },
+    // small sizes go to arenas as well
+    {
+        "NoPools",
+        "[allocator]\n"
+        "size_cutoff_log2 = 10\n"
+        "[rca]\n"
+        "region_size_log2 = 25\n"
+        "min_chunk_size_log2 = 18\n"
+        "max_chunk_size_log2 = 21\n"
+        "splits_log2 = 2\n"
+        "[pool]\n"
+        "max_size_log2 = 0\n"
+        "max_half_size_log2 = 0\n"
+        CUW4_TEST_SMALL_HUGE CUW4_TEST_FREQUENT_RECLAIM CUW4_TEST_DIAGNOSTICS,
+        1 << 10,
+        false,
+        false,
     },
 };

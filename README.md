@@ -2,9 +2,9 @@
 
 cuw4 is a framework for building memory allocators in C++20, and a general purpose allocator built with it.
 
-- The **core** is a set of header-only parts: a source of big blocks of memory, a bump allocator over such a block, a
-  lock-free way to return memory to the thread that owns it, atomic lists. Each part has a written contract and can be
-  used alone.
+- The **core** is a set of header-only parts: a source of big blocks of memory, a bump allocator over such a block, pools of
+  equal objects, a lock-free way to return memory to the thread that owns it, atomic lists. Each part has a written
+  contract and can be used alone.
 - The **allocator** is glue code over the core with a small C interface. It is thread-safe, never calls `malloc`, and
   can share its heap between a process and its forked children.
 
@@ -121,7 +121,7 @@ The public header [cuw4.hpp](cuw4/include/cuw4/cuw4.hpp) is valid C in spite of 
 Besides `cuw4_alloc` there are:
 
 - `cuw4_alloc_short_term`, `cuw4_alloc_long_term`: the same allocator, but the memory is kept apart from everything
-  else. One small allocation that lives long can hold a block of several megabytes, so it helps to separate such
+  else. One allocation that lives long can hold a block of several megabytes, so it helps to separate such
   allocations from temporary ones.
 - `cuw4_alloc_huge`: takes memory from an additional source that can use huge pages. It is off by default, see
   [configuration](docs/configuration.md).
@@ -159,8 +159,9 @@ benchmarks is in `benchmarks/`.
 - **`mlockall`.** With `MCL_FUTURE` the reserved range counts against `RLIMIT_MEMLOCK`, so the first allocation may
   fail. Locked memory is not returned to the system. A shared heap is locked as a whole, with all its unused memory,
   unless `MCL_ONFAULT` is set.
-- **Much more memory is held than is in use** if objects die in random order, and small objects with random lifetimes do
-  not scale to many threads. One live object holds its whole chunk. See the numbers in [benchmarks](docs/benchmarks.md).
+- **Much more memory is held than is in use** if objects bigger than 32 KiB die in random order: one live object holds its whole
+  chunk, and the program does not scale to many threads. Smaller ones are in pools, which reuse the memory of every single object, except for
+  short-term allocations and batches. See the numbers in [benchmarks](docs/benchmarks.md).
 - **Memory comes back only when threads work.** A thread keeps free chunks for itself, up to 64 MiB by default or as
   much as it has in use if this is more, and also the empty arenas it allocates from. What other threads free for it is
   taken back only by its own operations, so a thread that sleeps holds this memory. `cuw4_reclaim` releases all of it,

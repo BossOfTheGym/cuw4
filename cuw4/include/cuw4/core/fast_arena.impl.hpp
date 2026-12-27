@@ -30,7 +30,7 @@ namespace cuw4 {
 
         poison_memory(config.memory, config.memory_size);
         auto* arena = new (handle.ptr) FastArena{};
-        arena->header = ChunkHeader::create(config.owner, config.type);
+        arena->chunk.header = ChunkHeader::create(config.owner, config.type);
         arena->range = {config.memory, config.memory_size, shadow.records};
         arena->shared_range = arena->range;
         return {arena};
@@ -132,14 +132,5 @@ namespace cuw4 {
         arena->top = 0;
         arena->freed = 0;
         // everything is already poisoned by frees
-    }
-
-    inline FastArena* RetiredArenas::pop() {
-        FastArena* arena = head;
-        if (arena) {
-            head = arena->next_retired;
-            arena->next_retired = nullptr;
-        }
-        return arena;
     }
 }

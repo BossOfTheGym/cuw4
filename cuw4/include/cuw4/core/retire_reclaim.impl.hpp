@@ -45,13 +45,13 @@ namespace cuw4 {
     // There is no ABA problem: the content is only pushed to or taken as a whole, so an equal head is always a valid next.
     template<class Backoff, class Ops>
     RetireReclaimPtr RetireReclaimView::retire_ptr(void* resource, Backoff&& backoff, Ops&& ops) {
-        std::atomic_ref ref{*entry};
-        auto old_value = ref.load(std::memory_order_relaxed);
-        auto new_value = RetireReclaimPtr::from_ptr(resource, true);
+        std::atomic_ref ref{entry->raw};
+        uint64 old_value = ref.load(std::memory_order_relaxed);
+        const uint64 new_value = RetireReclaimPtr::from_ptr(resource, true).raw;
         while (true) {
-            ops.set_next(resource, old_value.ptr());
+            ops.set_next(resource, RetireReclaimPtr{old_value}.ptr());
             if (ref.compare_exchange_weak(old_value, new_value, std::memory_order_acq_rel, std::memory_order_relaxed)) {
-                return old_value;
+                return {old_value};
             }
             backoff();
         }
@@ -64,6 +64,19 @@ namespace cuw4 {
         RetireReclaimPtr old_value{std::atomic_ref{entry->raw}.fetch_add(added, std::memory_order_acq_rel)};
         CUW4_ASSERT(added <= ~old_value.raw, "retired amount does not fit");
         return old_value;
+    }
+
+    template<class Backoff, class Update>
+    RetireReclaimPtr RetireReclaimView::retire_update(Backoff&& backoff, Update&& update) {
+        std::atomic_ref ref{entry->raw};
+        uint64 old_value = ref.load(std::memory_order_relaxed);
+        while (true) {
+            const uint64 new_value = RetireReclaimPtr::from_data(update(RetireReclaimPtr{old_value}.data()), true).raw;
+            if (ref.compare_exchange_weak(old_value, new_value, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+                return {old_value};
+            }
+            backoff();
+        }
     }
 
     inline bool RetireReclaimView::any_retired() const {

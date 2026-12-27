@@ -240,6 +240,18 @@ inline cuw4::uint64 used_chunks(const cuw4_allocator_stats_t& stats) {
     return used_chunks(stats.rca) + used_chunks(stats.rca_huge);
 }
 
+// Only a pool gives out a single chunk again while its neighbour lives. A test of pools must not pass because its config turns them off.
+inline bool pools_are_used() {
+    void* neighbours[] = {cuw4_alloc(100, 16), cuw4_alloc(100, 16), cuw4_alloc(100, 16)};
+    cuw4_free(neighbours[1], 100, 16);
+    void* again = cuw4_alloc(100, 16);
+    const bool reused = again && again == neighbours[1];
+    for (void* ptr : {neighbours[0], again, neighbours[2]}) {
+        cuw4_free(ptr, 100, 16);
+    }
+    return reused;
+}
+
 // All memory is freed, all other threads are dead: everything must be in the rca.
 inline void require_everything_returned(bool retain = false) {
     cleanup_all((cuw4::uint32)(allocator_stats().tlas_free + allocator_stats().tlas_dead + allocator_stats().tlas_dying + 32));

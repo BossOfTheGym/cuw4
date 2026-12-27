@@ -177,9 +177,9 @@ TYPED_TEST(ArenaAllocatorTest, OtherArenaIsReturned) {
     b_ptrs[0] = allocator.allocate_from(b, 1024, 16);
     this->root.retire(b, b_ptrs[0], 1024);
     this->root.retire(a, a_ptr, 1024);
-    RetiredArenas retired = this->root.reclaim();
-    EXPECT_EQ(allocator.reclaim(retired.pop()), nullptr);
-    EXPECT_EQ(allocator.reclaim(retired.pop()), b);
+    RetiredChunks retired = this->root.reclaim();
+    EXPECT_EQ(allocator.reclaim((FastArena*)retired.pop()), nullptr);
+    EXPECT_EQ(allocator.reclaim((FastArena*)retired.pop()), b);
     EXPECT_EQ(retired.pop(), nullptr);
     EXPECT_EQ(allocator.take_idle(), a);
 }
@@ -301,8 +301,8 @@ TYPED_TEST(ArenaAllocatorTest, RandomOperations) {
         }
     };
     auto reclaim = [&] {
-        RetiredArenas list = this->root.reclaim();
-        while (FastArena* arena = list.pop()) {
+        RetiredChunks list = this->root.reclaim();
+        while (auto* arena = (FastArena*)list.pop()) {
             FastArena* returned = allocator.reclaim(arena);
             used[arena] -= retired[arena];
             retired.erase(arena);
@@ -403,8 +403,8 @@ TYPED_TEST(ArenaAllocatorTest, ConcurrentRetire) {
             }
         };
         auto reclaim = [&] {
-            RetiredArenas retired = this->root.reclaim();
-            while (FastArena* arena = retired.pop()) {
+            RetiredChunks retired = this->root.reclaim();
+            while (auto* arena = (FastArena*)retired.pop()) {
                 take_back(allocator.reclaim(arena));
             }
         };

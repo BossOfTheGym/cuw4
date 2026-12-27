@@ -7,11 +7,13 @@
 // Nothing in the config is fatal, every problem is reported with a warning:
 // * a malformed line, an unknown key or a value that cannot be parsed is ignored
 // * a section with values that are out of limits or contradict each other falls back to its defaults
+// * pools are turned off if [pool] is invalid and its defaults do not fit the other sections either
 
 #include <string_view>
 
 #include "cuw4/base/conf.hpp"
 #include "cuw4/base/typedefs.hpp"
+#include "cuw4/core/pool_size.hpp"
 #include "cuw4/core/rca_config.hpp"
 #include "cuw4/sys/heap_sharing.hpp"
 
@@ -61,6 +63,11 @@ namespace cuw4 {
             .retain = conf_default_rca_retain,
         };
         HugeRcaOptions rca_huge;
+        PoolConfig pool{
+            .max_size_log2 = conf_default_pool_max_size_log2,
+            .max_half_size_log2 = conf_default_pool_max_half_size_log2,
+            .segment_size_log2 = conf_default_pool_segment_size_log2,
+        };
         // [diagnostics]
         RcaDiagnostics diagnostics{
             .alloc_shadow = conf_default_diagnostics_alloc_shadow,
@@ -75,6 +82,7 @@ namespace cuw4 {
     // Replaces every invalid section by its defaults.
     // Afterwards the size cutoff and the maximum alignment do not exceed the smallest chunk of the enabled rcas,
     // so any empty chunk can serve any small allocation and alignment costs nothing at the beginning of a chunk.
+    // A segment is not less than the maximum alignment, and every chunk of [rca] has a segment for every size of pools.
     void validate_options(AllocatorOptions& options);
 
     // The name of the source is used in warnings. The result is valid.

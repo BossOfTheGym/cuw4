@@ -279,17 +279,17 @@ TEST(FastArena, RetireAndReclaim) {
     EXPECT_EQ(arena.view.allocate(1024, 16), arena.memory);
 }
 
-TEST(FastArena, RetiredArenas) {
+TEST(FastArena, RetiredChunks) {
     TestArena a{64}, b{64};
     RetireReclaimPtr word;
     RetireReclaimView root{&word};
-    (void)root.retire_ptr(&a.handle, SimpleBackoff{}, FastArenaRetireOps{});
-    (void)root.retire_ptr(&b.handle, SimpleBackoff{}, FastArenaRetireOps{});
+    (void)root.retire_ptr(&a.handle, SimpleBackoff{}, ChunkRetireOps{});
+    (void)root.retire_ptr(&b.handle, SimpleBackoff{}, ChunkRetireOps{});
 
-    RetiredArenas arenas{root.reclaim().ptr<FastArena>()};
-    EXPECT_EQ(arenas.pop(), &b.handle);
+    RetiredChunks arenas{root.reclaim().ptr<ChunkHandle>()};
+    EXPECT_EQ(arenas.pop(), &b.handle.chunk);
     EXPECT_EQ(b.handle.next_retired, nullptr);
-    EXPECT_EQ(arenas.pop(), &a.handle);
+    EXPECT_EQ(arenas.pop(), &a.handle.chunk);
     EXPECT_EQ(arenas.pop(), nullptr);
 }
 
@@ -609,7 +609,7 @@ static void test_concurrent_retire(bool with_shadow) {
                     auto* arena_owner = arena->view.header().owner<Owner>();
                     if (!arena->view.retire(content, size).retired()) {
                         auto previous = RetireReclaimView{&arena_owner->root}
-                            .retire_ptr(&arena->handle, SimpleBackoff{}, FastArenaRetireOps{});
+                            .retire_ptr(&arena->handle, SimpleBackoff{}, ChunkRetireOps{});
                         EXPECT_TRUE(previous.retired());
                     }
                 }
@@ -620,8 +620,8 @@ static void test_concurrent_retire(bool with_shadow) {
         }
 
         auto reclaim = [&] {
-            RetiredArenas retired{root.reclaim().ptr<FastArena>()};
-            while (FastArena* arena = retired.pop()) {
+            RetiredChunks retired{root.reclaim().ptr<ChunkHandle>()};
+            while (auto* arena = (FastArena*)retired.pop()) {
                 FastArenaView view{arena};
                 view.reclaim();
                 if (view.resettable()) {

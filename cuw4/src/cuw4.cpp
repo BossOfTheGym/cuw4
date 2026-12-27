@@ -19,7 +19,9 @@ namespace {
         return view.allocate(category, size, alignment);
     }
 
-    void* allocate(ArenaCategory category, uint64 size, uint64 alignment) {
+    // Everything but the hot path is in functions of its own: they end the hot path, so it does not need to save anything for them.
+
+    [[gnu::noinline]] void* allocate_any(ArenaCategory category, uint64 size, uint64 alignment) {
         ThreadLocalAllocator* tla = thread_state.tla;
         if (!tla) [[unlikely]] {
             tla = start_thread();
@@ -37,10 +39,47 @@ namespace {
         return ptr;
     }
 
-    void deallocate(ThreadLocalAllocator* tla, void* ptr, uint64 size, uint64 alignment) {
+    // always_inline: the category is a constant in every function of the interface, it decides if there are pools
+    [[gnu::always_inline]] inline void* allocate(ArenaCategory category, uint64 size, uint64 alignment) {
+        ThreadLocalAllocator* tla = thread_state.tla;
+        if (uses_pools(category) && tla) [[likely]] {
+            TlaMemoryView view{current_allocator(), tla};
+            // what the table knows is within the limits, except for an alignment that is not a power of two
+            const PoolSize pool_size = view.allocator->limits.pool_sizes.find(size, alignment);
+            if (pool_size && is_alignment(alignment)) [[likely]] {
+                TlaOperationScope scope{tla};
+                if (void* ptr = view.allocate_from_pools(category, size, pool_size)) [[likely]] {
+                    TlaRegistryView{view.allocator}.maintain(tla);
+                    return ptr;
+                }
+            }
+        }
+        return allocate_any(category, size, alignment);
+    }
+
+    [[gnu::noinline]] void deallocate_any(void* ptr, uint64 size, uint64 alignment) {
+        ThreadLocalAllocator* tla = thread_state.tla;
         TlaMemoryView view{current_allocator(), tla};
         TlaOperationScope scope{tla};
         view.deallocate(ptr, size, alignment);
+        TlaRegistryView{view.allocator}.maintain(tla);
+    }
+
+    // The chunk of the pointer is known already.
+
+    [[gnu::noinline]] void deallocate_own(ChunkHandle* handle, void* ptr, uint64 size, uint64 alignment) {
+        ThreadLocalAllocator* tla = thread_state.tla;
+        TlaMemoryView view{current_allocator(), tla};
+        TlaOperationScope scope{tla};
+        view.deallocate_own(handle, ptr, size, alignment);
+        TlaRegistryView{view.allocator}.maintain(tla);
+    }
+
+    [[gnu::noinline]] void deallocate_remote(ChunkHandle* handle, void* ptr, uint64 size, uint64 alignment) {
+        ThreadLocalAllocator* tla = thread_state.tla;
+        TlaMemoryView view{current_allocator(), tla};
+        TlaOperationScope scope{tla};
+        TlaMemoryView::deallocate_remote(view, handle, ptr, size, alignment);
         TlaRegistryView{view.allocator}.maintain(tla);
     }
 
@@ -54,7 +93,7 @@ namespace {
             return;
         }
         if (!thread_state.refused && start_thread()) {
-            deallocate(thread_state.tla, ptr, size, alignment);
+            deallocate_any(ptr, size, alignment);
         } else {
             TlaMemoryView{allocator, nullptr}.deallocate(ptr, size, alignment);
         }
@@ -98,11 +137,29 @@ void cuw4_free(void* ptr, uint64_t size, uint64_t alignment) {
     if (!ptr) [[unlikely]] {
         return;
     }
-    if (ThreadLocalAllocator* tla = thread_state.tla) [[likely]] {
-        deallocate(tla, ptr, size, alignment);
-    } else {
+    ThreadLocalAllocator* tla = thread_state.tla;
+    if (!tla) [[unlikely]] {
         deallocate_without_tla(ptr, size, alignment);
+        return;
     }
+    TlaMemoryView view{current_allocator(), tla};
+    ChunkHandle* handle = view.find_handle(ptr);
+    if (!handle) [[unlikely]] {
+        deallocate_any(ptr, size, alignment);
+        return;
+    }
+    if (handle->header.owner() != tla) {
+        deallocate_remote(handle, ptr, size, alignment);
+        return;
+    }
+    {
+        TlaOperationScope scope{tla};
+        if (view.deallocate_to_pools(handle, ptr, size, alignment)) [[likely]] {
+            TlaRegistryView{view.allocator}.maintain(tla);
+            return;
+        }
+    }
+    deallocate_own(handle, ptr, size, alignment);
 }
 
 cuw4_handle cuw4_alloc_handle(uint64_t size, uint64_t alignment) {

@@ -10,6 +10,7 @@
 #include <atomic>
 #include <barrier>
 #include <cstring>
+#include <utility>
 
 #include <fcntl.h>
 #include <pthread.h>
@@ -26,6 +27,7 @@ namespace {
 
     Adapter adapter;
     uint64_t target_live; // bytes that a scenario keeps alive, more or less
+    uint64_t seed;        // zero gives the sequences of the published results
 
     uint64_t max_rss;
     uint64_t baseline_rss;
@@ -35,6 +37,11 @@ namespace {
 
     // objects that are alive at the end of the scenario
     Array<Object> objects;
+
+    // An independent sequence for every index.
+    Random random_sequence(uint64_t index) {
+        return {seed << 32 | index};
+    }
 
     uint64_t resident_memory() {
         char text[4096];
@@ -125,7 +132,7 @@ namespace {
     // The live size is constant, objects are replaced at random: this is what fragmentation comes from.
     void run_replacement(const Memory& memory) {
         constexpr uint32_t num_replacements = 20;
-        Random random{1};
+        Random random = random_sequence(1);
         for (uint64_t i = 0; i < objects.size; i++) {
             create(objects[i], memory, random);
         }
@@ -138,10 +145,36 @@ namespace {
         }
     }
 
+    // Most of the objects die at once in random order, the program goes on with the rest. Shows if its new objects gather in a part of the
+    // memory or keep all of it in use.
+    void run_shrink() {
+        constexpr uint32_t num_replacements = 20;
+        Random random = random_sequence(1);
+        for (uint64_t i = 0; i < objects.size; i++) {
+            create(objects[i], small, random);
+        }
+        sample();
+        uint64_t num_left = 0;
+        for (uint64_t i = 0; i < objects.size; i++) {
+            if (random.below(10) == 0) {
+                std::swap(objects[num_left++], objects[i]);
+            } else {
+                destroy(objects[i]);
+            }
+        }
+        uint64_t period = num_left * num_replacements / num_samples;
+        for (uint32_t i = 0; i < num_samples; i++) {
+            sample();
+            for (uint64_t k = 0; k < period; k++) {
+                replace(objects[random.below(num_left)], small, random);
+            }
+        }
+    }
+
     // The program grows, frees most of its memory in random order and grows again with other sizes.
     void run_waves() {
         constexpr uint32_t num_waves = 6;
-        Random random{1};
+        Random random = random_sequence(1);
         for (uint32_t wave = 0; wave < num_waves; wave++) {
             const Memory& memory = wave % 2 == 0 ? small : medium;
             uint64_t period = objects.size / (num_samples / num_waves / 2);
@@ -166,7 +199,7 @@ namespace {
     // One object of `long_period` lives for a very long time, others are freed soon. The size of the live set is reached at the end.
     void run_lifetimes() {
         static Object short_lived[num_short_lived];
-        Random random{1};
+        Random random = random_sequence(1);
         uint64_t period = objects.size / num_samples + 1;
         for (uint64_t i = 0; i < objects.size; i++) {
             for (uint32_t k = 1; k < long_period; k++) {
@@ -190,7 +223,7 @@ namespace {
             team.run([](uint32_t thread) {
                 uint64_t part = objects.size / team.size;
                 Object* own = &objects[part * ((thread + remote_free_round) % team.size)];
-                Random random{(uint64_t)remote_free_round * Team::max_threads + thread};
+                Random random = random_sequence((uint64_t)remote_free_round * Team::max_threads + thread);
                 for (uint64_t i = 0; i < part; i++) {
                     if (!own[i].ptr || random.below(2) == 0) {
                         replace(own[i], small, random);
@@ -221,7 +254,7 @@ namespace {
                     auto [thread, generation] = *(Arg*)arg;
                     uint64_t part = objects.size / (num_threads * num_live_generations);
                     Object* own = &objects[part * (generation % num_live_generations * num_threads + thread)];
-                    Random random{(uint64_t)generation * num_threads + thread};
+                    Random random = random_sequence((uint64_t)generation * num_threads + thread);
                     for (uint32_t k = 0; k < num_replacements; k++) {
                         for (uint64_t i = 0; i < part; i++) {
                             replace(own[i], small, random);
@@ -258,6 +291,8 @@ namespace {
             [] { run_replacement(moderate); }, moderate.mean_size()},
         {"mixed-replacement", "constant number of objects of 16 B - 256 KiB, random ones are replaced, 20 times each on average",
             [] { run_replacement(mixed); }, mixed.mean_size()},
+        {"shrink", "grows with objects of 16 B - 1 KiB, frees random 90 %, replaces random ones of the rest, 20 times each on average",
+            run_shrink, small.mean_size()},
         {"waves", "grows with objects of 16 B - 1 KiB, frees random 90 %, grows with objects of 16 - 256 KiB, frees random 90 %, 3 times",
             run_waves, small.mean_size()},
         {"lifetimes", "objects of 16 B - 1 KiB, 63 of 64 are freed soon, the others are never freed", run_lifetimes,
@@ -315,8 +350,8 @@ int main(int argc, char** argv) {
         print_scenarios();
         return 0;
     }
-    if (argc != 5) {
-        fprintf(stderr, "usage: %s list\n       %s <allocator> <library> <scenario> <live MiB>\n", argv[0], argv[0]);
+    if (argc != 5 && argc != 6) {
+        fprintf(stderr, "usage: %s list\n       %s <allocator> <library> <scenario> <live MiB> [seed]\n", argv[0], argv[0]);
         return 2;
     }
     const Scenario* scenario = nullptr;
@@ -327,6 +362,7 @@ int main(int argc, char** argv) {
         fail("unknown scenario");
     }
     target_live = parse_number(argv[4]) << 20;
+    seed = argc > 5 ? parse_number(argv[5]) : 0;
     objects = Array<Object>::create((uint64_t)((double)target_live / scenario->mean_size));
     adapter = load_adapter(argv[1], argv[2]);
     measure(*scenario);

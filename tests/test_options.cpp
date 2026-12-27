@@ -98,7 +98,7 @@ namespace {
         "allocator/max_alignment_log2 = 12",
         "allocator/cache_size_log2 = 26",
         "allocator/max_cached_chunk_size_log2 = 30",
-        "reclaim/retired_period = 64",
+        "reclaim/retired_period = 256",
         "reclaim/dead_period = 1024",
         "reclaim/max_arenas_per_reclaim = 64",
         "rca/region_size_log2 = 36",
@@ -113,6 +113,9 @@ namespace {
         "rca_huge/max_chunk_size_log2 = 30",
         "rca_huge/splits_log2 = 0",
         "rca_huge/retain = on",
+        "pool/max_size_log2 = 15",
+        "pool/max_half_size_log2 = 15",
+        "pool/segment_size_log2 = 18",
         "diagnostics/alloc_shadow = off",
         "diagnostics/chunk_shadow = off",
     };
@@ -170,12 +173,14 @@ TEST(Options, EveryKeyIsParsed) {
         "[rca]\nregion_size_log2 = 30\nmin_chunk_size_log2 = 16\nmax_chunk_size_log2 = 22\nsplits_log2 = 3\nretain = on\n"
         "[rca_huge]\nenabled = on\npage_size_log2 = 21\nregion_size_log2 = 35\nmin_chunk_size_log2 = 25\n"
         "max_chunk_size_log2 = 28\nsplits_log2 = 1\nretain = off\n"
+        "[pool]\nmax_size_log2 = 14\nmax_half_size_log2 = 13\nsegment_size_log2 = 16\n"
         "[diagnostics]\nalloc_shadow = on\nchunk_shadow = on\n",
         [](AllocatorOptions& options) {
             options.allocator = {HeapSharing::Shared, 7, 10, 16, 0, 20};
             options.reclaim = {1, 2, 3};
             options.rca = {30, 16, 22, 3, 12, true};
             options.rca_huge = {true, {35, 25, 28, 1, 21, false}};
+            options.pool = {14, 13, 16};
             options.diagnostics = {true, true};
         }
     );
@@ -294,24 +299,92 @@ TEST(Options, InvalidRcaSection) {
     );
 }
 
+// Every section that [pool] depends on is given, so its defaults are valid and replace it.
+TEST(Options, InvalidPoolSection) {
+    const std::string others = "[allocator]\nsize_cutoff_log2 = 12\nmax_alignment_log2 = 12\n"
+        "[rca]\nregion_size_log2 = 30\nmin_chunk_size_log2 = 21\nmax_chunk_size_log2 = 26\nsplits_log2 = 4\n[pool]\n";
+    auto expect_replaced = [&](const std::string& keys, const std::string& reason) {
+        auto [options, warnings] = parse(others + keys);
+        EXPECT_EQ(dump(options), dump(parse(others).options)) << keys;
+        EXPECT_EQ(warnings, "cuw4: warning: options: section [pool] is replaced by its defaults: " + reason + "\n") << keys;
+    };
+    const std::string huge_value = to_text(std::numeric_limits<uint64>::max());
+    for (std::string value : {"1", "4", "21", huge_value.c_str()}) {
+        expect_replaced("max_size_log2 = " + value, "max_size_log2 is neither 0 nor in [5, 20]");
+    }
+    for (std::string value : {"1", "6", "23", huge_value.c_str()}) {
+        expect_replaced("max_half_size_log2 = " + value, "max_half_size_log2 is neither 0 nor in [7, 22]");
+    }
+    expect_replaced("segment_size_log2 = 31", "segment_size_log2 is greater than 30");
+    expect_replaced("segment_size_log2 = " + huge_value, "segment_size_log2 is greater than 30");
+    expect_replaced("max_size_log2 = 15\nsegment_size_log2 = 14", "segment_size_log2 is less than max_size_log2");
+    expect_replaced("max_size_log2 = 14\nmax_half_size_log2 = 15\nsegment_size_log2 = 14", "segment_size_log2 is less than max_half_size_log2");
+    expect_replaced(
+        "max_size_log2 = 10\nmax_half_size_log2 = 0\nsegment_size_log2 = 11",
+        "segment_size_log2 is less than max_alignment_log2 of [allocator]"
+    );
+    expect_replaced("segment_size_log2 = 22", "segment_size_log2 is greater than min_chunk_size_log2 of [rca]");
+
+    // handles are in the only segment of a chunk
+    const std::string no_room = "the smallest chunk of [rca] has no room for the greatest size of [pool] behind the handles of segments";
+    expect_replaced("max_half_size_log2 = 21\nsegment_size_log2 = 21", no_room);
+    EXPECT_EQ(parse(others + "max_half_size_log2 = 20\nsegment_size_log2 = 21").warnings, "");
+    EXPECT_EQ(parse(others + "max_size_log2 = 20\nmax_half_size_log2 = 20\nsegment_size_log2 = 20").warnings, "");
+}
+
+// The user may know nothing about pools: the reason may be in another section.
+TEST(Options, PoolsAreTurnedOffIfDefaultsDoNotFit) {
+    const uint64 segment_size_log2 = AllocatorOptions{}.pool.segment_size_log2;
+    const std::string small_segment = "segment_size_log2 is less than max_alignment_log2 of [allocator]";
+    const std::string big_segment = "segment_size_log2 is greater than min_chunk_size_log2 of [rca]";
+    const std::string great_alignment = "[allocator]\nmax_alignment_log2 = " + to_text(segment_size_log2 + 1) + "\n";
+    const std::string small_chunks = "[rca]\nmin_chunk_size_log2 = " + to_text(segment_size_log2 - 1) + "\nmax_chunk_size_log2 = 22\n";
+    auto expect_off = [](const std::string& text, const std::string& reason) {
+        auto [options, warnings] = parse(text);
+        EXPECT_FALSE(options.pool.enabled()) << text;
+        EXPECT_EQ(warnings, "cuw4: warning: options: pools are turned off: " + reason + "\n") << text;
+        // the allocator validates options once more
+        EXPECT_EQ(capture([&] { validate_options(options); return options; }).warnings, "") << text;
+    };
+    expect_off(great_alignment, small_segment);
+    expect_off(small_chunks, big_segment);
+    expect_off(small_chunks + "[pool]\nmax_size_log2 = 21\n", "max_size_log2 is neither 0 nor in [5, 20]");
+
+    // the rest of the section does not matter if both sets are off
+    const std::string off = "[pool]\nmax_size_log2 = 0\nmax_half_size_log2 = 0\nsegment_size_log2 = 99\n";
+    for (const std::string& other : {great_alignment, small_chunks}) {
+        EXPECT_EQ(parse(other + off).warnings, "");
+        EXPECT_FALSE(parse(other + off).options.pool.enabled());
+    }
+    // one set is enough
+    for (std::string key : {"max_size_log2", "max_half_size_log2"}) {
+        EXPECT_EQ(parse("[pool]\n" + key + " = 0\n").warnings, "");
+        EXPECT_TRUE(parse("[pool]\n" + key + " = 0\n").options.pool.enabled());
+    }
+}
+
 TEST(Options, LimitsAreInclusive) {
     expect_valid(
         "[allocator]\nheap_sharing = private\nmax_threads = 1048576\nsize_cutoff_log2 = 21\nmax_alignment_log2 = 21\n"
         "cache_size_log2 = 30\nmax_cached_chunk_size_log2 = 30\n"
-        "[rca]\nregion_size_log2 = 30\nmin_chunk_size_log2 = 21\nmax_chunk_size_log2 = 26\nsplits_log2 = 4\nretain = on\n",
+        "[rca]\nregion_size_log2 = 30\nmin_chunk_size_log2 = 21\nmax_chunk_size_log2 = 26\nsplits_log2 = 4\nretain = on\n"
+        "[pool]\nmax_size_log2 = 20\nmax_half_size_log2 = 20\nsegment_size_log2 = 21\n",
         [](AllocatorOptions& options) {
             options.allocator = {HeapSharing::Private, 1 << 20, 21, 21, 30, 30};
             options.rca = {30, 21, 26, 4, 12, true};
+            options.pool = {20, 20, 21};
         }
     );
     expect_valid(
         "[allocator]\nheap_sharing = private\nmax_threads = 1\nsize_cutoff_log2 = 5\nmax_alignment_log2 = 5\n"
         "cache_size_log2 = 0\nmax_cached_chunk_size_log2 = 0\n"
         "[rca]\nregion_size_log2 = " + to_text(conf_max_region_size_log2) + "\nmin_chunk_size_log2 = "
-            + to_text(conf_min_chunk_size_log2) + "\nmax_chunk_size_log2 = 21\nsplits_log2 = 0\nretain = off\n",
+            + to_text(conf_min_chunk_size_log2) + "\nmax_chunk_size_log2 = 21\nsplits_log2 = 0\nretain = off\n"
+        "[pool]\nmax_size_log2 = 5\nmax_half_size_log2 = 7\nsegment_size_log2 = 9\n",
         [](AllocatorOptions& options) {
             options.allocator = {HeapSharing::Private, 1, 5, 5, 0, 0};
             options.rca = {conf_max_region_size_log2, conf_min_chunk_size_log2, 21, 0, 12, false};
+            options.pool = {5, 7, 9}; // a segment has to be bigger than its handle
         }
     );
 }

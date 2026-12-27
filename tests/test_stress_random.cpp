@@ -18,6 +18,10 @@ namespace {
 
 INSTANTIATE_TEST_SUITE_P(Config, StressRandom, testing::ValuesIn(test_configs), [](const auto& info) { return info.param.name; });
 
+TEST_P(StressRandom, PoolsAreUsed) {
+    expect_fresh_success(GetParam().text, [] { return pools_are_used() == GetParam().pools; });
+}
+
 // A model knows all live allocations and finds every overlap immediately.
 TEST_P(StressRandom, Model) {
     expect_fresh_success(GetParam().text, [] {
@@ -85,7 +89,11 @@ namespace {
         "region_size_log2 = 22\n"
         "min_chunk_size_log2 = 14\n"
         "max_chunk_size_log2 = 21\n"
-        "splits_log2 = 1\n";
+        "splits_log2 = 1\n"
+        "[pool]\n"
+        "max_size_log2 = 12\n"
+        "max_half_size_log2 = 12\n"
+        "segment_size_log2 = 13\n";
 
     // Allocates until there is no memory.
     std::vector<Allocation> exhaust(uint64 size, uint64 alignment = 16) {
