@@ -23,7 +23,7 @@ Built and measured on 2026-12-26, **not merged**: branch `experiment/chunk-order
 Built, the variant "simple": see "segment pools", "pool allocator", "tla" and "glue" in `DESIGN.md`. Two things differ from what was designed here, both were slower
 as designed, the numbers are in "pool allocator":
 
-- there is no cache of chunks, a segment stays in its list when it becomes full or empty;
+- there is no cache of chunks (a full or empty segment stayed in its list at first, since stage 21 it leaves the list);
 - one empty segment per size is kept, not one per `PoolAllocator`.
 
 `huge` stays on arenas for now, it is going to be reconsidered, see `OPEN_QUESTIONS.md`, question 5.

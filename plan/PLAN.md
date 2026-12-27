@@ -286,3 +286,4 @@ After it the pools are merged if the owner agrees, docs are updated and final nu
 | 19-pools | done, merged: tuning + limit + word of a segment, the limit of pools is 32 KiB |
 | 16-pools-comparison | done: pools are merged. Against `master`: `small-replacement` 822 -> 82 MiB, `lifetimes` 4349 -> 80, `small-random` with 12 threads 203 -> 28 ns; `small-pipe` with 4 threads 15 -> 53 without checks, 41 -> 53 with them |
 | 20-pool-size-function | done, not merged: `experiment/pool-size-function`; the size of a pool is computed, no table, one limit `max_size_log2`. Small sizes 5 - 10 % slower, 16 - 32 KiB a third faster; clang saves fewer registers in the hot paths |
+| 21-pool-strict-lists | done, not merged: `experiment/pool-strict-lists`; a list has only partly used segments, one empty segment per size is kept outside of it. Same speed and memory, only a pair of allocate and free of a single object is 2 ns slower; without the spare it is 5 - 8 times slower |

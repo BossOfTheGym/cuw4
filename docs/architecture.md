@@ -108,9 +108,10 @@ With pools steps 3 and 4 are different. A chunk of the rca is divided into segme
                       | o . o o . | o o o o o .  | o o o o o o  |              |            o in use, . free
 ```
 
-3. The first segment in the list of the size gives its last freed piece, or the next one that was never used. A segment that has nothing
-   left leaves the list when an allocation comes across it, and comes back after the next free.
-4. If the list is empty, a segment that is not in use gets the size, from any pool of the category.
+3. The first segment in the list of the size gives its last freed piece, or the next one that was never used. Only partly used segments are in
+   a list, so the first one always has a piece. If it was the last piece the segment leaves the list, the next free brings it back.
+4. If the list is empty, the empty segment that is kept for the size is taken. If there is none, a segment that is not in use gets the size,
+   from any pool of the category.
 
 ## Batch
 
@@ -139,8 +140,8 @@ A batch has to fit into one chunk. Without diagnostics its price does not depend
    cached chunk can be limited too (`max_cached_chunk_size_log2`), by default it is not. Chunks of `[rca_huge]` have a
    separate cache with the same rule.
    In a pool the piece goes back to its segment. An empty segment can get any other size, a pool without used segments gives its
-   chunk to the same cache. One empty segment of every size stays in its list, so that nothing goes back and forth
-   when a thread allocates and frees by turns. Other sizes get it when there is no memory for a new chunk.
+   chunk to the same cache. One empty segment of every size is kept outside of the list, so that a thread that
+   allocates and frees by turns does not start a new segment every time. Other sizes get it when there is no memory for a new chunk.
 4. If the owner is another tla, the memory is retired.
 
 ```

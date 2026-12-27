@@ -435,9 +435,9 @@ SegmentPool* take_idle();                                                 // giv
 ```
 
 - Lists: segments of every size, segment pools that are not full. What comes back is put to the head, the head is used. No order (variant "simple").
-- A full segment stays in its list until an allocation comes across it. A free puts it to the head if it is not in the list.
-- One empty segment of every size is kept (`IdleSegment`): it stays in the list too, at the end, and counts as used in its pool. Any other one returns to its pool at once.
-- Allocate: first segment of the list that is not full -> free segment of the first pool that has a suitable one.
+- A segment is in the list of its size if and only if `0 < num_used < capacity`. The allocation that takes the last chunk erases it, a free into a full segment puts it to the head.
+- One empty segment of every size is kept outside of the list (`IdleSegment`), it counts as used in its pool. Any other one returns to its pool at once.
+- Allocate: first segment of the list -> the kept one -> free segment of the first pool that has a suitable one.
 - If the tla cannot get a new chunk of the rca it takes the idle segments back with `take_idle`, then they can get any size.
 - A reclaim works on one segment pool and releases it at most once, after its last segment.
 
@@ -621,6 +621,36 @@ The owner did not want a table: the size is computed by `PoolSize::at_least`, bo
 - clang saved six registers and had a stack protector in both hot paths, because rare calls return into them. With `CUW4_RARE_CALL` (`preserve_most`) there
   is no protector and three and five registers are left: 12.2 -> 11.2 ns for a pair, `small-lifo` 22.3 -> 20.5. This is in the column of the function only, without it the
   function costs clang 1 - 3 ns, more than gcc. gcc does not need it. clang is still 1 - 13 % slower than gcc.
+
+### strict lists of segments (stage 21)
+
+The owner wanted strict lists: a segment is in the list of its size if and only if it is partly used. Before, a full segment stayed in the list until an allocation came across it, and one
+empty segment stayed at the end. Two steps, both are in the history: no spare empty segment at all, then one per size outside of the list. The second one is kept.
+
+Medians of 5 runs, each from its own copy of the library, gcc, no checks, ns / instructions per object. 100 B is a pair of allocate and free, `scripts/compare/fixed.cpp`. The machine was
+96 - 99 % idle. "Tail" is the second step, but a segment that is not full anymore goes to the end of the list.
+
+| scenario, threads | before | no spare | spare | spare, tail | gperftools |
+| --- | --- | --- | --- | --- | --- |
+| 100 B, 1 | 10.2 / 201 | 85.0 / 1373 | 12.3 / 226 | 11.9 / 226 | 3.8 / 73 |
+| `small-pair`, 1 | 19.3 / 270 | 92.4 / 1442 | 21.3 / 295 | 21.6 / 295 | 12.8 / 154 |
+| `small-lifo`, 1 | 19.0 / 244 | 19.5 / 252 | 18.6 / 246 | 18.6 / 246 | 12.2 / 135 |
+| `small-random`, 1 | 26.1 / 254 | 26.6 / 254 | 26.7 / 255 | 24.6 / 251 | 16.5 / 141 |
+| `moderate-random`, 1 | 78.8 / 593 | 82.6 / 590 | 79.6 / 592 | 76.4 / 585 | 70.3 / 479 |
+| `mixed-random`, 1 | 92.1 / 285 | 92.7 / 283 | 92.6 / 285 | 91.4 / 281 | 46.2 / 163 |
+| `small-pair`, 12 | 21.1 | 96.9 | 22.9 | 22.8 | 34.0 |
+| `small-lifo`, 12 | 20.4 | 21.2 | 20.3 | 20.3 | 41.0 |
+| `small-random`, 12 | 29.6 | 29.9 | 29.9 | 28.3 | 34.7 |
+| `small-exchange`, 4 | 57.4 | 58.4 | 57.2 | 57.4 | 29.0 |
+| `small-replacement` 64 MiB, peak, MiB | 82 | 80 | 82 | 82 | 72 |
+| `shrink` 96 MiB, after trim, MiB | 30 | 30 | 30 | 110 | 84 |
+
+- The hot path did not become shorter. The check "is there a chunk" after `take` is gone, but every allocation has to check if it took the last one. In a lazy list both questions have one answer.
+- Without a spare a thread with one object of a size starts and releases a segment every time. If it was the only one, the whole segment pool is given back and created again as well.
+- With a spare, only pairs at the border are slower, by 25 instructions, 2 ns: the segment goes into the list and out of it. This is inlined into `cuw4_alloc` and `cuw4_free`, with calls it was
+  84 instructions and 5 ns.
+- A segment that is not full anymore goes to the head. The tail is about 5 % faster in `small-random`, segments collect more free chunks before they are used again. But the live
+  objects stay spread over all segments: after `shrink` 108 MiB are left instead of 28 (3 seeds).
 
 ### words of pools after stage 17
 
