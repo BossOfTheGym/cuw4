@@ -131,8 +131,16 @@ namespace {
     };
 
     // Makes commit and decommit of private memory fail: there is no mapping. The range is reserved again by the destructor.
+    // tsan maps blocks of 256 KiB for itself at any moment. A page on each side, if there is nothing yet, keeps the hole from being a part
+    // of a bigger one where such a block fits.
     struct UnmappedRange {
         explicit UnmappedRange(Memory memory) : memory{memory} {
+            const uint64 page = vmem_page_size();
+            for (void* ptr : {(void*)((char*)memory.ptr - page), (void*)((char*)memory.ptr + memory.size)}) {
+                if (mmap(ptr, page, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) == ptr) {
+                    guards.push_back(ptr);
+                }
+            }
             EXPECT_EQ(munmap(memory.ptr, memory.size), 0);
         }
 
@@ -141,9 +149,13 @@ namespace {
         ~UnmappedRange() {
             int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE;
             EXPECT_EQ(mmap(memory.ptr, memory.size, PROT_NONE, flags, -1, 0), memory.ptr);
+            for (void* ptr : guards) {
+                EXPECT_EQ(munmap(ptr, vmem_page_size()), 0);
+            }
         }
 
         Memory memory;
+        std::vector<void*> guards;
     };
 
     uint64 num_resident_pages(Memory memory) {
@@ -549,8 +561,6 @@ TEST_P(RcaTest, Stats) {
 // shared memory is not committed explicitly, so only private one can fail
 TEST(Rca, CommitFailure) {
     TestRca rca{small_config(), all_diagnostics, Private};
-    // malloc of tsan maps memory for every new size, it must not get into the hole
-    EXPECT_EQ(rca.count_available(1), 16u);
     // memory of chunks, then only their shadows
     for (Memory memory : {Memory{rca.config.regions.ptr, 1 << 17}, Memory{rca.config.shadow.ptr, 32 * vmem_page_size()}}) {
         {
