@@ -530,7 +530,7 @@ What did not help:
 
 ### limit of pools (stage 17)
 
-`max_size_log2` and `max_half_size_log2` were 12, now 14. The same library with different configs, L is the value of both limits, S is `segment_size_log2`.
+`max_size_log2` and `max_half_size_log2` were 12, then 14, and 15 after the final comparison, see the end of this section. The same library with different configs, L is the value of both limits, S is `segment_size_log2`.
 
 Peak of memory in MiB, 64 MiB of live objects, one thread, medians of 5 seeds (2 for arenas), transparent huge pages are on. Without them everything is 3 - 18 MiB less.
 
@@ -587,6 +587,15 @@ objects up to 256 KiB it is the same for limits 12 ... 18 (10 MiB with one threa
 `moderate-random` with one thread, L 14: 680 -> 611 instructions, 93 -> 84 ns. `small-*`: 3 instructions more, the same time. If every lookup compares the alignment with its
 limit, small sizes lose 9 instructions, 1 - 4 %.
 
+The final comparison (2026-12-27, all scenarios, medians of 7 runs) had 14 and 15. 15 is the default now, the owner decided. 14 / 15:
+
+- `mixed-replacement` 294 / 270 MiB, `waves` 154 / 150.
+- ns: `mixed-random` 94.5 / 91.8 with one thread, 158 / 150 with 4, 347 / 320 with 12; `medium-random` 1059 / 957 with 12.
+- Slower: `medium-lifo` 71 / 77 and `medium-fifo` 71 / 77 with one thread, `mixed-pipe` 45 / 49 with 12.
+- `small-*`, `tiny-*` and `moderate-*` are the same.
+
+`PoolSizeTable` still covers 16 KiB, this is what was measured. Requests above it take the slower lookup.
+
 ### words of pools after stage 17
 
 What threads that free into one segment wait for, `perf` of `small-fan-out` (`perf-logs/17-pools-split-retire`): with 12 threads the line of the word of the segment takes a third of
@@ -639,10 +648,10 @@ the smallest chunk size of the enabled rcas.
 | `[reclaim]` | `retired_period` (256), `dead_period` (1024), `max_arenas_per_reclaim` (64) |
 | `[rca]` | `region_size_log2` (36), `min_chunk_size_log2` (21), `max_chunk_size_log2` (26), `splits_log2` (4), `retain` (off) |
 | `[rca_huge]` | `enabled` (off), `page_size_log2` (30), `region_size_log2` (36), `min_chunk_size_log2` (30), `max_chunk_size_log2` (30), `splits_log2` (0), `retain` (on) |
-| `[pool]` | `max_size_log2` (14), `max_half_size_log2` (14), `segment_size_log2` (18) |
+| `[pool]` | `max_size_log2` (15), `max_half_size_log2` (15), `segment_size_log2` (18) |
 | `[diagnostics]` | `alloc_shadow` (off), `chunk_shadow` (off) |
 
-`[pool]`: a limit is a power of two that sizes of the set do not exceed, so 14 is up to 16 KiB and up to 12 KiB. 0 turns the set off, both zeros turn pools off.
+`[pool]`: a limit is a power of two that sizes of the set do not exceed, so 15 is up to 32 KiB and up to 24 KiB. 0 turns the set off, both zeros turn pools off.
 A segment is not less than the greatest size and `max_alignment_log2`, not greater than the smallest chunk of `[rca]`, and every chunk has a segment for every size.
 The section depends on two others, so its defaults may not fit them (chunks of `[rca]` less than 256 KiB, alignment above it). Then pools are
 turned off with a warning.

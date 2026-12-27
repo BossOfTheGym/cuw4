@@ -100,9 +100,9 @@ TEST(PoolSize, FindWithAllLimits) {
 }
 
 TEST(PoolSize, FindEverySize) {
-    for (const PoolConfig& config : {PoolConfig{12, 12, 18}, {14, 14, 18}, {12, 0, 18}, {0, 12, 18}, {10, 14, 18}, {14, 10, 18}}) {
+    for (const PoolConfig& config : {PoolConfig{12, 12, 18}, {14, 14, 18}, {15, 15, 18}, {12, 0, 18}, {0, 12, 18}, {10, 14, 18}, {14, 10, 18}}) {
         for (uint32 alignment_log2 = 0; alignment_log2 <= 15; alignment_log2++) {
-            for (uint64 size = 1; size <= (1 << 14) + 1; size++) {
+            for (uint64 size = 1; size <= (1 << 15) + 1; size++) {
                 ASSERT_NO_FATAL_FAILURE(expect_same(config, size, intpow2<uint64>(alignment_log2)));
             }
         }
@@ -130,7 +130,7 @@ TEST(PoolSize, MaxSize) {
 
 // The table never disagrees with the definition. What it does not know is only what it is not supposed to know.
 TEST(PoolSize, Table) {
-    for (const PoolConfig& config : {PoolConfig{12, 12, 18}, {14, 14, 18}, {12, 0, 18}, {0, 12, 18}, {10, 14, 18}, {14, 10, 18}, {5, 7, 18}, {}}) {
+    for (const PoolConfig& config : {PoolConfig{12, 12, 18}, {14, 14, 18}, {12, 0, 18}, {0, 12, 18}, {10, 14, 18}, {14, 10, 18}, {15, 15, 18}, {5, 7, 18}, {}}) {
         for (uint64 max_alignment : {32, 256, 4096, 8192}) {
             const PoolSizeTable table = PoolSizeTable::create(config, max_alignment);
             for (uint32 alignment_log2 = 0; alignment_log2 <= 15; alignment_log2++) {
@@ -155,7 +155,7 @@ TEST(PoolSize, Table) {
     }
 }
 
-// The hot path of the default config: every request that pools have a size for. The alignment has a limit that is less than the sizes.
+// The hot path: every request up to the size of the table that pools have a size for. The alignment has a limit that is less than the sizes.
 TEST(PoolSize, TableIsComplete) {
     for (const PoolConfig& config : {PoolConfig{12, 12, 18}, {14, 14, 18}}) {
         const PoolSizeTable table = PoolSizeTable::create(config, 4096);

@@ -13,7 +13,7 @@ Numbers are from `docs/benchmarks.md`.
 | 6 | static library in C-only CMake projects | does not link | keep |
 | 7 | `fetch_add` in `retire_data` | **done** for arenas | none |
 | 8 | smaller chunks by default | 2 - 64 MiB | decide after the pools |
-| 9 | limit of pools | 16 KiB | 256 KiB if programs with big objects of random lifetimes matter more than those that free in reverse order |
+| 9 | limit of pools | **decided: 32 KiB** | 256 KiB if programs with big objects of random lifetimes matter more than those that free in reverse order |
 
 ## 1. Reuse of arenas
 
@@ -92,6 +92,8 @@ the owner could release it. The contract of `core/retire_reclaim.hpp` changes fo
 not measured. Pools change the picture, and the smallest chunk must not be less than a segment.
 
 ## 9. Limit of pools
+
+The owner decided on 32 KiB (15) after the final comparison, see "limit of pools" in `DESIGN.md`. Below is what was known before it.
 
 16 KiB solves objects of 1 - 16 KiB: 398 -> 84 MiB of memory, 3000 -> 135 ns with 12 threads. If objects of up to 256 KiB die in random order it hardly helps:
 `mixed-replacement` 316 -> 296 MiB, glibc 81. With `max_size_log2 = 18` and `max_half_size_log2 = 18` it takes 112 MiB, and `medium-random` with 12 threads 182 ns instead of 1161.

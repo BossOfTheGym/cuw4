@@ -77,9 +77,9 @@ Every category has two arena allocators. `small` serves requests whose size and 
 (`size_cutoff_log2`), `large` serves the rest. They differ in their stores: `small` has a plain list and tries a few
 arenas, `large` sorts arenas by the space that is left.
 
-`general` and `long term` also have a pool allocator. It takes the requests that one of its sizes is suitable for, up to 16 KiB by default. This
-is also the limit of `small` arenas, so in these two categories they get only batches. The sizes are powers of two from 32 and half-steps from
-96 (96, 192, ... 12288), the section `[pool]` of the config limits them and can turn pools off. Allocations of `short term` do not live long enough to hold
+`general` and `long term` also have a pool allocator. It takes the requests that one of its sizes is suitable for, up to 32 KiB by default. This
+is above the limit of `small` arenas, so in these two categories they get only batches. The sizes are powers of two from 32 and half-steps from
+96 (96, 192, ... 24576), the section `[pool]` of the config limits them and can turn pools off. Allocations of `short term` do not live long enough to hold
 an arena, so arenas are better for them: they are faster and do not round sizes up.
 
 There are two rcas. The main one serves all categories except `huge`. The second one, `rca_huge`, is off by default and
@@ -162,7 +162,7 @@ A thread reclaims every 256 of its operations (`retired_period`) and when it nee
 ## What this design costs
 
 - Memory inside of an arena is not reused piece by piece. One live allocation keeps the whole chunk, so allocations with
-  different lifetimes should go to different categories. This concerns everything above 16 KiB, batches and the category `short term`.
+  different lifetimes should go to different categories. This concerns everything above 32 KiB, batches and the category `short term`.
 - Pools reuse every piece, but round sizes up, by 18 % on average. An allocation from a pool costs more instructions than one from an arena.
   One live allocation keeps its segment for one size and keeps the chunk from the system.
 - What other threads free into pools is linked through the freed memory itself, so the thread that frees writes to it, and the owner reads it from the cache of

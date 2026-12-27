@@ -159,7 +159,7 @@ benchmarks is in `benchmarks/`.
 - **`mlockall`.** With `MCL_FUTURE` the reserved range counts against `RLIMIT_MEMLOCK`, so the first allocation may
   fail. Locked memory is not returned to the system. A shared heap is locked as a whole, with all its unused memory,
   unless `MCL_ONFAULT` is set.
-- **Much more memory is held than is in use** if objects bigger than 16 KiB die in random order: one live object holds its whole
+- **Much more memory is held than is in use** if objects bigger than 32 KiB die in random order: one live object holds its whole
   chunk, and the program does not scale to many threads. Smaller ones are in pools, which reuse the memory of every single object, except for
   short-term allocations and batches. See the numbers in [benchmarks](docs/benchmarks.md).
 - **Memory comes back only when threads work.** A thread keeps free chunks for itself, up to 64 MiB by default or as

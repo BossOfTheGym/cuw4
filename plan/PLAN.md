@@ -283,5 +283,5 @@ After it the pools are merged if the owner agrees, docs are updated and final nu
 | 17-pools-limit | done, not merged: `experiment/pools-limit`, the limit is 16 KiB; 256 KiB is a question for the owner |
 | 17-pools-split-retire | done, not merged: `experiment/pools-split-retire`; one word per segment stays, but apart from what every free reads: `small-fan-out` 272 -> 202 ns with 12 threads, 54 -> 46 with 4. Several words (slots) are in the history: 161 with 12, everything else 1 - 5 % slower |
 | 18-arena-retire-line | done, merged: the retire word of an arena in its own cacheline, a handle takes 192 bytes; `small-fan-out` 58 -> 40 ns with 4 threads, 196 -> 129 with 12, `small-exchange` 217 -> 168; one thread and a single freeing thread are the same |
-| 19-pools | done, not merged: `experiment/pools`, tuning + limit + word of a segment + `master`, all 8 configs pass; the branch for 16-pools-comparison |
-| 16-pools-comparison | not started, after 19 |
+| 19-pools | done, merged: tuning + limit + word of a segment, the limit of pools is 32 KiB |
+| 16-pools-comparison | done: pools are merged. Against `master`: `small-replacement` 822 -> 82 MiB, `lifetimes` 4349 -> 80, `small-random` with 12 threads 203 -> 28 ns; `small-pipe` with 4 threads 15 -> 53 without checks, 41 -> 53 with them |

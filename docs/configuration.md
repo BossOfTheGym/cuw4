@@ -49,7 +49,7 @@ cuw4: warning: options: section [allocator] is replaced by its defaults: max_thr
 | less memory kept by threads | `[allocator] cache_size_log2`, zero turns the cache off, see [benchmarks](benchmarks.md) for the price |
 | big chunks not kept by threads | `[allocator] max_cached_chunk_size_log2` |
 | memory freed by other threads comes back sooner | `[reclaim] retired_period` |
-| less memory if objects of 16 - 256 KiB die in random order | `[pool] max_size_log2 = 18`, `max_half_size_log2 = 18`, see [below](#limit-of-pools) |
+| less memory if objects of 32 - 256 KiB die in random order | `[pool] max_size_log2 = 18`, `max_half_size_log2 = 18`, see [below](#limit-of-pools) |
 | no pools, everything is in arenas | `[pool] max_size_log2 = 0`, `max_half_size_log2 = 0` |
 | find an error in the program | `[diagnostics]`, see [diagnostics](diagnostics.md) |
 
@@ -59,10 +59,10 @@ least one chunk of the greatest size per split: `region_size_log2` is at least `
 ## Limit of pools
 
 Memory of a single object is reused only in pools. An arena is reused when everything in it is freed, so objects of random lifetimes hold
-several times more memory than is in use. By default pools take everything up to 16 KiB. A higher limit helps if bigger objects die in random order.
+several times more memory than is in use. By default pools take everything up to 32 KiB, both limits are 15. A higher limit helps if bigger objects die in random order.
 MiB of resident memory for 64 MiB of objects, one thread:
 
-| `max_size_log2`, `max_half_size_log2` | 12 | 13 | 14 | 16 | 17 | 18 | glibc |
+| `max_size_log2`, `max_half_size_log2` (15 was not measured here) | 12 | 13 | 14 | 16 | 17 | 18 | glibc |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | objects of 1 - 16 KiB | 398 | 280 | 84 | 84 | 86 | 86 | 67 |
 | objects of 16 B - 256 KiB | 316 | 310 | 296 | 238 | 186 | 112 | 81 |

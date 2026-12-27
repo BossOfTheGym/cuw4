@@ -113,8 +113,8 @@ namespace {
         "rca_huge/max_chunk_size_log2 = 30",
         "rca_huge/splits_log2 = 0",
         "rca_huge/retain = on",
-        "pool/max_size_log2 = 14",
-        "pool/max_half_size_log2 = 14",
+        "pool/max_size_log2 = 15",
+        "pool/max_half_size_log2 = 15",
         "pool/segment_size_log2 = 18",
         "diagnostics/alloc_shadow = off",
         "diagnostics/chunk_shadow = off",
@@ -318,7 +318,7 @@ TEST(Options, InvalidPoolSection) {
     expect_replaced("segment_size_log2 = 31", "segment_size_log2 is greater than 30");
     expect_replaced("segment_size_log2 = " + huge_value, "segment_size_log2 is greater than 30");
     expect_replaced("max_size_log2 = 15\nsegment_size_log2 = 14", "segment_size_log2 is less than max_size_log2");
-    expect_replaced("max_half_size_log2 = 15\nsegment_size_log2 = 14", "segment_size_log2 is less than max_half_size_log2");
+    expect_replaced("max_size_log2 = 14\nmax_half_size_log2 = 15\nsegment_size_log2 = 14", "segment_size_log2 is less than max_half_size_log2");
     expect_replaced(
         "max_size_log2 = 10\nmax_half_size_log2 = 0\nsegment_size_log2 = 11",
         "segment_size_log2 is less than max_alignment_log2 of [allocator]"
