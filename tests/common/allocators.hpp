@@ -97,7 +97,7 @@ namespace cuw4 {
                 view.deallocate(ptr, size, alignment);
             } else if (handle->header.owner() != view.tla) {
                 TlaMemoryView::deallocate_remote(view, handle, ptr, size, alignment);
-            } else if (!view.deallocate_to_pools(handle, ptr, size, alignment)) {
+            } else if (!view.deallocate_to_pools(handle, ArenaType::from_raw(handle->header.type()), ptr, size, alignment)) {
                 view.deallocate_own(handle, ptr, size, alignment);
             }
             TlaRegistryView{view.allocator}.maintain(view.tla);

@@ -49,9 +49,9 @@ namespace cuw4 {
         // Hot paths of the two functions above: a small request that a segment of the tla has a chunk for, a free into a segment pool of the tla.
         // nullptr or false: nothing has been done, call the function above. An allocation gets the size from AllocatorLimits::pool_size, it
         // must not be empty. The category must use pools and the alignment must be valid.
-        // A free is the same as deallocate_own, see below.
+        // A free is the same as deallocate_own, see below. The type is the one in the header: the caller has just read it to find the owner.
         [[nodiscard]] void* allocate_from_pools(ArenaCategory category, uint64 size, PoolSize pool_size);
-        [[nodiscard]] bool deallocate_to_pools(ChunkHandle* handle, void* ptr, uint64 size, uint64 alignment);
+        [[nodiscard]] bool deallocate_to_pools(ChunkHandle* handle, ArenaType type, void* ptr, uint64 size, uint64 alignment);
 
         // Parts of deallocate, so that nothing is done twice after the hot path.
         // Handle of the chunk the pointer belongs to if it is a chunk of the main rca, otherwise nullptr.

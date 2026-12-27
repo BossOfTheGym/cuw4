@@ -149,13 +149,14 @@ void cuw4_free(void* ptr, uint64_t size, uint64_t alignment) {
         deallocate_any(ptr, size, alignment);
         return;
     }
-    if (handle->header.owner() != tla) {
+    const ChunkHeader header = handle->header;
+    if (header.owner() != tla) {
         deallocate_remote(handle, ptr, size, alignment);
         return;
     }
     {
         TlaOperationScope scope{tla};
-        if (view.deallocate_to_pools(handle, ptr, size, alignment)) [[likely]] {
+        if (view.deallocate_to_pools(handle, ArenaType::from_raw(header.type()), ptr, size, alignment)) [[likely]] {
             TlaRegistryView{view.allocator}.maintain(tla);
             return;
         }
