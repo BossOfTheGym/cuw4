@@ -141,10 +141,11 @@ namespace cuw4 {
     [[gnu::always_inline]] inline bool TlaMemoryView::deallocate_to_pools(ChunkHandle* handle, void* ptr, uint64 size, uint64 alignment) {
         CUW4_ASSERT(is_alignment(alignment) && is_aligned(ptr, alignment), "invalid free: pointer is not aligned");
         const ArenaType type = ArenaType::from_raw(handle->header.type());
-        const PoolSize pool_size = allocator->limits.pool_sizes.find(size, alignment);
-        if (type.kind != ArenaKind::Pool || !pool_size) [[unlikely]] {
+        const uint64 full = full_size(size, alignment);
+        if (type.kind != ArenaKind::Pool || !allocator->limits.fits_pools(full)) [[unlikely]] {
             return false;
         }
+        const PoolSize pool_size = PoolSize::at_least(full);
         SegmentPool* released = pools_(type.category).deallocate((SegmentPool*)handle, ptr, size, pool_size);
         if (released) [[unlikely]] {
             release_chunk_(*this, SegmentPoolView{released}.memory());

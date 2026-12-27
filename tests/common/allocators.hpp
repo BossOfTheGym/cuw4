@@ -38,7 +38,7 @@ namespace cuw4 {
                 .retain = true,
             },
         };
-        options.pool = {.max_size_log2 = 12, .max_half_size_log2 = 12, .segment_size_log2 = 13};
+        options.pool = {.max_size_log2 = 12, .segment_size_log2 = 13};
         options.diagnostics = {.alloc_shadow = false, .chunk_shadow = false};
         return options;
     }
@@ -69,8 +69,10 @@ namespace cuw4 {
         void* allocate(uint64 size, uint64 alignment = 16, ArenaCategory category = ArenaCategory::General) {
             CUW4_CHECK(view.tla, "a thread without a tla cannot allocate");
             TlaOperationScope scope{view.tla};
-            const PoolSize pool_size = view.allocator->limits.pool_sizes.find(size, alignment);
-            void* ptr = pool_size && is_alignment(alignment) && uses_pools(category) ? view.allocate_from_pools(category, size, pool_size) : nullptr;
+            const AllocatorLimits& limits = view.allocator->limits;
+            const PoolSize pool_size = limits.pool_size(category, size, alignment);
+            const bool usual = pool_size && alignment <= limits.max_alignment && is_alignment(alignment);
+            void* ptr = usual ? view.allocate_from_pools(category, size, pool_size) : nullptr;
             if (!ptr) {
                 ptr = view.allocate(category, size, alignment);
             }

@@ -38,7 +38,6 @@ namespace {
         "splits_log2 = 3\n"
         "[pool]\n"
         "max_size_log2 = 12\n"
-        "max_half_size_log2 = 12\n"
         "segment_size_log2 = 13\n"
         CUW4_TEST_SMALL_HUGE
         "[reclaim]\n"

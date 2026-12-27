@@ -67,12 +67,12 @@ namespace cuw4 {
     }
 
     inline PoolSize AllocatorLimits::pool_size(ArenaCategory category, uint64 size, uint64 alignment) const {
-        return uses_pools(category) && size <= max_pool_size ? pool.find(size, alignment) : PoolSize{};
+        return uses_pools(category) ? pool_size(size, alignment) : PoolSize{};
     }
 
     inline PoolSize AllocatorLimits::pool_size(uint64 size, uint64 alignment) const {
-        const PoolSize pool_size = pool_sizes.find(size, alignment);
-        return pool_size ? pool_size : pool.find(size, alignment);
+        const uint64 full = full_size(size, alignment);
+        return fits_pools(full) ? PoolSize::at_least(full) : PoolSize{};
     }
 
     inline BatchLayout AllocatorLimits::batch_layout(ArenaCategory category, uint64 count, uint64 size, uint64 alignment) const {
@@ -126,9 +126,8 @@ namespace cuw4 {
 
         allocator->limits.size_cutoff = intpow2(valid_options.allocator.size_cutoff_log2);
         allocator->limits.max_alignment = intpow2(valid_options.allocator.max_alignment_log2);
-        allocator->limits.pool = valid_options.pool;
         allocator->limits.max_pool_size = valid_options.pool.max_size();
-        allocator->limits.pool_sizes = PoolSizeTable::create(valid_options.pool, allocator->limits.max_alignment);
+        allocator->limits.pool = valid_options.pool;
         for (uint32 i = 0; i < num_arena_categories; i++) {
             RegionChunkAllocatorView rca = view.rca(rca_kind((ArenaCategory)i));
             allocator->limits.max_alloc_size[i] = rca ? rca.max_chunk_size() : 0;

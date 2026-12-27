@@ -92,7 +92,6 @@ namespace {
         "splits_log2 = 1\n"
         "[pool]\n"
         "max_size_log2 = 12\n"
-        "max_half_size_log2 = 12\n"
         "segment_size_log2 = 13\n";
 
     // Allocates until there is no memory.

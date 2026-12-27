@@ -12,8 +12,8 @@
 using namespace cuw4;
 
 namespace {
-    constexpr PoolSize size_96 = PoolSize::create(5, true);
-    constexpr PoolSize size_64 = PoolSize::create(6, false);
+    constexpr PoolSize size_96 = PoolSize::half_step(5);
+    constexpr PoolSize size_64 = PoolSize::power(6);
 
     // enough to get numbers, there is no memory at the address
     SegmentRange range_of(PoolSize size, uint64 segment_size) {
@@ -244,7 +244,7 @@ TEST(SegmentChunkPoolDeathTest, InvalidFreeWithoutShadow) {
     EXPECT_DEATH(free(segment.chunk(4)), no_allocation); // was never used
     EXPECT_DEATH(free(segment.chunk(41)), no_allocation);
     EXPECT_DEATH(free(segment.chunk(42)), no_allocation); // the rest of the segment
-    for (PoolSize size : {size_64, PoolSize::create(5, false), PoolSize::create(7, false), PoolSize::create(6, true), PoolSize{}}) {
+    for (PoolSize size : {size_64, PoolSize::power(5), PoolSize::power(7), PoolSize::half_step(6), PoolSize{}}) {
         EXPECT_DEATH(free(ptr, size), "invalid free: memory was allocated with another size or alignment");
     }
     free(ptr);

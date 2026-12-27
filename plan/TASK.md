@@ -58,8 +58,8 @@ The rule "metadata is separate from memory" is given up for pools: handles of se
   second one is private to the owner) are at the beginning of the chunk, the number of a handle is the number of its segment. A segment that is
   completely taken by handles is not used, a segment that is taken partly is used if at least one chunk fits.
 - Max alignment does not exceed the size of a segment.
-- Sizes are powers of two and half-steps (3/4 of a power of two). These are two separate sets, up to 16 sizes in each, the limit of each
-  is set in the config separately. An allocation goes to the smaller one of its two bins.
+- Sizes are powers of two and half-steps (3/4 of a power of two). These are two separate lists, at first each had a limit of
+  its own in the config, now there is one limit for both (stage 20). An allocation goes to the smaller one of its two bins.
 - An empty segment can be used for another size. Segments never move between chunks of the rca. Full segments are in no list.
 - At most one freed allocation and at most one empty segment are cached. What other threads have freed is never cached.
 - Two variants are built in separate branches and compared, the owner chooses:

@@ -106,7 +106,6 @@ namespace cuw4 {
     inline constexpr bool conf_default_rca_huge_retain = CUW4_RCA_HUGE_RETAIN;
 
     inline constexpr uint64 conf_default_pool_max_size_log2 = CUW4_POOL_MAX_SIZE_LOG2;
-    inline constexpr uint64 conf_default_pool_max_half_size_log2 = CUW4_POOL_MAX_HALF_SIZE_LOG2;
     inline constexpr uint64 conf_default_pool_segment_size_log2 = CUW4_POOL_SEGMENT_SIZE_LOG2;
 
     inline constexpr bool conf_default_diagnostics_alloc_shadow = CUW4_DIAGNOSTICS_ALLOC_SHADOW;

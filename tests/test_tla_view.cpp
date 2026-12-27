@@ -322,7 +322,6 @@ TEST_P(TlaView, CutoffSelectsArenas) {
 TEST_P(TlaView, CutoffAbovePools) {
     AllocatorOptions options = TlaView::options();
     options.pool.max_size_log2 = GetParam().pools ? 9 : 0;
-    options.pool.max_half_size_log2 = 0;
     TestAllocator test{options};
     TlaUser user = test.user();
     EXPECT_EQ(arena_type(test.view, user.allocate(512, 512)).kind, GetParam().pools ? ArenaKind::Pool : ArenaKind::Small);
@@ -1045,7 +1044,7 @@ TEST(TlaViewDiagnostics, RecordsOfPreviousUsers) {
                     allocated.push_back(ptr);
                 }
                 // all powers of two of these sizes divide a segment, so only the handles are lost
-                const PoolSize pool_size = test.view.allocator->limits.pool.find(size, 16);
+                const PoolSize pool_size = test.view.allocator->limits.pool_size(size, 16);
                 const uint64 num_handles = max_chunk >> options.pool.segment_size_log2;
                 ASSERT_EQ(!!pool_size, config.pools && size <= 100);
                 if (pool_size) {

@@ -1,6 +1,8 @@
 #include "cuw4/alloc/allocator.hpp"
 
 #include <cstring>
+#include <initializer_list>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -46,10 +48,16 @@ TEST(AllocatorLimits, PoolSize) {
     TestAllocator test{options};
     const AllocatorLimits& limits = test.view.allocator->limits;
     for (ArenaCategory category : {ArenaCategory::General, ArenaCategory::LongTerm}) {
-        EXPECT_EQ(limits.pool_size(category, 100, 16), PoolSize::create(7, false));
-        EXPECT_EQ(limits.pool_size(category, 100, 32), PoolSize::create(7, false));
-        EXPECT_EQ(limits.pool_size(category, 4096, 4096), PoolSize::create(12, false));
+        EXPECT_EQ(limits.pool_size(category, 100, 16), PoolSize::power(7));
+        EXPECT_EQ(limits.pool_size(category, 100, 32), PoolSize::power(7));
+        EXPECT_EQ(limits.pool_size(category, 4096, 4096), PoolSize::power(12));
         EXPECT_FALSE(limits.pool_size(category, 4097, 16));
+    }
+    // the hot path asks before anything is checked
+    for (auto [size, alignment] : std::initializer_list<std::pair<uint64, uint64>>{
+        {0, 16}, {100, 0}, {0, 0}, {4097, 16}, {16, 8192}, {16, uint64{1} << 63}, {~uint64{}, 16}, {~uint64{} - 100, 4096}, {uint64{1} << 63, 32},
+    }) {
+        EXPECT_FALSE(limits.pool_size(size, alignment)) << size << " " << alignment;
     }
     EXPECT_FALSE(limits.pool_size(ArenaCategory::ShortTerm, 100, 16));
     EXPECT_FALSE(limits.pool_size(ArenaCategory::Huge, 100, 16));

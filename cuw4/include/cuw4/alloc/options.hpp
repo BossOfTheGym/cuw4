@@ -65,7 +65,6 @@ namespace cuw4 {
         HugeRcaOptions rca_huge;
         PoolConfig pool{
             .max_size_log2 = conf_default_pool_max_size_log2,
-            .max_half_size_log2 = conf_default_pool_max_half_size_log2,
             .segment_size_log2 = conf_default_pool_segment_size_log2,
         };
         // [diagnostics]

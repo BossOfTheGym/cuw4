@@ -40,7 +40,6 @@ namespace cuw4 {
         visit("rca_huge", "retain", options.rca_huge.config.retain);
 
         visit("pool", "max_size_log2", options.pool.max_size_log2);
-        visit("pool", "max_half_size_log2", options.pool.max_half_size_log2);
         visit("pool", "segment_size_log2", options.pool.segment_size_log2);
 
         visit("diagnostics", "alloc_shadow", options.diagnostics.alloc_shadow);

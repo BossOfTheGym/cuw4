@@ -41,8 +41,7 @@ namespace {
 
     constexpr const char* no_pools_config =
         "[pool]\n"
-        "max_size_log2 = 0\n"
-        "max_half_size_log2 = 0\n";
+        "max_size_log2 = 0\n";
 }
 
 TEST(Api, AnySizeAndAlignment) {
@@ -100,6 +99,17 @@ TEST(Api, RequestsOutOfLimits) {
             EXPECT_EQ(cuw4_alloc_long_term(size, alignment), nullptr) << size << " " << alignment;
         }
         cuw4_free(ptr, size, 16);
+    }
+    // pools have such sizes, but the alignment is not allowed
+    for (uint64 alignment = cuw4_max_alignment() * 2; alignment; alignment *= 2) {
+        for (uint64 size : {0, 1, 100, 8192, 20000}) {
+            EXPECT_EQ(cuw4_alloc(size, alignment), nullptr) << size << " " << alignment;
+        }
+    }
+    for (uint64 size : {~uint64{} - 31, ~uint64{} - 4096, uint64{1} << 63}) {
+        for (uint64 alignment : {uint64{1}, uint64{32}, cuw4_max_alignment()}) {
+            EXPECT_EQ(cuw4_alloc(size, alignment), nullptr) << size << " " << alignment;
+        }
     }
     EXPECT_EQ(cuw4_alloc(16, 0), nullptr);
     EXPECT_EQ(cuw4_alloc(16, 48), nullptr);

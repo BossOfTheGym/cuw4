@@ -44,11 +44,12 @@ namespace {
         ThreadLocalAllocator* tla = thread_state.tla;
         if (uses_pools(category) && tla) [[likely]] {
             TlaMemoryView view{current_allocator(), tla};
-            // what the table knows is within the limits, except for an alignment that is not a power of two
-            const PoolSize pool_size = view.allocator->limits.pool_sizes.find(size, alignment);
-            if (pool_size && is_alignment(alignment)) [[likely]] {
+            // a size that fits is allowed, zero does not fit
+            const AllocatorLimits& limits = view.allocator->limits;
+            const uint64 full = full_size(size, alignment);
+            if (limits.fits_pools(full) && alignment <= limits.max_alignment && is_alignment(alignment)) [[likely]] {
                 TlaOperationScope scope{tla};
-                if (void* ptr = view.allocate_from_pools(category, size, pool_size)) [[likely]] {
+                if (void* ptr = view.allocate_from_pools(category, size, PoolSize::at_least(full))) [[likely]] {
                     TlaRegistryView{view.allocator}.maintain(tla);
                     return ptr;
                 }

@@ -47,7 +47,7 @@ namespace cuw4 {
         void deallocate(void* ptr, uint64 size, uint64 alignment);
 
         // Hot paths of the two functions above: a small request that a segment of the tla has a chunk for, a free into a segment pool of the tla.
-        // nullptr or false: nothing has been done, call the function above. An allocation gets the size from the table in AllocatorLimits, it
+        // nullptr or false: nothing has been done, call the function above. An allocation gets the size from AllocatorLimits::pool_size, it
         // must not be empty. The category must use pools and the alignment must be valid.
         // A free is the same as deallocate_own, see below.
         [[nodiscard]] void* allocate_from_pools(ArenaCategory category, uint64 size, PoolSize pool_size);

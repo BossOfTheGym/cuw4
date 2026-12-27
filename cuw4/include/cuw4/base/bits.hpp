@@ -24,7 +24,8 @@ namespace cuw4 {
     template<Integer T>
     constexpr T intlog2(T value) {
         CUW4_ASSERT(value > 0, "logarithm of a non-positive value");
-        return (T)(std::bit_width((std::make_unsigned_t<T>)value) - 1);
+        // not bit_width - 1: gcc makes one instruction of this and five of that
+        return (T)((uint64)std::countl_zero((std::make_unsigned_t<T>)value) ^ (bitsize<T>() - 1));
     }
 
     template<Integer T>

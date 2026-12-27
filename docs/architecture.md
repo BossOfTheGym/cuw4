@@ -79,7 +79,7 @@ arenas, `large` sorts arenas by the space that is left.
 
 `general` and `long term` also have a pool allocator. It takes the requests that one of its sizes is suitable for, up to 32 KiB by default. This
 is above the limit of `small` arenas, so in these two categories they get only batches. The sizes are powers of two from 32 and half-steps from
-96 (96, 192, ... 24576), the section `[pool]` of the config limits them and can turn pools off. Allocations of `short term` do not live long enough to hold
+96 (96, 192, ... 24576), `max_size_log2` in the section `[pool]` of the config limits them and can turn pools off. Allocations of `short term` do not live long enough to hold
 an arena, so arenas are better for them: they are faster and do not round sizes up.
 
 There are two rcas. The main one serves all categories except `huge`. The second one, `rca_huge`, is off by default and

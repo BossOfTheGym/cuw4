@@ -71,13 +71,12 @@ inline constexpr TestConfig test_configs[] = {
         "splits_log2 = 3\n"
         "[pool]\n"
         "max_size_log2 = 12\n"
-        "max_half_size_log2 = 12\n"
         "segment_size_log2 = 14\n"
         CUW4_TEST_SMALL_HUGE CUW4_TEST_FREQUENT_RECLAIM,
         1 << 5,
     },
     // the cutoff and the maximum alignment are equal to the smallest chunk, chunks are never decommitted or cached,
-    // sizes of pools do not end where the table of sizes does
+    // pools have sizes above their default limit
     {
         "RetainNoCache",
         "[allocator]\n"
@@ -90,8 +89,7 @@ inline constexpr TestConfig test_configs[] = {
         "splits_log2 = 0\n"
         "retain = on\n"
         "[pool]\n"
-        "max_size_log2 = 16\n"
-        "max_half_size_log2 = 17\n"
+        "max_size_log2 = 17\n"
         "segment_size_log2 = 21\n"
         CUW4_TEST_SMALL_HUGE,
         1 << 21,
@@ -134,7 +132,6 @@ inline constexpr TestConfig test_configs[] = {
         "splits_log2 = 2\n"
         "[pool]\n"
         "max_size_log2 = 0\n"
-        "max_half_size_log2 = 0\n"
         CUW4_TEST_SMALL_HUGE CUW4_TEST_FREQUENT_RECLAIM CUW4_TEST_DIAGNOSTICS,
         1 << 10,
         false,
