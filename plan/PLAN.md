@@ -160,7 +160,7 @@ In parallel. Sections "Batches" and "Order of chunks". Chunk order: measure `non
 in the memory scenarios.
 
 ### 13-pools
-Branch `stage/13-pools`, **not merged into `master`**. The common part of "Pools": sizes, `SegmentChunkPool`, `SegmentPool`, common beginning of chunk handles,
+Branch `stage/13-pools`, merged with 19-pools. The common part of "Pools": sizes, `SegmentChunkPool`, `SegmentPool`, common beginning of chunk handles,
 retire and reclaim through three levels, options. Tests of the components, also exhaustive ones for sizes and layout.
 
 ### 14-pools-simple
@@ -274,14 +274,14 @@ After it the pools are merged if the owner agrees, docs are updated and final nu
 | 11-shadow | done |
 | 12-batch | done |
 | 12-chunk-order | done, not merged: no gain, `experiment/chunk-order` |
-| 13-pools | done, not merged: `stage/13-pools` |
-| 14-pools-simple | done, not merged: `experiment/pools-simple` |
+| 13-pools | done, merged with 19-pools: `stage/13-pools` |
+| 14-pools-simple | done, merged with 19-pools: `experiment/pools-simple` |
 | 15-pools-grouped | done, not merged: `experiment/pools-grouped`; gives back less memory than `simple`, same speed |
 | 15-pools-direct-retire | done, not merged: `experiment/pools-direct-retire`; much slower if several threads free into one chunk |
-| 16-pools-tuning | done, not merged: `experiment/pools-tuning`; faster than `simple` everywhere except `small-pipe` and `small-fan-out` with 12 threads |
+| 16-pools-tuning | done, merged with 19-pools: `experiment/pools-tuning`; faster than `simple` everywhere except `small-pipe` and `small-fan-out` with 12 threads |
 | 17-arena-fetch-add | done, merged: `small-fan-out` 107 -> 58 ns with 4 threads on one L3, 108 -> 89 on two, 362 -> 196 with 12; one thread is the same |
-| 17-pools-limit | done, not merged: `experiment/pools-limit`, the limit is 16 KiB; 256 KiB is a question for the owner |
-| 17-pools-split-retire | done, not merged: `experiment/pools-split-retire`; one word per segment stays, but apart from what every free reads: `small-fan-out` 272 -> 202 ns with 12 threads, 54 -> 46 with 4. Several words (slots) are in the history: 161 with 12, everything else 1 - 5 % slower |
+| 17-pools-limit | done, merged with 19-pools: `experiment/pools-limit`, the limit was 16 KiB here, 19-pools has 32 KiB |
+| 17-pools-split-retire | done, merged with 19-pools: `experiment/pools-split-retire`; one word per segment stays, but apart from what every free reads: `small-fan-out` 272 -> 202 ns with 12 threads, 54 -> 46 with 4. Several words (slots) are in the history: 161 with 12, everything else 1 - 5 % slower |
 | 18-arena-retire-line | done, merged: the retire word of an arena in its own cacheline, a handle takes 192 bytes; `small-fan-out` 58 -> 40 ns with 4 threads, 196 -> 129 with 12, `small-exchange` 217 -> 168; one thread and a single freeing thread are the same |
 | 19-pools | done, merged: tuning + limit + word of a segment, the limit of pools is 32 KiB |
 | 16-pools-comparison | done: pools are merged. Against `master`: `small-replacement` 822 -> 82 MiB, `lifetimes` 4349 -> 80, `small-random` with 12 threads 203 -> 28 ns; `small-pipe` with 4 threads 15 -> 53 without checks, 41 -> 53 with them |
