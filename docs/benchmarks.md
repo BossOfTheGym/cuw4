@@ -21,7 +21,7 @@ All numbers are from one run of `benchmarks/run.py`, nothing was selected. What 
   this section on. A short comparison of `small-random`, `medium-random`, `mixed-random` and `large-random` before and after it
   showed no difference beyond 1 %
 - the minimum size and alignment were 16 bytes then, now they are 32
-- there were no pools then: everything here is about arenas. `[pool]` with both limits 0 still gives this allocator
+- there were no pools then: everything here is about arenas. `[pool] max_size_log2 = 0` still gives this allocator
 - 2026-12-25, 40 minutes, load average before the start 0.55. This is a desktop: a browser was open
 - everything ran in a cgroup with 9 GiB of memory and without swap. In a short check of five scenarios with and without the
   cgroup four differed by less than 2 % and `small-random` by 6 %

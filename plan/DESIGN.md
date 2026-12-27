@@ -237,20 +237,20 @@ Memory of a single allocation is reused. Which segment gives out a chunk is deci
 
     root (tla) <- segment pool <- segment <- chunk
 
-**Sizes, `core/pool_size.hpp`.** Two sets with separate limits, up to 16 sizes in each:
+**Sizes, `core/pool_size.hpp`.** Two lists with one limit, up to 16 powers of two and 14 half-steps below the greatest of them:
 
-    size      = (half ? 3 : 1) << shift,    shift = 5 ... 20
+    size      = (half ? 3 : 1) << shift,    shift = 5 ... 20, for half-steps 5 ... 18
     alignment = 1 << shift
     powers of two: 32, 64, 128, ...         half-steps: 96, 192, 384, ...
 
 - There is no size 48: its natural alignment is 16, less than the minimum. Sizes from 33 to 64 bytes go to 64.
-- `PoolSize` is one byte, the index: 0 - 15 powers of two, 16 - 31 half-steps, 32 is "no size".
-- `PoolConfig::find(size, alignment)`: the smallest size of both sets that is suitable for both arguments, empty if there is none. No search: let `1 << k` be the
-  least suitable power of two, the only half-step that can be better is `3 << (k - 2)`. If powers of two are over, the half-steps `3 << (k - 1)` and
-  `3 << k` are left.
-- `PoolSizeTable`: the answers for requests up to 16 KiB, a byte for every 32, index `((size - 1) | (alignment - 1)) >> 5`. Size and alignment of zero, alignments above
-  the limit and everything that pools do not serve give an empty size, `find` or arenas follow. An alignment that is not a power of two is not noticed.
-  8 KiB with any alignment and an alignment of 8 KiB, which is above the limit, have the same index: such entries have a mark, only they look at the alignment.
+- `PoolSize` is one byte, the index: 0 - 15 powers of two, 16 - 29 half-steps, 30 is "no size". The place in a list is `shift - 5`.
+- `full_size(size, alignment)`: the size rounded up to the alignment, at least 32. Zero if the size or the alignment is zero or if it does not fit into 64 bits, so
+  the only comparison `full - 1 < limit` rejects everything that pools do not serve.
+- `PoolSize::at_least(full)`: the smallest size for it. Let `2 << s < full <= 4 << s`, then the candidates are the half-step `3 << s` and the power `4 << s`, the half-step is
+  taken if it is enough. The alignment needs no check: `full` is a multiple of it, and there are no multiples of `2 << s` or more between `2 << s` and `3 << s`, so if the
+  half-step is taken the alignment is at most `1 << s`. There is no table, see "function instead of the table" below.
+- `PoolConfig::find(size, alignment)`: both together, empty if there is no such size. An alignment that is not a power of two is not noticed.
 - On the sizes of the benchmarks (log-uniform) rounding costs about 39 % with powers of two alone and 18 % with half-steps.
 
 **Layout, `core/segment_layout.hpp`.** Pure math.
@@ -530,7 +530,7 @@ What did not help:
 
 ### limit of pools (stage 17)
 
-`max_size_log2` and `max_half_size_log2` were 12, then 14, and 15 after the final comparison, see the end of this section. The same library with different configs, L is the value of both limits, S is `segment_size_log2`.
+There were two limits then, for powers of two and for half-steps, now `max_size_log2` is the limit of both (stage 20). They were 12, then 14, and 15 after the final comparison, see the end of this section. The same library with different configs, L is the value of both limits, S is `segment_size_log2`.
 
 Peak of memory in MiB, 64 MiB of live objects, one thread, medians of 5 seeds (2 for arenas), transparent huge pages are on. Without them everything is 3 - 18 MiB less.
 
@@ -594,7 +594,33 @@ The final comparison (2026-12-27, all scenarios, medians of 7 runs) had 14 and 1
 - Slower: `medium-lifo` 71 / 77 and `medium-fifo` 71 / 77 with one thread, `mixed-pipe` 45 / 49 with 12.
 - `small-*`, `tiny-*` and `moderate-*` are the same.
 
-`PoolSizeTable` still covers 16 KiB, this is what was measured. Requests above it take the slower lookup.
+`PoolSizeTable` still covered 16 KiB, this is what was measured. Requests above it took the slower lookup.
+
+### function instead of the table (stage 20)
+
+The owner did not want a table: the size is computed by `PoolSize::at_least`, both lists have one limit, all sizes up to the limit take the hot path. Medians of 9 runs over
+3 copies of every library, no checks, ns / instructions per object. The first four rows are pairs of allocate and free of one size, `scripts/compare/fixed.cpp`.
+
+| scenario | table, gcc | function, gcc | table, clang | function, clang | gperftools |
+| --- | --- | --- | --- | --- | --- |
+| 100 B | 9.3 / 189 | 10.3 / 201 | 11.1 / 214 | 11.3 / 210 | 3.8 / 73 |
+| 6000 B | 9.3 / 189 | 10.3 / 201 | 11.1 / 214 | 11.2 / 210 | 5.1 / 79 |
+| 20000 B | 14.9 / 317 | 10.2 / 201 | 20.2 / 391 | 11.2 / 210 | 5.1 / 79 |
+| 32768 B | 15.2 / 317 | 10.3 / 201 | 20.2 / 391 | 11.3 / 210 | 5.1 / 79 |
+| `small-pair` | 18.0 / 258 | 19.5 / 270 | 19.1 / 284 | 20.2 / 280 | 13.0 / 154 |
+| `small-lifo` | 17.6 / 232 | 18.8 / 244 | 19.2 / 260 | 20.5 / 256 | 12.3 / 135 |
+| `small-random` | 24.7 / 243 | 27.0 / 255 | 28.8 / 271 | 28.0 / 268 | 17.0 / 141 |
+| `moderate-random` | 82.7 / 581 | 83.7 / 593 | 84.8 / 609 | 84.7 / 607 | 74.6 / 479 |
+| `medium-lifo` | 78.4 / 404 | 77.2 / 378 | 94.2 / 535 | 86.9 / 465 | 119.1 / 215 |
+
+- Small sizes lose 1 - 2 ns per pair, 5 - 10 %, sizes of 16 - 32 KiB win a third.
+- The loss is one instruction, `bsr`: it is slow on this cpu (Zen 3). With `-mlzcnt` the function was within 1 - 4 % of the table. The library is built for any x86-64, so this
+  is not the default.
+- Other forms of the function (a test of the second highest bit, one test for both conditions of the alignment) have fewer instructions but take the same time. The clear one stays.
+- `PoolSize::sizes_`, the bytes for the statistics, is still an array: computing them is 1 - 5 % slower.
+- clang saved six registers and had a stack protector in both hot paths, because rare calls return into them. With `CUW4_RARE_CALL` (`preserve_most`) there
+  is no protector and three and five registers are left: 12.2 -> 11.2 ns for a pair, `small-lifo` 22.3 -> 20.5. This is in the column of the function only, without it the
+  function costs clang 1 - 3 ns, more than gcc. gcc does not need it. clang is still 1 - 13 % slower than gcc.
 
 ### words of pools after stage 17
 
@@ -648,10 +674,10 @@ the smallest chunk size of the enabled rcas.
 | `[reclaim]` | `retired_period` (256), `dead_period` (1024), `max_arenas_per_reclaim` (64) |
 | `[rca]` | `region_size_log2` (36), `min_chunk_size_log2` (21), `max_chunk_size_log2` (26), `splits_log2` (4), `retain` (off) |
 | `[rca_huge]` | `enabled` (off), `page_size_log2` (30), `region_size_log2` (36), `min_chunk_size_log2` (30), `max_chunk_size_log2` (30), `splits_log2` (0), `retain` (on) |
-| `[pool]` | `max_size_log2` (15), `max_half_size_log2` (15), `segment_size_log2` (18) |
+| `[pool]` | `max_size_log2` (15), `segment_size_log2` (18) |
 | `[diagnostics]` | `alloc_shadow` (off), `chunk_shadow` (off) |
 
-`[pool]`: a limit is a power of two that sizes of the set do not exceed, so 15 is up to 32 KiB and up to 24 KiB. 0 turns the set off, both zeros turn pools off.
+`[pool]`: the limit is the greatest power of two, half-steps are below it, so 15 is up to 32 KiB with 24 KiB as the greatest half-step. 0 turns pools off.
 A segment is not less than the greatest size and `max_alignment_log2`, not greater than the smallest chunk of `[rca]`, and every chunk has a segment for every size.
 The section depends on two others, so its defaults may not fit them (chunks of `[rca]` less than 256 KiB, alignment above it). Then pools are
 turned off with a warning.
@@ -684,8 +710,8 @@ The handle of a cached chunk is an `UnusedChunk`: an empty header, the memory, a
 `AllocatorView::create(options, prev_abandoned)`, `destroy`. `create` validates the options. The layout of the area is computed in one
 place, `allocator_layout`: allocator, metadata, tla slots, shadows, regions of rca, regions of rca_huge.
 `rca(kind)`, `find_rca(ptr)`, `abandoned(ptr)`, `limits()`: cutoff, max alignment, max allocation size per category (0 if disabled),
-`pool_sizes` (the table), `allow(category, size, alignment)` tells if a request can be served at all, `batch_layout(category, count, size, alignment)` does the same for a batch
-and gives its layout, `pool_size(category, size, alignment)` is empty if the request goes to arenas. Counts greater than the maximum size are rejected first, so nothing overflows afterwards.
+`max_pool_size`, `allow(category, size, alignment)` tells if a request can be served at all, `batch_layout(category, count, size, alignment)` does the same for a batch
+and gives its layout, `pool_size(category, size, alignment)` is empty if the request goes to arenas, `fits_pools(full_size(size, alignment))` is the same question for the hot paths. Counts greater than the maximum size are rejected first, so nothing overflows afterwards.
 `AllocatorStats`: `RcaStats` of both rcas, chunks per category, cached chunks, tlas by state, abandoned frees. Everything about tlas is a
 sum over the slots, there are no shared counters for it: they would become wrong if a process is killed.
 
