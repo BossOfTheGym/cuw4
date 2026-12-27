@@ -656,6 +656,76 @@ the segment in the chain: chunk - slot - segment pool - tla. The segment is not 
   20 and 8 % slower. But `thread-churn` with 12 threads is 19 - 21 % faster, the reason is not known.
 - A prefetch of the word for writing and a pair of lines of its own for the word of the segment pool: no difference.
 
+### arenas in segments (stage 23)
+
+An experiment, `CUW4_SEGMENT_ARENAS` selects at build time between it (on) and pools (off). `core/arena_segments.hpp`,
+`arena/segment_arena_allocator.hpp`. A chunk of the rca is divided into segments, each is a small `FastArena` for any size and alignment. No
+bins.
+
+- The handle of an arena is exactly at the beginning of its segment: `ptr & -segment_size`. Neither handles nor first allocations are
+  shifted, this is a decision of the owner. The handle of the chunk (`ArenaSegments`) is where all chunk handles are and is written only by
+  the owner.
+- `current` is one arena per tla and category. A request does not fit: the arena is left, nobody looks for space in it. The next one is the
+  arena of the chunk that became free last, then a segment that was never used, then a new chunk.
+- A full arena is in no list. There was to be a list for recycling, but nothing reads it: a free finds the arena by the pointer, a remote
+  free puts it into the retired list of the tla, and the counter of freed bytes tells when it is empty.
+- An empty current arena is reset in place. Another empty arena goes to the free list of its chunk. A chunk with free arenas only goes back
+  to the cache of the tla, except for one, `idle`.
+- An arena retires itself, not its chunk. While it is in use its chunk is not empty, so the chunk cannot be released before the owner
+  reclaims it.
+- An allocation takes at most a half of a segment. The middle of a segment is aligned enough for it, so an empty arena serves every allowed
+  request.
+
+Segments of 64 KiB with the same limit of 32 KiB as pools have. Peak in MiB with 64 MiB of live objects:
+
+| segment, limit | small-replacement | moderate-replacement |
+|---|---|---|
+| 64 KiB, 32 KiB | 423 | 210 |
+| 128 KiB, 32 KiB | 471 | 254 |
+| 256 KiB, 32 KiB | 522 | 298 |
+
+The speed is about the same: a short run, 3 repetitions, showed no size that is better everywhere.
+
+Speed, ns per pair, medians of 5 runs, gcc, no checks. `big arenas` is the base with `[pool] max_size_log2 = 0`:
+
+| scenario | threads | pools (stage 20) | deferred lists (stage 22) | big arenas | arenas in segments | gperftools |
+|---|---|---|---|---|---|---|
+| pairs of 100 bytes | 1 | 10.9 | 9.7 | 10.6 | 9.2 | 3.8 |
+| small-pair | 1 | 19.4 | 18.8 | 19.1 | 17.3 | 12.9 |
+| small-lifo | 1 | 18.9 | 18.4 | 17.7 | 15.9 | 12.3 |
+| small-random | 1 | 27.2 | 25.3 | 31.4 | 23.2 | 16.6 |
+| small-random-big-heap | 1 | 85.9 | 83.5 | 103.1 | 73.5 | 53.8 |
+| moderate-random | 1 | 82.6 | 77.6 | 89.8 | 78.1 | 70.3 |
+| mixed-random | 1 | 95.5 | 96.4 | 115.3 | 101.3 | 46.8 |
+| small-pair | 12 | 22.3 | 21.8 | 21.8 | 19.1 | 35.3 |
+| small-lifo | 12 | 20.6 | 20.3 | 20.1 | 18.2 | 41.3 |
+| moderate-random | 4 | 88.8 | 87.2 | 1034 | 190.3 | 83.1 |
+| mixed-random | 4 | 150.8 | 151.7 | 190.7 | 179.2 | 127.2 |
+| small-random | 12 | 32.3 | 31.3 | 237.6 | 198.6 | 36.3 |
+| small-exchange | 4 | 60.4 | 59.5 | 47.5 | 47.1 | 29.4 |
+| small-pipe | 4 | 53.4 | 52.6 | 21.6 | 15.9 | 81.6 |
+
+Memory, MiB, one run, peak / after trim. 9 MiB are alive at the end of `shrink`, in others the amount from the name:
+
+| scenario | pools (stage 20) | deferred lists (stage 22) | big arenas | arenas in segments | gperftools |
+|---|---|---|---|---|---|
+| small-replacement, 64 | 77 / 77 | 78 / 78 | 818 / 774 | 423 / 423 | 72 / 72 |
+| moderate-replacement, 64 | 80 / 80 | 81 / 81 | 530 / 444 | 210 / 210 | 77 / 77 |
+| shrink, 96 | 114 / 24 | 116 / 18 | 158 / 96 | 120 / 120 | 104 / 84 |
+| lifetimes, 48 | 57 / 57 | 57 / 57 | 3255 / 3255 | 3276 / 3276 | 51 / 51 |
+
+- Faster than pools wherever the memory is in the cache anyway: fewer instructions, nothing is written into a freed object.
+- `small-random` with 12 threads is 6 times slower, `moderate-random` with 4 is 2 times. Freed memory is not used again until the whole
+  segment is empty, so the threads walk through much more memory than is alive, and together they do not fit into L3. Fills from the memory
+  per pair: 0.55 instead of 0.04 in the first one, 4.6 instead of 0.01 in the second one. With one thread they are 0 in both. In
+  `mixed-random` it is seen with one thread already, 5.1 instead of 4.3, and it is 6 - 7 % slower. Big arenas have the same, but more of it.
+- One object keeps its segment. Smaller segments help if lifetimes are random, but not in `lifetimes`: a few objects that never die are in
+  every segment.
+- `shrink` gives nothing back: only whole chunks return, and each has survivors.
+- All handles have the same offset, and 64 KiB is the size of one way of L2 here, so all of them compete for the same sets of L1 and L2. In
+  `small-random-big-heap` 76 % of loads of the handle in `cuw4_free` are served by L3, the mean latency is 40 cycles, with pools 10 % and 11
+  cycles. The scenario is still faster than with pools.
+
 ## alloc
 
 ### options, `alloc/options.hpp`, `alloc/config_parser.hpp`
@@ -674,13 +744,13 @@ the smallest chunk size of the enabled rcas.
 | `[reclaim]` | `retired_period` (256), `dead_period` (1024), `max_arenas_per_reclaim` (64) |
 | `[rca]` | `region_size_log2` (36), `min_chunk_size_log2` (21), `max_chunk_size_log2` (26), `splits_log2` (4), `retain` (off) |
 | `[rca_huge]` | `enabled` (off), `page_size_log2` (30), `region_size_log2` (36), `min_chunk_size_log2` (30), `max_chunk_size_log2` (30), `splits_log2` (0), `retain` (on) |
-| `[pool]` | `max_size_log2` (15), `segment_size_log2` (18) |
+| `[pool]` | `max_size_log2` (15), `segment_size_log2` (16 for arenas in segments, 18 suits pools) |
 | `[diagnostics]` | `alloc_shadow` (off), `chunk_shadow` (off) |
 
-`[pool]`: the limit is the greatest power of two, half-steps are below it, so 15 is up to 32 KiB with 24 KiB as the greatest half-step. 0 turns pools off.
-A segment is not less than the greatest size and `max_alignment_log2`, not greater than the smallest chunk of `[rca]`, and every chunk has a segment for every size.
-The section depends on two others, so its defaults may not fit them (chunks of `[rca]` less than 256 KiB, alignment above it). Then pools are
-turned off with a warning.
+`[pool]`: the limit is the greatest power of two, half-steps are below it, so 15 is up to 32 KiB with 24 KiB as the greatest half-step. 0
+turns pools off. A segment is not less than the greatest size and `max_alignment_log2`, not greater than the smallest chunk of `[rca]`, and
+every chunk has a segment for every size. The section depends on two others, so its defaults may not fit them (chunks of `[rca]` less than a
+segment, alignment above it). Then pools are turned off with a warning.
 
 Environment variable: `conf_config_variable`, `CUW4_CONFIG` (read with `secure_getenv`).
 `page_size_log2`: 12 regular, 21 transparent huge pages, other values hugetlb.

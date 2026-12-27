@@ -55,10 +55,16 @@ All sizes are powers of two, so this is a subtraction and a few shifts:
     handle = first handle of the region + chunk
 ```
 
-The chunk handle is a `FastArena` or a `SegmentPool`, the type in its first word tells which. Both have three cachelines: the first one is only
-read, by all threads, the second one is used only by the owner, the third one is written by threads that free memory of others. See
-[chunk_handle.hpp](../cuw4/include/cuw4/core/chunk_handle.hpp), [fast_arena.hpp](../cuw4/include/cuw4/core/fast_arena.hpp) and
-[segment_pool.hpp](../cuw4/include/cuw4/core/segment_pool.hpp).
+The chunk handle is a `FastArena`, a `SegmentPool` or an `ArenaSegments`, the type in its first word tells which. An `ArenaSegments` leads
+to the small arena:
+
+```
+    arena = ptr with the low bits cleared, segment_size_log2 of them
+```
+
+A `FastArena` and a `SegmentPool` have three cachelines: the first one is only read, by all threads, the second one is used only by the
+owner, the third one is written by threads that free memory of others. See [chunk_handle.hpp](../cuw4/include/cuw4/core/chunk_handle.hpp),
+[fast_arena.hpp](../cuw4/include/cuw4/core/fast_arena.hpp) and [segment_pool.hpp](../cuw4/include/cuw4/core/segment_pool.hpp).
 
 A pointer belongs to an rca if the offset is less than the size of all its regions. Both rcas are checked, the main one
 first.
@@ -74,8 +80,18 @@ The chunk of an arena contains only allocations, there are no headers between th
 
 Sizes are rounded up to 32 bytes. Padding appears only where an alignment requires it.
 
-The chunk of a pool is divided into segments, `segment_size_log2`, 256 KiB by default. Their handles are at the beginning, 256 bytes
-each, 2 KiB in a chunk of 2 MiB:
+The chunk with arenas in segments (`CUW4_SEGMENT_ARENAS` is on, the default) consists of segments of `segment_size_log2`, 64 KiB. Each has
+its handle at the beginning, a `FastArena` of 192 bytes:
+
+```
+    | handle | allocations ...  | handle | allocations ...  | ... |
+    0                           64 KiB                            2 MiB
+```
+
+A segment is not touched until it is used for the first time.
+
+The chunk of a pool (`CUW4_SEGMENT_ARENAS` is off) is divided into segments too, the picture is for 256 KiB. Their handles are at the
+beginning, 256 bytes each, 2 KiB in a chunk of 2 MiB:
 
 ```
     | handles | segment 0 (the rest of it) | segment 1            | ... | segment 7            |
