@@ -40,7 +40,7 @@ Only the api layer has global state and `.cpp` files. Everything else is header-
 - `config.hpp`: generated from `config.hpp.in`. `CUW4_VERSION*`, `CUW4_ENABLE_CHECKS` (0/1), `CUW4_BUILD_TYPE` and the build-time config.
 - `conf.hpp`: compile-time constants, all in one place.
   - Fixed: `conf_cacheline = 64`, `conf_min_alloc_size = 32`, `conf_min_alignment = 32`, `conf_handle_size = 192`, `conf_max_regions = 8`,
-    `conf_max_splits_log2 = 4`, `conf_owner_alignment = 64`, `conf_max_chunk_size_log2 = 30`, `conf_checks_enabled`.
+    `conf_owner_alignment = 64`, `conf_max_chunk_size_log2 = 30`, `conf_checks_enabled`.
   - Tunable: `conf_config_variable`, `conf_min_chunk_size_log2`, `conf_max_region_size_log2`, `conf_arena_list_probes`,
     `conf_chunk_share_log2`, `conf_graveyard_slots`. Constants that follow from an algorithm or a format stay in their components.
   - `conf_default_<section>_<key>`: initial values of `AllocatorOptions`.
@@ -308,7 +308,7 @@ back and returns their number.
 // core/rca_config.hpp, together with RcaDiagnostics and
 // const char* rca_config_error(const RcaConfig&): the reason why the config is invalid or nullptr
 struct RcaConfig {                    // the same struct describes both rcas
-    uint64 region_size_log2, min_chunk_size_log2, max_chunk_size_log2, splits_log2, page_size_log2;
+    uint64 region_size_log2, min_chunk_size_log2, max_chunk_size_log2, page_size_log2;
     bool retain;
 };
 struct ChunkLocation { uint32 region, chunk, handle; };
@@ -322,7 +322,7 @@ RcaLayout rca_layout(const RcaConfig&, const RcaDiagnostics&);
 // the caller, owners are zeroed. regions and shadow are only reserved
 RegionChunkAllocatorView::create(Memory memory, const RegionChunkAllocatorConfig& config);
 
-Chunk allocate(uint32 region, uint32 hint);   // committed chunk or empty, also empty if region >= num_regions()
+Chunk allocate(uint32 region);                // committed chunk or empty, also empty if region >= num_regions()
 void deallocate(const Chunk& chunk);          // decommits unless retain
 Chunk locate(const void* ptr) const;          // ptr must belong to the rca
 bool owns(const void* ptr) const;
@@ -339,16 +339,15 @@ RcaStats stats() const;
   has the indexes `[n, 2n)`, see "chunk index (stage 25)" below.
 - Shadows of all regions take equal space too, as much as the first region needs. No other one needs more. Gaps appear only if a quarter of the smallest chunk is less than a
   page, that is with chunks of 4 and 8 KiB, which only tests use.
-- Splits are internal. `hint` (tla id) selects where to start. The split of a chunk is computed from its index.
-- Free chunks of a split are in one of three places: list of committed chunks, list of decommitted chunks, fresh ones that were never
-  used. Committed chunks of all splits are tried first, so they are found even if nothing else can be committed (empty hugetlb pool).
+- All threads share the pool of a region, see "rca without splits (stage 26)" below. Free chunks of a region are in one of
+  three places: list of committed chunks, list of decommitted chunks, fresh ones that were never used. Committed chunks are tried first, so they are found even if nothing else can be committed (empty hugetlb pool).
   If commit fails the chunk goes to the decommitted list and the allocation fails. A link is a plain `uint32`.
 - Hugetlb chunks are always retained.
 - The allocation shadow of a chunk (a quarter of its size, but at least a page) is committed and decommitted together with it. It is zeroed when
   it is committed for the first time or again, a retained one keeps its records.
 - Chunk shadow: array of owners, `set_owner(handle, owner)` / `reset_owner(handle, owner)` / `owner(handle)`, critical checks.
   The user of the rca calls them: after allocation and before deallocation.
-- `RcaStats`: per region: total, used, committed chunks. Shared counters of a split live in the cacheline of its lists, updated only
+- `RcaStats`: per region: total, used, committed chunks. Shared counters of a region live in the cacheline of its lists, updated only
   on chunk allocation and deallocation.
 - asan: handles of released chunks are poisoned in a private heap.
 
@@ -663,6 +662,50 @@ Medians of 9 runs over 3 copies of every library, no checks, ns / instructions p
 - `(offset + 2 * 2^R) >> (m + region)` needs no `mod`, the ranges of regions do not overlap either. Not taken: there are gaps between them and the array is 1.5 times longer, while `mod` is
   computed in parallel with the region and does not make the chain longer.
 
+### rca without splits (stage 26)
+
+A region was divided into up to 16 parts with their own lists, `splits_log2`, so that threads do not compete for chunks. Now all threads share one pool per region: no search over the
+parts, no hint, no key in the config. An old config with the key gets the usual warning. The pools of regions are on different pairs of cachelines, apart from the immutable part.
+
+Medians of 10 runs over 2 copies of every library, no checks, gcc, ns per object. "1 split" is the old code with `splits_log2 = 0`. `mixed-*` have 8 threads: with 12 `mixed-random` does
+not fit into the 2500 MiB that were allowed for the measurement.
+
+| scenario, threads | 16 splits | 1 split | no splits | gperftools |
+| --- | --- | --- | --- | --- |
+| `thread-churn`, 12 | 267 | 280 | 276 | 338 |
+| `small-random`, 12 | 28.6 | 29.2 | 28.5 | 33.5 |
+| `medium-random`, 12 | 994 | 994 | 1015 | 4488 |
+| `mixed-random`, 8 | 234 | 232 | 232 | 654 |
+| `mixed-exchange`, 8 | 620 | 668 | 686 | 211 |
+| `small-random`, 1 | 26.2 | 25.9 | 25.6 | 16.8 |
+| `medium-random`, 1 | 195 | 194 | 198 | 130 |
+| no cache of chunks: `medium-random`, 12 | 55026 | 55736 | 55641 | - |
+| no cache of chunks: `medium-random`, 24 | 119939 | 121546 | 120187 | - |
+| no cache of chunks: `thread-churn`, 12 | 267 | 278 | 274 | - |
+| no cache of chunks: `thread-churn`, 24 | 441 | 451 | 459 | - |
+| no cache, `retain = on`: `medium-random`, 12 | 977 | - | 1031 | - |
+| no cache, `retain = on`: `medium-random`, 24 | 2109 | - | 2192 | - |
+| no cache, `retain = on`: `thread-churn`, 12 | 147 | - | 146 | - |
+
+`scripts/compare/rca.cpp`, threads only take a chunk and return it at once, ns per pair, medians of 5 runs:
+
+| retain, threads | 16 splits | 1 split | no splits |
+| --- | --- | --- | --- |
+| on, 1 | 16 | 16 | 14 |
+| on, 4 | 17 | 608 | 617 |
+| on, 12 | 28 | 5506 | 5746 |
+| on, 24 | 66 | 9548 | 9567 |
+| off, 1 | 2844 | 2852 | 2767 |
+| off, 4 | 16308 | 23152 | 22275 |
+| off, 12 | 94767 | 99657 | 102129 |
+| off, 24 | 229084 | 192184 | 197436 |
+
+- Usual scenarios: no difference except `thread-churn`, about 3 % slower in both series, its runs differ by 10 %. `mixed-exchange` differs by up to 40 % from run to run, nothing can be said about it.
+- With `retain = on` and the cache of the tla no difference either. Without the cache `medium-random` is 4 - 5 % slower, runs of the two versions almost do not overlap.
+- The lists alone, when nothing else is done, are 30 - 200 times slower with 4 - 24 threads. A chunk is at least 2 MiB, so a program that uses the memory does not notice even this.
+- With `retain = off` a chunk costs microseconds of `mprotect` and `madvise`, and they compete in the kernel. With 4 threads the direct test is a third slower without splits, with 12 the
+  difference is 5 - 8 %, with 24 it is the other way round.
+
 ### words of pools after stage 17
 
 What threads that free into one segment wait for, `perf` of `small-fan-out` (`perf-logs/17-pools-split-retire`): with 12 threads the line of the word of the segment takes a third of
@@ -713,8 +756,8 @@ the smallest chunk size of the enabled rcas.
 | --- | --- |
 | `[allocator]` | `heap_sharing` (private), `max_threads` (1024), `size_cutoff_log2` (14), `max_alignment_log2` (12), `cache_size_log2` (26), `max_cached_chunk_size_log2` (30, no limit) |
 | `[reclaim]` | `retired_period` (256), `dead_period` (1024), `max_arenas_per_reclaim` (64) |
-| `[rca]` | `region_size_log2` (36), `min_chunk_size_log2` (21), `max_chunk_size_log2` (26), `splits_log2` (4), `retain` (off) |
-| `[rca_huge]` | `enabled` (off), `page_size_log2` (30), `region_size_log2` (36), `min_chunk_size_log2` (30), `max_chunk_size_log2` (30), `splits_log2` (0), `retain` (on) |
+| `[rca]` | `region_size_log2` (36), `min_chunk_size_log2` (21), `max_chunk_size_log2` (26), `retain` (off) |
+| `[rca_huge]` | `enabled` (off), `page_size_log2` (30), `region_size_log2` (36), `min_chunk_size_log2` (30), `max_chunk_size_log2` (30), `retain` (on) |
 | `[pool]` | `max_size_log2` (15), `segment_size_log2` (18) |
 | `[diagnostics]` | `alloc_shadow` (off), `chunk_shadow` (off) |
 

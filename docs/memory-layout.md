@@ -42,8 +42,8 @@ All regions of an rca have equal size, `2^region_size_log2`. Region `i` consists
 The size of a region limits the total memory in chunks of one size, for all threads together. If a region is exhausted,
 chunks of other sizes that fit the request are used.
 
-A region is divided into equal parts called splits, 16 by default. Every split has its own lists of free chunks. Threads
-start their search from different splits, so they rarely compete.
+All threads take chunks of a region from one pool: lists of released chunks and the position of the first chunk that has never been used. They rarely
+compete for it, because a thread keeps the chunks it has released.
 
 ## From a pointer to its arena or pool
 

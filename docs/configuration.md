@@ -54,7 +54,7 @@ cuw4: warning: options: section [allocator] is replaced by its defaults: max_thr
 | find an error in the program | `[diagnostics]`, see [diagnostics](diagnostics.md) |
 
 There can be at most 8 chunk sizes: `max_chunk_size_log2 - min_chunk_size_log2` is at most 7. A region must have at
-least one chunk of the greatest size per split: `region_size_log2` is at least `max_chunk_size_log2 + splits_log2`.
+least one chunk of the greatest size: `region_size_log2` is at least `max_chunk_size_log2`.
 
 ## Limit of pools
 
