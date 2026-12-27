@@ -10,8 +10,8 @@
 // * A segment pool has a list of deferred chunks for every size. The owner thread frees into the list of the segment pool that the chunk
 //   belongs to, and allocates from the list of the current segment pool of the size. The segment of a deferred chunk considers it to be in use
 //   and is not written to, a free only reads its handle to verify the pointer.
-// * The length of a list is limited, see deferred_limit. After a free has reached the limit, every next one gives a few chunks from the head
-//   back to the segments until a half is left. An allocation that finds the list empty takes the free chunks of a segment: all of them at once if they fit into the list, this
+// * The length of a list is limited, see deferred_limit. A free that reaches the limit gives a small portion back to the segments.
+//   Those that were freed long ago go first: at the limit the whole list becomes old if there is no old one. An allocation that finds the list empty takes the free chunks of a segment: all of them at once if they fit into the list, this
 //   takes no walk, otherwise a small portion. So the work of one operation does not depend on how much is freed, see deferred_portion.
 // * Segments are in no list. The list of a size knows how many chunks its segments can give, `available`. If there are any the segment is
 //   found by a look at the handles, they lie next to each other. The first one that has something is taken, so the last ones become empty.
@@ -44,14 +44,12 @@ namespace cuw4 {
     inline constexpr uint64 conf_max_deferred = 512;
 
     constexpr uint32 deferred_limit(PoolSize size, uint64 segment_size) {
-        return (uint32)std::clamp<uint64>(segment_size / 2 / size.size(), 2, conf_max_deferred);
+        const uint64 count = (segment_size / 2 >> size.shift()) / (size.half() ? 3 : 1);
+        return (uint32)std::clamp<uint64>(count, 2, conf_max_deferred);
     }
 
     // The greatest number of chunks that one operation walks through. Every chunk may be a cache miss, 32 of them take a few microseconds at most.
     inline constexpr uint32 conf_max_deferred_portion = 32;
-
-    // A list that has reached its limit is drained down to a half of it: every free gives so many chunks back.
-    inline constexpr uint32 conf_drain_step = 2;
 
     constexpr uint32 deferred_portion(uint32 limit) {
         return std::clamp<uint32>(limit / 4, 1, conf_max_deferred_portion);
@@ -62,11 +60,10 @@ namespace cuw4 {
         // Used by every operation.
         void* head{};
         uint32 count{};
-        uint32 threshold{};     // a free that makes the list so long has something else to do, see settle_. Zero while the list is drained
+        uint32 threshold{};     // a free that makes the list so long has something else to do, see settle_
         SegmentPool* pool{};
-        uint32 recorded{};      // is there an allocation shadow
 
-        uint32 limit{};         // see deferred_limit
+        void* old{};            // chunks that go back to the segments next, see drop_
         ListEntry list_entry{};
         uint32 taken{};         // chunks that segments consider to be in use: deferred ones and those that the program or other threads have
         uint32 available{};     // chunks that segments can give
@@ -136,6 +133,10 @@ namespace cuw4 {
             return {(uint8)(list - ((DeferredLists*)list->pool->reserved)->lists)};
         }
 
+        static uint32 limit_(const DeferredList* list) {
+            return deferred_limit(size_(list), list->pool->layout.segment_size());
+        }
+
         bool is_current_(const DeferredList* list) const {
             return pools->current[size_(list).index] == list;
         }
@@ -162,7 +163,7 @@ namespace cuw4 {
         static SegmentChunkPoolView find_segment_(DeferredList* list);
         // moves chunks from the segment to the list, which must be empty
         static void take_portion_(DeferredList* list, SegmentChunkPoolView segment);
-        // gives chunks from the head of the list back to their segments
+        // Gives chunks back to their segments, old ones first. If there are none, all that are in the list become old.
         void drop_(DeferredList* list, uint32 count);
         // the segment has got so many of its chunks back, it is released if it became empty
         void count_returned_(DeferredList* list, SegmentChunkPool* segment, uint32 count);

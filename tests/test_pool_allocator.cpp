@@ -150,12 +150,14 @@ namespace {
     void check_chunks(const DeferredList* list) {
         SegmentPoolView pool{list->pool};
         std::set<void*> chunks;
-        for (void* chunk = list->head; chunk; chunk = load_chunk_link(chunk)) {
-            ASSERT_TRUE(chunks.insert(chunk).second) << "a chunk is deferred twice";
-            SegmentChunkPoolView segment{pool.segment(chunk)};
-            ASSERT_TRUE(segment.in_use());
-            ASSERT_EQ(segment.size(), PoolAllocatorView::size_(list));
-            ASSERT_LT(segment.segment->range.number(chunk) - segment.segment->range.first, segment.capacity());
+        for (void* head : {list->head, list->old}) {
+            for (void* chunk = head; chunk; chunk = load_chunk_link(chunk)) {
+                ASSERT_TRUE(chunks.insert(chunk).second) << "a chunk is deferred twice";
+                SegmentChunkPoolView segment{pool.segment(chunk)};
+                ASSERT_TRUE(segment.in_use());
+                ASSERT_EQ(segment.size(), PoolAllocatorView::size_(list));
+                ASSERT_LT(segment.segment->range.number(chunk) - segment.segment->range.first, segment.capacity());
+            }
         }
         ASSERT_EQ(chunks.size(), list->count);
     }
@@ -217,7 +219,7 @@ namespace {
                 num_listed -= in_list;
                 ASSERT_EQ(in_list, !current && (list->count || list->available));
                 ASSERT_LT(list->count, deferred_limit(size, pool.layout().segment_size()));
-                if (list->num_segments && list->threshold) {
+                if (list->num_segments) {
                     ASSERT_LT(list->count, list->threshold) << "the next free is not noticed";
                 }
                 if (!current || list->num_segments > 1) {
@@ -337,7 +339,7 @@ TEST(PoolAllocator, WorkIsBounded) {
             const uint32 taken = list->taken;
             user.deallocate(allocated[i], size);
             ASSERT_LT(list->count, limit);
-            ASSERT_LE(taken, list->taken + conf_drain_step);
+            ASSERT_LE(taken, list->taken + portion);
             longest = std::max(longest, list->count);
             num_drops += taken != list->taken;
         }
