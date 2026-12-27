@@ -173,11 +173,9 @@ namespace {
         return std::all_of(data, data + memory.size, [value](char byte) { return byte == value; });
     }
 
-    // all combinations of retain and the cache
+    // the cache is not used with retain
     std::vector<RcaConfig> small_configs() {
-        return {
-            small_config(false), small_config(false, small_cache_size_log2), small_config(true), small_config(true, small_cache_size_log2)
-        };
+        return {small_config(false), small_config(false, small_cache_size_log2), small_config(true)};
     }
 
     void expect_region_stats(TestRca& rca, uint32 region, uint64 total, uint64 used, uint64 committed) {
@@ -509,10 +507,11 @@ TEST_P(RcaTest, CacheIsLimited) {
     }
 }
 
-TEST_P(RcaTest, TrimKeepsRetainedChunks) {
+TEST_P(RcaTest, RetainedChunksAreNotCached) {
     TestRca rca{small_config(true, small_cache_size_log2), no_diagnostics, GetParam()};
     Chunk chunk = rca->allocate(0, 0);
     rca->deallocate(chunk, 0);
+    EXPECT_EQ(rca->pools_().count_in_slots(0), 0u);
     rca->trim();
     expect_region_stats(rca, 0, 32, 0, 1);
     EXPECT_EQ(rca->allocate(0, 1).memory, chunk.memory);

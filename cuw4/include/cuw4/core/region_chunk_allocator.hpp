@@ -14,7 +14,7 @@
 // does nothing (see vmem.hpp), so lack of regular memory shows itself on access.
 //
 // Cache: a region keeps a few released chunks committed, whoever needs a chunk takes them first, see region_cache_size_log2 and
-// region_pools.hpp. trim gives them back to the system.
+// region_pools.hpp. trim gives them back to the system. There is no cache if released chunks stay committed anyway.
 //
 // Pages of the chunks are selected by page_size_log2:
 // * 12: regular.
@@ -116,7 +116,7 @@ namespace cuw4 {
         // there is no memory or if there is no such region.
         [[nodiscard]] Chunk allocate(uint32 region, uint32 hint);
         void deallocate(const Chunk& chunk, uint32 hint);
-        // Gives cached chunks of all regions back to the system. Does nothing if chunks are never decommitted.
+        // Gives cached chunks of all regions back to the system.
         void trim();
 
         // Chunk that contains the pointer, the pointer must belong to the rca. Does not tell if the chunk is in use.

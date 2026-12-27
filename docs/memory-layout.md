@@ -145,4 +145,5 @@ page faults. The number of slots depends on the size of chunks and on `region_ca
 | slots | 4 | 4 | 2 | 1 | 0 |
 
 So at most 56 MiB stay there, for all threads together, and a quarter more if the allocation shadow is on. `cuw4_reclaim` returns them to the
-system. In the statistics these chunks are `committed` but not `used`.
+system. In the statistics these chunks are `committed` but not `used`. With `retain = on` slots are not used: all released chunks stay committed
+in the lists, where threads do not compete.

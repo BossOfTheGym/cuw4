@@ -13,7 +13,7 @@ namespace cuw4 {
         uint64 page_size_log2{}; // 12: regular, 21: transparent huge pages, other: hugetlb
         bool retain{};           // released chunks stay committed
         // Every region keeps released chunks of this total size ready for any thread, but at most 4. Regions with greater chunks
-        // keep nothing, zero turns it off.
+        // keep nothing, zero turns it off. Not used with retain.
         uint64 region_cache_size_log2{};
     };
 

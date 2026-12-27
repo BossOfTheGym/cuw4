@@ -681,8 +681,35 @@ process. So a region keeps a few chunks as they are, in slots like the ones of t
 - A chunk in a slot is still counted as used by the counters of its split, `stats()` subtracts the taken slots. So a chunk passes with one atomic operation.
 - `trim()` empties the slots. It is called by `cuw4_reclaim` and before an allocation fails.
 - A thread killed in the middle loses only the chunk that it was putting or taking.
+- With `retain = on` there are no slots. The lists of 16 splits cost 15 - 30 ns per pair and threads do not meet there, with slots 12 threads
+  fought for 4 words: 26 -> 777 ns.
 
-RESULTS
+gcc, no checks, medians, ns. `one split` is the same library with `splits_log2 = 0`:
+
+| scenario, threads | before | slots | slots, one split | gperftools |
+| --- | --- | --- | --- | --- |
+| `small-lifo` 1 | 18.2 | 18.2 | 18.2 | 12.7 |
+| `small-random` 1 | 26.1 | 26.2 | 25.7 | 16.9 |
+| `small-random` 12 | 29.2 | 29.6 | 29.2 | 33.8 |
+| `thread-churn` 12 | 263 | 150 | 150 | 331 |
+| `medium-random` 12 | 1022 | 983 | 1033 | 4562 |
+| `mixed-random` 8 | 230 | 229 | 230 | 665 |
+| `mixed-exchange` 8 | 455 (319 - 569) | 320 (298 - 374) | 349 (333 - 369) | 220 |
+| `large-random` 4 | 62976 | 39603 | 40294 | 18569 |
+| `medium-random` 12, no cache of the tla | 52724 | 9338 | 9164 | 4534 |
+
+Threads that only take and return chunks, ns per pair, chunks are not touched:
+
+| threads | before | slots | slots, one split | before, `retain` | after, `retain` | one split, `retain` |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 2830 | 9 | 9 | 15 | 15 | 15 |
+| 4 | 16120 | 9 | 9 | 15 | 15 | 609 |
+| 12 | 89490 | 80 | 78 | 19 | 22 | 5356 |
+
+- It helps where chunks go through the rca: threads that start and exit, objects of megabytes, tlas without a cache. The cache of the tla
+  hides the rca in the rest.
+- `shrink`: 8 MiB more resident at the end, 120 instead of 111. The same after a trim.
+- With the default config splits are not needed anymore in these tests. With `retain = on` they are, so they stay.
 
 ### words of pools after stage 17
 

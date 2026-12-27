@@ -54,6 +54,10 @@ namespace cuw4 {
         rca->sharing = config.sharing;
         rca->pages = setup_pages_(rca->regions, layout.regions_size, config.rca.page_size_log2, config.sharing);
         rca->keep_committed = config.rca.retain || rca->pages == VMemPages::HugeTlb;
+        if (rca->keep_committed) {
+            // Lists of splits are as cheap as slots then, and threads do not meet in them.
+            rca->specs.region_cache_size_log2 = 0;
+        }
         RegionPoolsView::create(&rca->pools, rca->specs);
         return {rca};
     }
@@ -124,9 +128,6 @@ namespace cuw4 {
     }
 
     inline void RegionChunkAllocatorView::trim() {
-        if (rca->keep_committed) {
-            return;
-        }
         RegionPoolsView pools = pools_();
         for (uint32 region = 0; region < num_regions(); region++) {
             // not until the slots are empty: other threads may fill them all the time
