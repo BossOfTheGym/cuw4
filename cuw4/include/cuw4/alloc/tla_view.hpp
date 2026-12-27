@@ -112,7 +112,7 @@ namespace cuw4 {
         SegmentPool* create_segment_pool_(const Chunk& chunk, ArenaType type);
         // The arena or the segment pool with this memory is not needed anymore. Its chunk goes to the cache or, if it is too big for it, to
         // the rca.
-        static void release_chunk_(TlaMemoryView view, const void* memory);
+        CUW4_RARE_CALL static void release_chunk_(TlaMemoryView view, const void* memory);
         void return_chunk_(RegionChunkAllocatorView rca, const Chunk& chunk);
 
         Allocator* allocator{};

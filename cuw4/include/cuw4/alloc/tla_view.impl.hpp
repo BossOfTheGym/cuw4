@@ -395,7 +395,7 @@ namespace cuw4 {
         return pool.pool;
     }
 
-    [[gnu::noinline]] inline void TlaMemoryView::release_chunk_(TlaMemoryView view, const void* memory) {
+    CUW4_RARE_CALL [[gnu::noinline]] inline void TlaMemoryView::release_chunk_(TlaMemoryView view, const void* memory) {
         auto [allocator, tla] = view;
         CUW4_ASSERT(ThreadLocalAllocatorView{tla}.busy(), "operation outside of its scope");
         RegionChunkAllocatorView rca = AllocatorView{allocator}.find_rca(memory);

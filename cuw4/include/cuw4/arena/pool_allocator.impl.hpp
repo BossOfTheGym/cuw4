@@ -44,7 +44,7 @@ namespace cuw4 {
         return chunk;
     }
 
-    [[gnu::noinline]] inline SegmentChunkPool* PoolAllocatorView::find_segment_(PoolAllocator* pools, PoolSize pool_size) {
+    CUW4_RARE_CALL [[gnu::noinline]] inline SegmentChunkPool* PoolAllocatorView::find_segment_(PoolAllocator* pools, PoolSize pool_size) {
         ListEntry* segments = &pools->segments[pool_size.index];
         while (ListEntry* entry = list_head(segments)) {
             auto* segment = cuw4_field_to_obj(entry, SegmentChunkPool, list_entry);
@@ -84,7 +84,7 @@ namespace cuw4 {
         return place_segment_(pools, pool, segment);
     }
 
-    [[gnu::noinline]] inline SegmentPool* PoolAllocatorView::place_segment_(
+    CUW4_RARE_CALL [[gnu::noinline]] inline SegmentPool* PoolAllocatorView::place_segment_(
         PoolAllocator* pools, SegmentPool* pool, SegmentChunkPool* segment
     ) {
         SegmentChunkPoolView view{segment};

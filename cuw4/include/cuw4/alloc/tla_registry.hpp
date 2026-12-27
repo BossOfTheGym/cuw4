@@ -69,7 +69,7 @@ namespace cuw4 {
         }
 
         // static for the same reason as TlaMemoryView::allocate_slow_
-        static void maintain_periodically_(TlaMemoryView view);
+        CUW4_RARE_CALL static void maintain_periodically_(TlaMemoryView view);
 
         ThreadLocalAllocator* create_tla_();
         ThreadLocalAllocator* search_all_slots_();

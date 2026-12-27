@@ -45,6 +45,14 @@ namespace cuw4 {
         } \
     } while (0)
 
+// For functions that a hot path calls now and then. clang: they are not inlined and preserve registers themselves, so the hot path has nothing
+// to save at its beginning. gcc does not need it, it saves registers only where it leaves the hot path.
+#ifdef __clang__
+    #define CUW4_RARE_CALL [[clang::preserve_most, clang::noinline]]
+#else
+    #define CUW4_RARE_CALL
+#endif
+
 #define CUW4_FAILS(cond, msg) (!(cond) && ::cuw4::report_failure_(CUW4_SOURCE_LOCATION_, #cond, msg))
 
 #include "cuw4/base/assert.impl.hpp"
