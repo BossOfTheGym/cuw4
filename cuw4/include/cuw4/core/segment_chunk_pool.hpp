@@ -95,7 +95,7 @@ namespace cuw4 {
         // pool_size is what the request leads to, see PoolConfig::find
         void deallocate(void* chunk, uint64 size, PoolSize pool_size);
 
-        // nullptr if the segment is full, the content of the chunk must not be accessed yet
+        // The segment must not be full. The content of the chunk must not be accessed yet.
         [[nodiscard]] void* take();
         void put(void* chunk);
         // A list that is already linked. There is nothing after the tail, whatever its link is.
@@ -113,9 +113,9 @@ namespace cuw4 {
             return segment->num_used;
         }
 
-        // all chunks are in use
+        // All chunks are in use. After an allocation from the list of free chunks this is usually one comparison with zero.
         bool full() const {
-            return segment->num_used == segment->range.end - segment->range.first;
+            return !segment->free && segment->top == segment->range.end;
         }
 
         // nothing is in use

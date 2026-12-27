@@ -102,18 +102,18 @@ namespace cuw4 {
 
     // always_inline: otherwise the view is passed through memory
     [[gnu::always_inline]] inline void* SegmentChunkPoolView::take() {
+        CUW4_ASSERT(!full(), "the segment is full");
         void* chunk = segment->free;
         if (chunk) [[likely]] {
-            segment->free = load_chunk_link(chunk);
+            void* next = load_chunk_link(chunk);
             // the next allocation reads its link and the program writes to it, often it is still in the cache of the thread that has freed it
-            __builtin_prefetch(segment->free, 1);
+            __builtin_prefetch(next, 1);
             // the program may leave the memory as it is, then the mark of a retired chunk would still be there when it is freed again
             store_chunk_link(chunk, nullptr);
-        } else if (segment->top < segment->range.end) {
+            segment->free = next; // after the write to the chunk, so that full() does not read it again
+        } else {
             chunk = segment->range.chunk(segment->top);
             segment->top++;
-        } else {
-            return nullptr;
         }
         segment->num_used++;
         return chunk;
@@ -131,10 +131,11 @@ namespace cuw4 {
     }
 
     inline void* SegmentChunkPoolView::allocate(uint64 size) {
-        void* chunk = take();
-        if (chunk) [[likely]] {
-            begin_use(chunk, size);
+        if (full()) {
+            return nullptr;
         }
+        void* chunk = take();
+        begin_use(chunk, size);
         return chunk;
     }
 

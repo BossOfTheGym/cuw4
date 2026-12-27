@@ -1,7 +1,6 @@
 #pragma once
 
 #include <new>
-#include <utility>
 
 #include "cuw4/arena/pool_allocator.hpp"
 #include "cuw4/base/assert.hpp"
@@ -24,16 +23,23 @@ namespace cuw4 {
 
     // always_inline: this is the hot path, as in ArenaAllocatorView
     [[gnu::always_inline]] inline void* PoolAllocatorView::allocate(uint64 size, PoolSize pool_size) {
-        auto* segment = cuw4_field_to_obj(list_head(&pools->segments[pool_size.index]), SegmentChunkPool, list_entry);
-        void* chunk = segment ? SegmentChunkPoolView{segment}.take() : nullptr;
-        if (!chunk) [[unlikely]] {
-            segment = find_segment_(pools, pool_size);
+        ListEntry* segments = &pools->segments[pool_size.index];
+        auto* segment = cuw4_field_to_obj(segments->next, SegmentChunkPool, list_entry);
+        if (list_empty(segments)) [[unlikely]] {
+            segment = acquire_segment_(pools, pool_size);
             if (!segment) {
                 return nullptr;
             }
-            chunk = SegmentChunkPoolView{segment}.take();
         }
-        SegmentChunkPoolView{segment}.begin_use(chunk, size);
+        SegmentChunkPoolView view{segment};
+        void* chunk = view.take();
+        if (!chunk) {
+            __builtin_unreachable(); // so the caller compares the result with nullptr only if there was no segment
+        }
+        if (view.full()) [[unlikely]] {
+            list_erase(&segment->list_entry);
+        }
+        view.begin_use(chunk, size);
         return chunk;
     }
 
@@ -44,16 +50,7 @@ namespace cuw4 {
         return chunk;
     }
 
-    CUW4_RARE_CALL [[gnu::noinline]] inline SegmentChunkPool* PoolAllocatorView::find_segment_(PoolAllocator* pools, PoolSize pool_size) {
-        ListEntry* segments = &pools->segments[pool_size.index];
-        while (ListEntry* entry = list_head(segments)) {
-            auto* segment = cuw4_field_to_obj(entry, SegmentChunkPool, list_entry);
-            if (!SegmentChunkPoolView{segment}.full()) {
-                return segment;
-            }
-            list_erase(entry);
-        }
-
+    CUW4_RARE_CALL [[gnu::noinline]] inline SegmentChunkPool* PoolAllocatorView::acquire_segment_(PoolAllocator* pools, PoolSize pool_size) {
         SegmentChunkPool* segment = nullptr;
         for (ListEntry* entry = list_head(&pools->pools); entry && !segment;) {
             ListEntry* next = list_next(&pools->pools, entry);
@@ -65,7 +62,7 @@ namespace cuw4 {
             entry = next;
         }
         if (segment) {
-            list_push_head(segments, &segment->list_entry);
+            list_push_head(&pools->segments[pool_size.index], &segment->list_entry);
         }
         return segment;
     }
@@ -77,8 +74,8 @@ namespace cuw4 {
         SegmentChunkPoolView view{segment};
         view.end_use(chunk, size, pool_size);
         view.put(chunk);
-        // it is in its list and stays there, either not empty or the one that is kept
-        if (segment->list_entry.next && (!view.empty() || pools->idle_segments[pool_size.index].segment == segment)) [[likely]] {
+        // it is in its list and stays there: it was not full and is not empty
+        if (segment->list_entry.next && !view.empty()) [[likely]] {
             return nullptr;
         }
         return place_segment_(pools, pool, segment);
@@ -89,25 +86,17 @@ namespace cuw4 {
     ) {
         SegmentChunkPoolView view{segment};
         ListEntry* entry = &segment->list_entry;
-        const uint32 index = view.size().index;
-        const bool listed = entry->next;
+        const bool listed = entry->next; // otherwise it was full
         if (!view.empty()) {
             if (!listed) {
-                list_push_head(&pools->segments[index], entry);
+                list_push_head(&pools->segments[view.size().index], entry);
             }
             return nullptr;
         }
-        IdleSegment& idle = pools->idle_segments[index];
         if (listed) {
             list_erase(entry);
         }
-        if (idle && idle.segment != segment) {
-            return PoolAllocatorView{pools}.release_segment_(pool, segment);
-        }
-        // segments that are in use go first
-        list_push_tail(&pools->segments[index], entry);
-        idle = {segment, pool};
-        return nullptr;
+        return PoolAllocatorView{pools}.release_segment_(pool, segment);
     }
 
     inline SegmentPool* PoolAllocatorView::release_segment_(SegmentPool* pool, SegmentChunkPool* segment) {
@@ -135,29 +124,12 @@ namespace cuw4 {
         return result;
     }
 
-    inline SegmentPool* PoolAllocatorView::take_idle() {
-        for (IdleSegment& idle : pools->idle_segments) {
-            if (!idle) {
-                continue;
-            }
-            auto [segment, pool] = std::exchange(idle, {});
-            list_erase(&segment->list_entry);
-            if (SegmentPool* released = release_segment_(pool, segment)) {
-                return released;
-            }
-        }
-        return nullptr;
-    }
-
+    // Full segments are in no list, they are found by a pointer or in a list of retired ones.
     inline void PoolAllocatorView::unpoison_handles() {
         auto unpoison = [](SegmentChunkPool* segment) { unpoison_memory(segment, sizeof(SegmentChunkPool)); };
         for (uint32 i = 0; i < PoolSize::num_sizes; i++) {
             for (ListEntry* entry = list_head(&pools->segments[i]); entry; entry = list_next(&pools->segments[i], entry)) {
                 unpoison(cuw4_field_to_obj(entry, SegmentChunkPool, list_entry));
-            }
-            // it may be full, then it is in no list
-            if (SegmentChunkPool* idle = pools->idle_segments[i].segment) {
-                unpoison(idle);
             }
         }
         for (ListEntry* entry = list_head(&pools->pools); entry; entry = list_next(&pools->pools, entry)) {

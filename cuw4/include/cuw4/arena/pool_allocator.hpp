@@ -3,13 +3,13 @@
 // Pool allocator: gives out chunks of segments, memory of a single allocation is reused. See segment_pool.hpp for the structure below it.
 // Whoever uses it creates segment pools, finds the pool a pointer belongs to and releases the pools that are returned.
 //
-// * A segment is in the list of its size while something in it is free. A full one leaves the list when an allocation comes across it, not
-//   earlier, a free brings it back. So it does not go back and forth if a thread allocates and frees by turns.
+// * A segment is in the list of its size if and only if a part of its chunks is in use: 0 < num_used < capacity. So any segment of a list has
+//   a chunk to give, and an allocation has to check only if the list is empty.
+// * The allocation that takes the last chunk takes the segment out of the list, the next free brings it back.
+// * An empty segment returns to its segment pool at once, then any size can use it.
 // * A segment pool is in the list of pools while it has free segments, a full one is in no list as well.
 // * This variant does not sort anything: whatever comes back goes to the head, the first element is taken. The first segment pool may have no
 //   place for the size, see SegmentPoolView::acquire, then the next ones are tried.
-// * One empty segment of every size is kept, for the same reason: it stays in the list, at the end, and its segment pool counts it as used.
-//   All other empty segments return to their pools at once. take_idle gives up those that are kept, then any size can use them.
 //
 // Threads: everything is called by the owner thread. Other threads use retire_chunk, see segment_retire.hpp.
 //
@@ -22,21 +22,8 @@
 #include "cuw4/core/segment_pool.hpp"
 
 namespace cuw4 {
-    // The last segment of a size that became empty. It may be in use again, but it cannot be released while it is here. If any segment of the
-    // size is empty, it is this one.
-    struct IdleSegment {
-        // is there an empty segment
-        explicit operator bool() const {
-            return segment && SegmentChunkPoolView{segment}.empty();
-        }
-
-        SegmentChunkPool* segment{}; // may be nullptr
-        SegmentPool* pool{};
-    };
-
     struct PoolAllocator {
         ListEntry segments[PoolSize::num_sizes]{};
-        IdleSegment idle_segments[PoolSize::num_sizes]{};
         ListEntry pools{};
     };
 
@@ -62,9 +49,6 @@ namespace cuw4 {
         // Same for everything that other threads have retired, the segment pool must be popped from RetiredChunks.
         [[nodiscard]] Reclaimed reclaim(SegmentPool* pool);
 
-        // Gives up empty segments that are kept. Returns a segment pool that is not needed anymore, has to be repeated until there is none.
-        [[nodiscard]] SegmentPool* take_idle();
-
         // asan: must be called when the allocator passes from one process to another, see segment_pool.hpp
         void unpoison_handles();
 
@@ -73,9 +57,9 @@ namespace cuw4 {
         }
 
         // Static for the same reason as ArenaAllocatorView::allocate_slow_.
-        // The first segment of the size that is not full, it is in its list. nullptr if there is none.
-        CUW4_RARE_CALL static SegmentChunkPool* find_segment_(PoolAllocator* pools, PoolSize pool_size);
-        // Something was given back to the segment. Returns the segment pool if it is not needed anymore.
+        // The list of the size is empty. Puts a new segment there, nullptr if no segment pool has one. The caller must take a chunk of it.
+        CUW4_RARE_CALL static SegmentChunkPool* acquire_segment_(PoolAllocator* pools, PoolSize pool_size);
+        // Something was given back to the segment: puts it where it belongs. Returns the segment pool if it is not needed anymore.
         CUW4_RARE_CALL static SegmentPool* place_segment_(PoolAllocator* pools, SegmentPool* pool, SegmentChunkPool* segment);
 
         // The segment is empty and in no list, it goes back to its segment pool. Returns the segment pool if it is not needed anymore.
