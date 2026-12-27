@@ -1,13 +1,9 @@
 #pragma once
 
-#include <cerrno>
 #include <charconv>
 #include <cstring>
 
-#include <unistd.h>
-
-#include "cuw4/base/cancellation.hpp"
-#include "cuw4/base/raw_io.hpp"
+#include "cuw4/base/raw_message.hpp"
 
 namespace cuw4 {
     inline RawMessage& RawMessage::append(std::string_view text) {
@@ -41,21 +37,5 @@ namespace cuw4 {
 
     inline std::string_view RawMessage::text() const {
         return {buffer, size};
-    }
-
-    inline bool RawMessage::write_to(int fd) const {
-        CancellationGuard no_cancellation;
-        int saved_errno = errno;
-        uint64 written = 0;
-        while (written < size) {
-            ssize_t result = ::write(fd, buffer + written, size - written);
-            if (result > 0) {
-                written += result;
-            } else if (result == 0 || errno != EINTR) {
-                break;
-            }
-        }
-        errno = saved_errno;
-        return written == size;
     }
 }

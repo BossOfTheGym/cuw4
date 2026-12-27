@@ -19,6 +19,7 @@ A framework for building allocators rather than a single allocator.
 - Readable and compact. No noise, no dead code, no speculative features. This applies to scripts, comments and docs too.
 - Clear structure, clear dependencies between components. One logical unit per file, files stay small.
 - Declarations and implementation are split: `file.hpp` and `file.impl.hpp`, `file.hpp` includes the impl at its end.
+  Code that needs headers of the system is in `.cpp` files, headers do not include them.
 - Code style of cuw3: "pythonic C++". Data is separated from functionality: plain structs + views.
 - Objects are trivial, they are created and destroyed through static functions of their views.
 - Debug macros must not change control flow when they are disabled. Critical checks always stay enabled.

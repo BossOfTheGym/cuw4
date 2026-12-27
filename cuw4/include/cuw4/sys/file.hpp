@@ -24,5 +24,3 @@ namespace cuw4 {
     // Reads a regular file up to the size it has when it is opened. On failure returns empty content and sets errno.
     FileContent read_file(const char* path);
 }
-
-#include "cuw4/sys/file.impl.hpp"

@@ -41,11 +41,13 @@
 ```
 
 Directories in [cuw4/include/cuw4](../cuw4/include/cuw4) have the same names. A layer includes only itself and the
-layers below it. Only the api layer has global state and `.cpp` files, everything else is header-only.
+layers below it. Only the api layer has global state. Code that calls the system
+is in `.cpp` files: [src/base](../cuw4/src/base) and [src/sys](../cuw4/src/sys), they make the static library `cuw4::core`. The rest of the
+layers below the api is header-only.
 
 Data and functions are separated. `struct Thing` is plain data. `struct ThingView` holds a pointer to it and has the
 functions. `ThingView::create` builds the object in memory provided by the caller. `file.hpp` contains declarations and
-the contract, `file.impl.hpp` contains definitions.
+the contract, `file.impl.hpp` or `file.cpp` contains definitions.
 
 ## Where to look
 

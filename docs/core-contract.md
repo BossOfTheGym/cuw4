@@ -51,8 +51,9 @@ is detected.
 
 ## Using a part alone
 
-Everything below the api layer is header-only. This program uses an arena without the rest of the allocator, it only
-needs the include directory:
+Everything below the api layer can be used without the allocator. It is header-only except for the code that calls the system, which is
+in the static library `cuw4::core`. This program uses an arena alone, it is linked with
+`target_link_libraries(example PRIVATE cuw4::core)`:
 
 ```cpp
 #include <cuw4/core/fast_arena.hpp>

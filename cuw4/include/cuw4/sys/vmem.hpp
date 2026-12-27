@@ -47,5 +47,3 @@ namespace cuw4 {
     // Allocates pages of accessible memory. Lack of memory is reported as a failure here, on access it would be a signal.
     bool vmem_populate(void* ptr, uint64 size);
 }
-
-#include "cuw4/sys/vmem.impl.hpp"

@@ -10,7 +10,7 @@
 #include "cuw4/base/backoff.hpp"
 #include "cuw4/base/bits.hpp"
 #include "cuw4/base/conf.hpp"
-#include "cuw4/base/raw_io.hpp"
+#include "cuw4/base/raw_message.hpp"
 #include "cuw4/core/segment_retire.hpp"
 
 namespace cuw4 {

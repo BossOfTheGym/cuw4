@@ -1,4 +1,4 @@
-#pragma once
+#include "cuw4/sys/huge_pages.hpp"
 
 #include <charconv>
 #include <system_error>
@@ -10,10 +10,9 @@
 #include "cuw4/base/bits.hpp"
 #include "cuw4/base/cancellation.hpp"
 #include "cuw4/base/ptr.hpp"
-#include "cuw4/sys/huge_pages.hpp"
 
 namespace cuw4 {
-    inline bool HugePageSizes::contains(uint64 size_log2) const {
+    bool HugePageSizes::contains(uint64 size_log2) const {
         for (uint64 i = 0; i < count; i++) {
             if (sizes_log2[i] == size_log2) {
                 return true;
@@ -22,7 +21,7 @@ namespace cuw4 {
         return false;
     }
 
-    inline uint64 parse_huge_page_size_log2(std::string_view dir_name) {
+    uint64 parse_huge_page_size_log2(std::string_view dir_name) {
         constexpr std::string_view prefix = "hugepages-";
         constexpr std::string_view suffix = "kB";
         if (!dir_name.starts_with(prefix) || !dir_name.ends_with(suffix)) {
@@ -38,7 +37,7 @@ namespace cuw4 {
         return intlog2(size_kb) + 10;
     }
 
-    inline HugePageSizes scan_huge_page_sizes(const char* path) {
+    HugePageSizes scan_huge_page_sizes(const char* path) {
         CancellationGuard no_cancellation;
         HugePageSizes sizes;
         int fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -62,7 +61,7 @@ namespace cuw4 {
         return sizes;
     }
 
-    inline const HugePageSizes& system_huge_page_sizes() {
+    const HugePageSizes& system_huge_page_sizes() {
         static const HugePageSizes sizes = scan_huge_page_sizes("/sys/kernel/mm/hugepages");
         return sizes;
     }

@@ -8,8 +8,6 @@
 // * tsan does not know what a dead owner has done before its death. The owner has to call tsan_release(lock) when the protected
 //   data is in a state that may be left to others.
 
-#include <pthread.h>
-
 #include "cuw4/base/memory.hpp"
 #include "cuw4/base/typedefs.hpp"
 #include "cuw4/sys/heap_sharing.hpp"
@@ -22,7 +20,7 @@ namespace cuw4 {
     };
 
     struct RobustLock {
-        pthread_mutex_t mutex;
+        alignas(8) unsigned char mutex[40]; // pthread_mutex_t
     };
 
     struct RobustLockView {
@@ -42,5 +40,3 @@ namespace cuw4 {
         RobustLock* lock{};
     };
 }
-
-#include "cuw4/sys/robust_lock.impl.hpp"

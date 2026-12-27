@@ -14,17 +14,24 @@
 #include "cuw4/base/conf.hpp"
 
 namespace cuw4 {
-    void warn(std::string_view msg);
+    [[gnu::cold]] void warn(std::string_view msg);
 
     struct SourceLocation {
         const char* file{};
         uint64 line{};
     };
 
-    [[noreturn]] void abort_(SourceLocation location, const char* msg);
-    [[noreturn]] void check_failed_(SourceLocation location, const char* cond, const char* msg);
-    // always returns true
-    bool report_failure_(SourceLocation location, const char* cond, const char* msg);
+    [[noreturn, gnu::cold]] void abort_(SourceLocation location, const char* msg);
+    [[noreturn, gnu::cold]] void check_failed_(SourceLocation location, const char* cond, const char* msg);
+    [[gnu::cold]] void write_check_failure_(SourceLocation location, const char* cond, const char* msg);
+
+    // Always returns true. Inline: the compiler sees it, so the result is not tested and nothing is left if the checks are disabled.
+    inline bool report_failure_(SourceLocation location, const char* cond, const char* msg) {
+        if (conf_checks_enabled) {
+            write_check_failure_(location, cond, msg);
+        }
+        return true;
+    }
 }
 
 #define CUW4_SOURCE_LOCATION_ (::cuw4::SourceLocation{__FILE__, __LINE__})
@@ -54,5 +61,3 @@ namespace cuw4 {
 #endif
 
 #define CUW4_FAILS(cond, msg) (!(cond) && ::cuw4::report_failure_(CUW4_SOURCE_LOCATION_, #cond, msg))
-
-#include "cuw4/base/assert.impl.hpp"

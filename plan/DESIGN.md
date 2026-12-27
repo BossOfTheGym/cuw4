@@ -16,6 +16,7 @@ This file describes what is built. What is going to be built is in `DESIGN_POOLS
 - Memory orders are explicit and justified by a short comment where it is not obvious.
 - Comments explain why, not what. State contracts at the top of the file. No banners, no history, no jokes.
 - `file.hpp`: declarations and contracts. `file.impl.hpp`: definitions (`inline` or templates). Tiny headers may skip the impl.
+- Headers do not include headers of the system. Code that needs them is in `cuw4/src/<layer>/<file>.cpp`, its header has no impl.
 - Headers use `#include "cuw4/<layer>/<file>.hpp"`.
 
 ## Layers
@@ -32,7 +33,12 @@ A layer may include only layers above it in this list.
 | alloc | `.../alloc` | options, stats, tla, allocator, glue views |
 | api | `.../cuw4.hpp`, `cuw4/src` | process state, thread guard, fork handlers, public C interface |
 
-Only the api layer has global state and `.cpp` files. Everything else is header-only and testable in isolation.
+Only the api layer has global state. Everything below it is testable in isolation. There are two libraries:
+
+- `cuw4_core` (`cuw4::core`), static: `cuw4/src/base` and `cuw4/src/sys`, everything that calls the system. The rest of the layers below the
+  api is header-only.
+- `cuw4` (`cuw4::cuw4`), shared or static: `cuw4/src/*.cpp`, linked with `cuw4_core`. The shared one does not export internal functions, so
+  the tests are linked with `cuw4_core` too.
 
 ## base
 
@@ -46,9 +52,9 @@ Only the api layer has global state and `.cpp` files. Everything else is header-
   - `conf_default_<section>_<key>`: initial values of `AllocatorOptions`.
 - `cancellation.hpp`: `CancellationGuard` forbids cancellation of the thread in a scope. Everything that calls open, read, write or
   close holds it: a thread cancelled there would leave locks and tlas in the middle of an operation.
-- `raw_io.hpp`: `RawMessage` builds a message in a fixed stack buffer (`append(std::string_view)`, `append(const char*)`,
-  `append(uint64)`, `append_hex(uint64)`, `append(const void*)`, truncates on overflow), `text()` returns it, `write_to(int fd)`
-  writes it with write(2).
+- `raw_message.hpp`: `RawMessage` builds a message in a fixed stack buffer (`append(std::string_view)`, `append(const char*)`,
+  `append(uint64)`, `append_hex(uint64)`, `append(const void*)`, truncates on overflow), `text()` returns it.
+- `raw_io.hpp`: `write_text(int fd, std::string_view text)` writes with write(2), preserves errno.
 - `assert.hpp`:
   - `CUW4_CHECK(cond, msg)`: critical, always enabled, aborts with file, line, condition and message.
   - `CUW4_ABORT(msg)`: always enabled, noreturn.
@@ -118,7 +124,9 @@ bool vmem_populate(void* ptr, uint64 size); // MADV_POPULATE_WRITE: lack of huge
   `RobustLockView::create(memory, sharing)`, `try_lock() -> RobustLockStatus {Acquired, OwnerDead, Busy}`, `unlock()`,
   `holder()`: id of the thread that holds the lock, zero if there is none or it is dead.
   OwnerDead means the caller owns the lock and the mutex is already made consistent. Calls `tsan_acquire(lock)` on OwnerDead.
+  `RobustLock` is opaque memory for the mutex, its size is verified in `robust_lock.cpp`.
   A held lock is hidden from tsan (`tsan_hide_lock`): a forked child inherits a copy of its state that is never updated.
+- `thread.hpp`: `yield_thread()`.
 
 ## atomic
 
@@ -1000,7 +1008,7 @@ void cuw4_reclaim(); void cuw4_cleanup();
 
 The header can be compiled as C. The shared library exports only these functions (`cuw4/exports.map`) and is never unloaded (`nodelete`).
 
-- `src/process.hpp`: allocator pointer, options, lock, pthread key. `thread_state` (tla) is `thread_local constinit` with the initial-exec tls
+- `src/process.hpp`, private: allocator pointer, options, lock, pthread key. `thread_state` (tla) is `thread_local constinit` with the initial-exec tls
   model (other models may call malloc for the tls block).
 - The allocator is created and the config is read by the first operation. Statistics, reclaim and cleanup create nothing.
 - Thread guard is a pthread key destructor, not a C++ thread_local destructor: `__cxa_thread_atexit` calls calloc. It retires the tla,

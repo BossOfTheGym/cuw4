@@ -3,13 +3,12 @@
 #include <algorithm>
 #include <atomic>
 
-#include <sched.h>
-
 #include "cuw4/alloc/tla_registry.hpp"
 #include "cuw4/atomic/counter.hpp"
 #include "cuw4/base/assert.hpp"
 #include "cuw4/base/ptr.hpp"
 #include "cuw4/base/sanitizers.hpp"
+#include "cuw4/sys/thread.hpp"
 
 namespace cuw4 {
     inline ThreadLocalAllocator* grave_to_tla_(GraveyardEntry* entry) {
@@ -70,7 +69,7 @@ namespace cuw4 {
                 }
                 i++;
             }
-            sched_yield();
+            yield_thread();
         }
         return nullptr;
     }
@@ -98,7 +97,7 @@ namespace cuw4 {
         // Somebody may still hold the lock for a moment after the tla has become free, see claim_ and clean_. The previous owner of the
         // slot has left the tla empty, so it does not matter if somebody is dead.
         while (ThreadLocalAllocatorView{tla}.lock().try_lock() == RobustLockStatus::Busy) {
-            sched_yield();
+            yield_thread();
         }
         return tla;
     }
@@ -144,7 +143,7 @@ namespace cuw4 {
             auto* tla = (ThreadLocalAllocator*)pool.slot(i);
             bool claimed = tla && claim_(tla);
             while (tla && !claimed && in_transition_(tla)) {
-                sched_yield();
+                yield_thread();
                 claimed = claim_(tla);
             }
             if (claimed) {

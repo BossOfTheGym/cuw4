@@ -21,7 +21,7 @@ foreach(source IN LISTS test_sources)
         "CUW4_TEST_BUILD_CONFIG=\"${build_config}\""
         "CUW4_TEST_INSTALLED_CONF=\"${PROJECT_BINARY_DIR}/cuw4/cuw4.conf\""
     )
-    target_link_libraries(${name} PRIVATE cuw4 GTest::gtest_main)
+    target_link_libraries(${name} PRIVATE cuw4 cuw4_core GTest::gtest_main)
     gtest_discover_tests(${name} TEST_PREFIX "${name}." DISCOVERY_MODE PRE_TEST DISCOVERY_TIMEOUT 60)
 endforeach()
 

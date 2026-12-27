@@ -25,5 +25,3 @@ namespace cuw4 {
     // "hugepages-2048kB" -> 21, zero if the name has another format
     uint64 parse_huge_page_size_log2(std::string_view dir_name);
 }
-
-#include "cuw4/sys/huge_pages.impl.hpp"

@@ -2,7 +2,7 @@
 
 cuw4 is a framework for building memory allocators in C++20, and a general purpose allocator built with it.
 
-- The **core** is a set of header-only parts: a source of big blocks of memory, a bump allocator over such a block, pools of
+- The **core** is a set of parts, mostly header-only: a source of big blocks of memory, a bump allocator over such a block, pools of
   equal objects, a lock-free way to return memory to the thread that owns it, atomic lists. Each part has a written
   contract and can be used alone.
 - The **allocator** is glue code over the core with a small C interface. It is thread-safe, never calls `malloc`, and

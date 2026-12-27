@@ -293,3 +293,4 @@ After it the pools are merged if the owner agrees, docs are updated and final nu
 | 25-chunk-index | done, merged: `experiment/chunk-index`; the handle of a chunk is found by formulas only, no tables in `RegionSpecs`: 7 instructions less per object, the time is almost the same, from 1 % more to 3 % less with gcc, 1 - 5 % less with clang |
 | 26-rca-no-splits | done, rejected by the owner: `experiment/rca-no-splits`; usual programs are almost the same, but threads that only take and return chunks are 36 - 205 times slower with 4 - 24 threads. Splits stay |
 | 28-rca-cache | done, merged: `experiment/rca-cache`; a region keeps up to 4 released chunks committed in slots, 56 MiB at most for the main rca. `thread-churn` with 12 threads 263 -> 150 ns, `large-random` with 4 62976 -> 39603, usual scenarios are the same |
+| 29-system-code | done: code that calls the system is in `.cpp` files and the library `cuw4_core`, headers do not include headers of the system |

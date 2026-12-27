@@ -7,7 +7,7 @@
 #include "cuw4/alloc/config_parser.hpp"
 #include "cuw4/alloc/options.hpp"
 #include "cuw4/base/assert.hpp"
-#include "cuw4/base/raw_io.hpp"
+#include "cuw4/base/raw_message.hpp"
 #include "cuw4/core/segment_layout.hpp"
 #include "cuw4/sys/file.hpp"
 

@@ -4,7 +4,7 @@
 
 #include "cuw4/base/assert.hpp"
 #include "cuw4/base/ptr.hpp"
-#include "cuw4/base/raw_io.hpp"
+#include "cuw4/base/raw_message.hpp"
 #include "cuw4/core/alloc_shadow.hpp"
 
 namespace cuw4 {
