@@ -334,8 +334,11 @@ ChunkShadowView chunk_shadow() const;         // falsy if it is off
 RcaStats stats() const;
 ```
 
-- One region per chunk size, all regions have equal size, so everything is found with shifts.
-- A chunk is aligned to its size. A handle is a 192-byte cell with the same index as the chunk.
+- One region per chunk size, all regions have equal size, so everything is found with shifts, there are no tables.
+- A chunk is aligned to its size. A handle is a 192-byte cell with the same index as the chunk. Chunks are numbered like nodes of a binary heap: a region of `n` chunks
+  has the indexes `[n, 2n)`, see "chunk index (stage 25)" below.
+- Shadows of all regions take equal space too, as much as the first region needs. No other one needs more. Gaps appear only if a quarter of the smallest chunk is less than a
+  page, that is with chunks of 4 and 8 KiB, which only tests use.
 - Splits are internal. `hint` (tla id) selects where to start. The split of a chunk is computed from its index.
 - Free chunks of a split are in one of three places: list of committed chunks, list of decommitted chunks, fresh ones that were never
   used. Committed chunks of all splits are tried first, so they are found even if nothing else can be committed (empty hugetlb pool).
@@ -621,6 +624,44 @@ The owner did not want a table: the size is computed by `PoolSize::at_least`, bo
 - clang saved six registers and had a stack protector in both hot paths, because rare calls return into them. With `CUW4_RARE_CALL` (`preserve_most`) there
   is no protector and three and five registers are left: 12.2 -> 11.2 ns for a pair, `small-lifo` 22.3 -> 20.5. This is in the column of the function only, without it the
   function costs clang 1 - 3 ns, more than gcc. gcc does not need it. clang is still 1 - 13 % slower than gcc.
+
+### chunk index (stage 25)
+
+The start of the handles of a region was a load from a table (`first_handle` in `RegionSpecs`) in every free, and the load needed the region first. Now chunks are numbered like
+nodes of a binary heap, `index = ((offset mod 2^R) + 2^R) >> (m + region)`, R is `region_size_log2`, m is `min_chunk_size_log2`. The region of an index is its highest bit.
+
+From the pointer to the handle in `cuw4_free`, gcc, no checks:
+
+| | before | after |
+| --- | --- | --- |
+| instructions, `owns` included | 22 | 16 |
+| loads before the header of the chunk | 6, one of them needs the region | 6, all are constants from one cacheline |
+| cycles of the longest chain, by latencies of Zen 3 | about 11 | 7 |
+
+Small things in the same place: `owns` compares the region and not the offset, `locate` needs this shift too. The handle is not compared with `nullptr` for the second time. The header of
+the chunk is read once and not twice. All fields for this are in the first cacheline of the rca.
+
+Medians of 9 runs over 3 copies of every library, no checks, ns / instructions per object, 4 threads are on one L3:
+
+| scenario, threads | before, gcc | after, gcc | before, clang | after, clang | gperftools |
+| --- | --- | --- | --- | --- | --- |
+| 100 B, 1 | 10.2 / 201 | 10.2 / 194 | - | - | 3.8 / 73 |
+| `small-pair`, 1 | 20.1 / 270 | 19.4 / 263 | - | - | 12.9 / 154 |
+| `small-lifo`, 1 | 18.4 / 243 | 18.2 / 236 | 20.2 / 256 | 19.3 / 249 | 12.2 / 135 |
+| `small-random`, 1 | 26.1 / 254 | 26.4 / 247 | 27.3 / 267 | 27.0 / 261 | 17.1 / 141 |
+| `medium-lifo`, 1 | 79.4 / 378 | 78.0 / 369 | - | - | 119.3 / 215 |
+| `mixed-random`, 1 | 92.8 / 284 | 90.3 / 277 | - | - | 45.8 / 163 |
+| `small-pair`, 12 | 21.0 | 21.0 | - | - | 34.7 |
+| `small-lifo`, 12 | 20.3 | 19.8 | 22.2 | 21.2 | 40.9 |
+| `small-random`, 12 | 28.8 | 28.5 | 30.1 | 29.4 | 33.7 |
+| `small-exchange`, 4 | 58.6 | 58.1 | - | - | 29.7 |
+| `small-pipe`, 4 | 55.8 | 56.1 | - | - | 84.9 |
+
+- 7 instructions less per object, the time with gcc is from 1 % more to 3 % less, with clang 1 - 5 % less. This is close to the noise: runs of one library differ by 5 - 10 %.
+- The indexes below the last region are not used, `2^(R - m - last region)` of them. A shift of the array would save these addresses, but it would be needed for handles, links and owners
+  separately, and it saves no physical memory.
+- `(offset + 2 * 2^R) >> (m + region)` needs no `mod`, the ranges of regions do not overlap either. Not taken: there are gaps between them and the array is 1.5 times longer, while `mod` is
+  computed in parallel with the region and does not make the chain longer.
 
 ### words of pools after stage 17
 

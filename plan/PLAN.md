@@ -286,3 +286,4 @@ After it the pools are merged if the owner agrees, docs are updated and final nu
 | 19-pools | done, merged: tuning + limit + word of a segment, the limit of pools is 32 KiB |
 | 16-pools-comparison | done: pools are merged. Against `master`: `small-replacement` 822 -> 82 MiB, `lifetimes` 4349 -> 80, `small-random` with 12 threads 203 -> 28 ns; `small-pipe` with 4 threads 15 -> 53 without checks, 41 -> 53 with them |
 | 20-pool-size-function | done, not merged: `experiment/pool-size-function`; the size of a pool is computed, no table, one limit `max_size_log2`. Small sizes 5 - 10 % slower, 16 - 32 KiB a third faster; clang saves fewer registers in the hot paths |
+| 25-chunk-index | done, not merged: `experiment/chunk-index`; the handle of a chunk is found by formulas only, no tables in `RegionSpecs`: 7 instructions less per object, the time is almost the same, from 1 % more to 3 % less with gcc, 1 - 5 % less with clang |
