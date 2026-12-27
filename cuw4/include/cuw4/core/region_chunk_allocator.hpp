@@ -13,6 +13,9 @@
 // chunks and their shadows. Failure of commit is a failure of allocation, the rca stays usable. If the heap is shared commit
 // does nothing (see vmem.hpp), so lack of regular memory shows itself on access.
 //
+// Cache: a region keeps a few released chunks committed, whoever needs a chunk takes them first, see region_cache_size_log2 and
+// region_pools.hpp. trim gives them back to the system.
+//
 // Pages of the chunks are selected by page_size_log2:
 // * 12: regular.
 // * 21: transparent huge pages. Regular if the system does not have them.
@@ -82,7 +85,7 @@ namespace cuw4 {
     struct RcaRegionStats {
         uint64 total{};
         uint64 used{};
-        uint64 committed{}; // used and retained
+        uint64 committed{}; // used, retained and cached
     };
 
     struct RcaStats {
@@ -112,7 +115,9 @@ namespace cuw4 {
         // Hint is any number that differs between threads, it reduces contention. Empty chunk if the region is exhausted, if
         // there is no memory or if there is no such region.
         [[nodiscard]] Chunk allocate(uint32 region, uint32 hint);
-        void deallocate(const Chunk& chunk);
+        void deallocate(const Chunk& chunk, uint32 hint);
+        // Gives cached chunks of all regions back to the system. Does nothing if chunks are never decommitted.
+        void trim();
 
         // Chunk that contains the pointer, the pointer must belong to the rca. Does not tell if the chunk is in use.
         Chunk locate(const void* ptr) const;
@@ -152,6 +157,8 @@ namespace cuw4 {
 
         Chunk chunk_(const ChunkLocation& location) const;
         void* handle_(uint64 handle) const;
+        // to the lists
+        void release_(const Chunk& chunk);
         bool commit_(const Chunk& chunk);
         void decommit_(const Chunk& chunk);
 

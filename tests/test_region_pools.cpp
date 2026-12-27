@@ -103,7 +103,36 @@ TEST_F(RegionPoolsTest, ChunkReturnsToItsSplit) {
     EXPECT_EQ(view.take_not_committed(0, 1), 32u);
 }
 
+TEST_F(RegionPoolsTest, Slots) {
+    // no cache in the config: no slots
+    EXPECT_FALSE(view.try_put_to_slot(locate(0, 0), 0));
+    EXPECT_EQ(view.take_from_slot(0, 0), null_handle);
+
+    specs.region_cache_size_log2 = 13; // 2 chunks, 1, 0
+    EXPECT_TRUE(view.try_put_to_slot(locate(0, 5), 0xFFFFFFFF));
+    EXPECT_EQ(view.count_in_slots(0), 1u);
+    EXPECT_TRUE(view.try_put_to_slot(locate(0, 9), 1));
+    EXPECT_FALSE(view.try_put_to_slot(locate(0, 7), 0));
+    EXPECT_TRUE(view.try_put_to_slot(locate(1, 2), 7));
+    EXPECT_FALSE(view.try_put_to_slot(locate(1, 3), 0));
+    EXPECT_FALSE(view.try_put_to_slot(locate(2, 0), 0));
+    EXPECT_EQ(view.count_in_slots(0), 2u);
+    EXPECT_EQ(view.count_in_slots(1), 1u);
+    EXPECT_EQ(view.count_in_slots(2), 0u);
+
+    // hint selects the first slot, the others are found too
+    EXPECT_EQ(view.take_from_slot(0, 3), 37u);
+    EXPECT_EQ(view.take_from_slot(0, 3), 41u);
+    EXPECT_EQ(view.take_from_slot(0, 3), null_handle);
+    EXPECT_EQ(view.take_from_slot(1, 0), 18u);
+    EXPECT_EQ(view.take_from_slot(1, 0), null_handle);
+    // lists are not affected
+    EXPECT_EQ(view.take_committed(0, 0), null_handle);
+    EXPECT_EQ(view.take_not_committed(0, 0), 32u);
+}
+
 TEST_F(RegionPoolsDeathTest, InvalidRegion) {
+    EXPECT_ASSERT((void)view.take_from_slot(3, 0), "invalid region");
     EXPECT_ASSERT((void)view.take_committed(3, 0), "invalid region");
     EXPECT_ASSERT((void)view.take_not_committed(3, 0), "invalid region");
 }
@@ -114,6 +143,7 @@ TEST_F(RegionPoolsTest, ChunkHasOneHolder) {
     constexpr uint num_operations = 50000;
     constexpr uint64 max_held = 6;
 
+    specs.region_cache_size_log2 = 14; // 4 slots
     std::vector<uint32> holders(specs.num_handles()); // not atomic: ownership of a chunk must be enough
     std::atomic<uint64> num_errors{};
     run_threads(num_threads, [&](uint thread) {
@@ -126,6 +156,9 @@ TEST_F(RegionPoolsTest, ChunkHasOneHolder) {
             held.pop_back();
             num_errors += holders[handle] != thread + 1;
             holders[handle] = 0;
+            if (random() % 2 && view.try_put_to_slot(specs.locate_handle(handle), thread)) {
+                return;
+            }
             if (random() % 2) {
                 view.put_committed(specs.locate_handle(handle));
             } else {
@@ -134,7 +167,10 @@ TEST_F(RegionPoolsTest, ChunkHasOneHolder) {
         };
         for (uint i = 0; i < num_operations; i++) {
             if (held.size() < max_held && random() % 3) {
-                uint32 handle = random() % 2 ? view.take_committed(0, thread) : view.take_not_committed(0, thread);
+                uint32 handle = view.take_from_slot(0, thread);
+                if (handle == null_handle) {
+                    handle = random() % 2 ? view.take_committed(0, thread) : view.take_not_committed(0, thread);
+                }
                 if (handle != null_handle) {
                     num_errors += holders[handle] != 0;
                     holders[handle] = thread + 1;
@@ -152,6 +188,9 @@ TEST_F(RegionPoolsTest, ChunkHasOneHolder) {
 
     std::vector<uint32> handles = drain(0, 0);
     for (uint32 handle = view.take_committed(0, 0); handle != null_handle; handle = view.take_committed(0, 0)) {
+        handles.push_back(handle);
+    }
+    for (uint32 handle = view.take_from_slot(0, 0); handle != null_handle; handle = view.take_from_slot(0, 0)) {
         handles.push_back(handle);
     }
     std::sort(handles.begin(), handles.end());

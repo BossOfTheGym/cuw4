@@ -48,6 +48,7 @@ cuw4: warning: options: section [allocator] is replaced by its defaults: max_thr
 | less reserved address space | `[rca] region_size_log2` |
 | more memory in chunks of one size | `[rca] region_size_log2`, up to 42 |
 | less memory kept by threads | `[allocator] cache_size_log2`, zero turns the cache off, see [benchmarks](benchmarks.md) for the price |
+| no unused memory kept for all threads | `[rca] region_cache_size_log2 = 0`, by default up to 56 MiB, see [memory layout](memory-layout.md#commit-and-decommit) |
 | big chunks not kept by threads | `[allocator] max_cached_chunk_size_log2` |
 | memory freed by other threads comes back sooner | `[reclaim] retired_period` |
 | less memory if objects of 32 - 256 KiB die in random order | `[pool] max_size_log2 = 18`, see [below](#limit-of-pools) |

@@ -178,6 +178,14 @@ namespace cuw4 {
         return {};
     }
 
+    inline void AllocatorView::trim() {
+        for (uint32 kind = 0; kind < num_rcas; kind++) {
+            if (RegionChunkAllocatorView view = rca((RcaKind)kind)) {
+                view.trim();
+            }
+        }
+    }
+
     inline bool AllocatorView::abandoned(const void* ptr) const {
         for (Allocator* prev = allocator->prev_abandoned; prev; prev = prev->prev_abandoned) {
             if (AllocatorView{prev}.find_rca(ptr)) {

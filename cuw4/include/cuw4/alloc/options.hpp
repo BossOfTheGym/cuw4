@@ -54,7 +54,7 @@ namespace cuw4 {
     struct AllocatorOptions {
         CommonOptions allocator;
         ReclaimOptions reclaim;
-        // [rca], the page size is not configurable
+        // [rca], the page size is not configurable. Regions of [rca_huge] have no cache, its chunks are retained by default.
         RcaConfig rca{
             .region_size_log2 = conf_default_rca_region_size_log2,
             .min_chunk_size_log2 = conf_default_rca_min_chunk_size_log2,
@@ -62,6 +62,7 @@ namespace cuw4 {
             .splits_log2 = conf_default_rca_splits_log2,
             .page_size_log2 = 12,
             .retain = conf_default_rca_retain,
+            .region_cache_size_log2 = conf_default_rca_region_cache_size_log2,
         };
         HugeRcaOptions rca_huge;
         PoolConfig pool{

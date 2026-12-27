@@ -45,6 +45,9 @@ chunks of other sizes that fit the request are used.
 A region is divided into equal parts called splits, 16 by default. Every split has its own lists of free chunks. Threads
 start their search from different splits, so they rarely compete.
 
+Besides that a region has a few slots, up to 4. A slot keeps one released chunk with its memory, ready for any thread. See
+[below](#commit-and-decommit).
+
 ## From a pointer to its arena or pool
 
 All sizes are powers of two, so this is a subtraction and a few shifts:
@@ -130,5 +133,16 @@ two needs no padding for its alignment. The first 8 bytes of a free piece are a 
 Protection of memory belongs to a process, so a shared heap cannot use it. For this reason lack of memory in a shared
 heap may show itself not as a failed allocation but on the first access.
 
-A chunk that a thread has released stays in the cache of its tla or, if it does not fit there, goes to the rca. The rca returns the memory to the
-system, unless `retain` is on or the chunk consists of explicit huge pages.
+A chunk that a thread has released stays in the cache of its tla or, if it does not fit there, goes to the rca. The rca puts it into an empty
+slot of its region. If there is none, the rca returns the memory to the system, unless `retain` is on or the chunk consists of explicit huge
+pages.
+
+Whoever needs a chunk looks into the slots first. The chunk is taken with one atomic exchange, as it is: nothing is committed, and there are no
+page faults. The number of slots depends on the size of chunks and on `region_cache_size_log2`. With the default 24:
+
+| chunks | 2 MiB | 4 MiB | 8 MiB | 16 MiB | 32 MiB and more |
+| --- | --- | --- | --- | --- | --- |
+| slots | 4 | 4 | 2 | 1 | 0 |
+
+So at most 56 MiB stay there, for all threads together, and a quarter more if the allocation shadow is on. `cuw4_reclaim` returns them to the
+system. In the statistics these chunks are `committed` but not `used`.

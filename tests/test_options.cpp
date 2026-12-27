@@ -106,6 +106,7 @@ namespace {
         "rca/max_chunk_size_log2 = 26",
         "rca/splits_log2 = 4",
         "rca/retain = off",
+        "rca/region_cache_size_log2 = 24",
         "rca_huge/enabled = off",
         "rca_huge/page_size_log2 = 30",
         "rca_huge/region_size_log2 = 36",
@@ -171,7 +172,7 @@ TEST(Options, EveryKeyIsParsed) {
         "[allocator]\nheap_sharing = shared\nmax_threads = 7\nsize_cutoff_log2 = 10\nmax_alignment_log2 = 16\n"
         "cache_size_log2 = 0\nmax_cached_chunk_size_log2 = 20\n"
         "[reclaim]\nretired_period = 1\ndead_period = 2\nmax_arenas_per_reclaim = 3\n"
-        "[rca]\nregion_size_log2 = 30\nmin_chunk_size_log2 = 16\nmax_chunk_size_log2 = 22\nsplits_log2 = 3\nretain = on\n"
+        "[rca]\nregion_size_log2 = 30\nmin_chunk_size_log2 = 16\nmax_chunk_size_log2 = 22\nsplits_log2 = 3\nretain = on\nregion_cache_size_log2 = 0\n"
         "[rca_huge]\nenabled = on\npage_size_log2 = 21\nregion_size_log2 = 35\nmin_chunk_size_log2 = 25\n"
         "max_chunk_size_log2 = 28\nsplits_log2 = 1\nretain = off\n"
         "[pool]\nmax_size_log2 = 14\nsegment_size_log2 = 16\n"
@@ -180,7 +181,7 @@ TEST(Options, EveryKeyIsParsed) {
         [](AllocatorOptions& options) {
             options.allocator = {HeapSharing::Shared, 7, 10, 16, 0, 20};
             options.reclaim = {1, 2, 3};
-            options.rca = {30, 16, 22, 3, 12, true};
+            options.rca = {30, 16, 22, 3, 12, true, 0};
             options.rca_huge = {true, {35, 25, 28, 1, 21, false}};
             options.pool = {14, 16};
             options.segment_arena = {11, 16};
@@ -256,6 +257,7 @@ TEST(Options, InvalidAllocatorSection) {
     expect_invalid("allocator", "max_alignment_log2 = 22", bad_alignment);
     expect_invalid("allocator", "cache_size_log2 = 31", "cache_size_log2 is greater than 30");
     expect_invalid("allocator", "max_cached_chunk_size_log2 = 31", "max_cached_chunk_size_log2 is greater than 30");
+    expect_invalid("rca", "region_cache_size_log2 = 31", "region_cache_size_log2 is greater than 30");
 }
 
 TEST(Options, InvalidReclaimSection) {
@@ -417,11 +419,12 @@ TEST(Options, LimitsAreInclusive) {
         "[allocator]\nheap_sharing = private\nmax_threads = 1048576\nsize_cutoff_log2 = 21\nmax_alignment_log2 = 21\n"
         "cache_size_log2 = 30\nmax_cached_chunk_size_log2 = 30\n"
         "[rca]\nregion_size_log2 = 30\nmin_chunk_size_log2 = 21\nmax_chunk_size_log2 = 26\nsplits_log2 = 4\nretain = on\n"
+        "region_cache_size_log2 = 30\n"
         "[pool]\nmax_size_log2 = 20\nsegment_size_log2 = 21\n"
         "[segment_arena]\nmax_size_log2 = 20\nsegment_size_log2 = 21\n",
         [](AllocatorOptions& options) {
             options.allocator = {HeapSharing::Private, 1 << 20, 21, 21, 30, 30};
-            options.rca = {30, 21, 26, 4, 12, true};
+            options.rca = {30, 21, 26, 4, 12, true, 30};
             options.pool = {20, 21};
             options.segment_arena = {20, 21};
         }
@@ -431,11 +434,12 @@ TEST(Options, LimitsAreInclusive) {
         "cache_size_log2 = 0\nmax_cached_chunk_size_log2 = 0\n"
         "[rca]\nregion_size_log2 = " + to_text(conf_max_region_size_log2) + "\nmin_chunk_size_log2 = "
             + to_text(conf_min_chunk_size_log2) + "\nmax_chunk_size_log2 = 21\nsplits_log2 = 0\nretain = off\n"
+        "region_cache_size_log2 = 0\n"
         "[pool]\nmax_size_log2 = 5\nsegment_size_log2 = 9\n"
         "[segment_arena]\nmax_size_log2 = 5\nsegment_size_log2 = 9\n",
         [](AllocatorOptions& options) {
             options.allocator = {HeapSharing::Private, 1, 5, 5, 0, 0};
-            options.rca = {conf_max_region_size_log2, conf_min_chunk_size_log2, 21, 0, 12, false};
+            options.rca = {conf_max_region_size_log2, conf_min_chunk_size_log2, 21, 0, 12, false, 0};
             options.pool = {5, 9}; // a segment has to be bigger than its handle
             options.segment_arena = {5, 9};
         }
