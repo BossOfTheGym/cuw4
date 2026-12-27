@@ -30,6 +30,7 @@ namespace cuw4 {
         visit("rca", "max_chunk_size_log2", options.rca.max_chunk_size_log2);
         visit("rca", "splits_log2", options.rca.splits_log2);
         visit("rca", "retain", options.rca.retain);
+        visit("rca", "region_cache_size_log2", options.rca.region_cache_size_log2);
 
         visit("rca_huge", "enabled", options.rca_huge.enabled);
         visit("rca_huge", "page_size_log2", options.rca_huge.config.page_size_log2);

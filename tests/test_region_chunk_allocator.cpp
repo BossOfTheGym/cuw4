@@ -30,8 +30,11 @@ namespace {
     constexpr RcaDiagnostics no_diagnostics{};
     constexpr RcaDiagnostics all_diagnostics{.alloc_shadow = true, .chunk_shadow = true};
 
+    // 4, 2 and 1 slots in the regions of small_config
+    constexpr uint64 small_cache_size_log2 = 14;
+
     // regions of 32, 16 and 8 chunks, 4 splits
-    RcaConfig small_config(bool retain = false) {
+    RcaConfig small_config(bool retain = false, uint64 region_cache_size_log2 = 0) {
         return {
             .region_size_log2 = 17,
             .min_chunk_size_log2 = 12,
@@ -39,6 +42,7 @@ namespace {
             .splits_log2 = 2,
             .page_size_log2 = 12,
             .retain = retain,
+            .region_cache_size_log2 = region_cache_size_log2,
         };
     }
 
@@ -114,7 +118,7 @@ namespace {
             std::set<void*> addresses;
             for (const Chunk& chunk : chunks) {
                 addresses.insert(chunk.memory);
-                view.deallocate(chunk);
+                view.deallocate(chunk, 0);
             }
             return addresses.size();
         }
@@ -127,8 +131,16 @@ namespace {
     };
 
     // Makes commit and decommit of private memory fail: there is no mapping. The range is reserved again by the destructor.
+    // tsan maps blocks of 256 KiB for itself at any moment. A page on each side, if there is nothing yet, keeps the hole from being a part
+    // of a bigger one where such a block fits.
     struct UnmappedRange {
         explicit UnmappedRange(Memory memory) : memory{memory} {
+            const uint64 page = vmem_page_size();
+            for (void* ptr : {(void*)((char*)memory.ptr - page), (void*)((char*)memory.ptr + memory.size)}) {
+                if (mmap(ptr, page, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) == ptr) {
+                    guards.push_back(ptr);
+                }
+            }
             EXPECT_EQ(munmap(memory.ptr, memory.size), 0);
         }
 
@@ -137,9 +149,13 @@ namespace {
         ~UnmappedRange() {
             int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE;
             EXPECT_EQ(mmap(memory.ptr, memory.size, PROT_NONE, flags, -1, 0), memory.ptr);
+            for (void* ptr : guards) {
+                EXPECT_EQ(munmap(ptr, vmem_page_size()), 0);
+            }
         }
 
         Memory memory;
+        std::vector<void*> guards;
     };
 
     uint64 num_resident_pages(Memory memory) {
@@ -155,6 +171,11 @@ namespace {
     bool is_filled_with(Memory memory, char value) {
         auto* data = (const char*)memory.ptr;
         return std::all_of(data, data + memory.size, [value](char byte) { return byte == value; });
+    }
+
+    // the cache is not used with retain
+    std::vector<RcaConfig> small_configs() {
+        return {small_config(false), small_config(false, small_cache_size_log2), small_config(true)};
     }
 
     void expect_region_stats(TestRca& rca, uint32 region, uint64 total, uint64 used, uint64 committed) {
@@ -277,7 +298,7 @@ TEST_P(RcaTest, BigRegions) {
             EXPECT_EQ(chunk.shadow.size, chunk.size / 4);
             *((char*)chunk.memory + chunk.size - 1) = 1;
             *((char*)chunk.shadow.ptr + chunk.shadow.size - 1) = 1;
-            rca->deallocate(chunk);
+            rca->deallocate(chunk, 0);
         }
         expect_region_stats(rca, region, uint64{1} << (15 - region), 0, 0);
     }
@@ -309,7 +330,7 @@ TEST_P(RcaTest, ShadowIsLazy) {
     EXPECT_LE(num_resident, (1 << 21) / vmem_page_size()); // the system may use a huge page
 
     unpoison_memory(chunk.memory, chunk.size);
-    rca->deallocate(chunk);
+    rca->deallocate(chunk, 0);
     EXPECT_EQ(num_resident_pages(chunk.shadow), 0u);
 }
 
@@ -320,8 +341,8 @@ TEST_P(RcaTest, ShadowIsEmptyIfDisabled) {
 }
 
 TEST_P(RcaTest, Exhaustion) {
-    for (bool retain : {false, true}) {
-        TestRca rca{small_config(retain), no_diagnostics, GetParam()};
+    for (const RcaConfig& config : small_configs()) {
+        TestRca rca{config, no_diagnostics, GetParam()};
         std::vector<Chunk> chunks = rca.allocate_all(1, 3);
         ASSERT_EQ(chunks.size(), 16u);
         EXPECT_FALSE(rca->allocate(1, 0));
@@ -331,7 +352,7 @@ TEST_P(RcaTest, Exhaustion) {
 
         // the only free chunk is found from any split
         for (uint32 i = 0; i < 16; i++) {
-            rca->deallocate(chunks[i]);
+            rca->deallocate(chunks[i], 0);
             Chunk chunk = rca->allocate(1, i / 3);
             ASSERT_TRUE(chunk);
             EXPECT_EQ(chunk.memory, chunks[i].memory);
@@ -339,7 +360,7 @@ TEST_P(RcaTest, Exhaustion) {
             EXPECT_FALSE(rca->allocate(1, i));
         }
         for (const Chunk& chunk : chunks) {
-            rca->deallocate(chunk);
+            rca->deallocate(chunk, 0);
         }
         EXPECT_EQ(rca.count_available(1), 16u);
     }
@@ -388,7 +409,7 @@ TEST_P(RcaDeathTest, ForeignPointers) {
     for (void* ptr : foreign) {
         EXPECT_FALSE(rca->owns(ptr)) << ptr;
         EXPECT_ASSERT(rca->locate(ptr), "pointer does not belong to the rca");
-        EXPECT_DEATH(rca->deallocate({.memory = ptr}), "chunk does not belong to the rca");
+        EXPECT_DEATH(rca->deallocate({.memory = ptr}, 0), "chunk does not belong to the rca");
     }
 }
 
@@ -397,12 +418,12 @@ TEST_P(RcaDeathTest, InvalidChunk) {
     Chunk chunk = rca->allocate(1, 0);
     Chunk inner = chunk;
     inner.memory = (char*)inner.memory + 16;
-    EXPECT_DEATH(rca->deallocate(inner), "invalid chunk");
+    EXPECT_DEATH(rca->deallocate(inner, 0), "invalid chunk");
     Chunk other = chunk;
     other.location.handle++;
-    EXPECT_DEATH(rca->deallocate(other), "invalid chunk");
-    EXPECT_DEATH(rca->deallocate({}), "chunk does not belong to the rca");
-    rca->deallocate(chunk);
+    EXPECT_DEATH(rca->deallocate(other, 0), "invalid chunk");
+    EXPECT_DEATH(rca->deallocate({}, 0), "chunk does not belong to the rca");
+    rca->deallocate(chunk, 0);
 }
 
 TEST_P(RcaTest, DeallocateReturnsMemory) {
@@ -414,7 +435,7 @@ TEST_P(RcaTest, DeallocateReturnsMemory) {
     fill(chunk.shadow, 1);
     EXPECT_EQ(num_resident_pages(memory), 4u);
     EXPECT_EQ(num_resident_pages(chunk.shadow), 1u);
-    rca->deallocate(chunk);
+    rca->deallocate(chunk, 0);
     EXPECT_EQ(num_resident_pages(memory), 0u);
     EXPECT_EQ(num_resident_pages(chunk.shadow), 0u);
 
@@ -431,7 +452,7 @@ TEST_P(RcaTest, RetainKeepsMemory) {
     Memory memory{chunk.memory, chunk.size};
     fill(memory, 1);
     fill(chunk.shadow, 1);
-    rca->deallocate(chunk);
+    rca->deallocate(chunk, 0);
     EXPECT_EQ(num_resident_pages(memory), 4u);
     EXPECT_EQ(num_resident_pages(chunk.shadow), 1u);
 
@@ -440,6 +461,72 @@ TEST_P(RcaTest, RetainKeepsMemory) {
     ASSERT_EQ(again.memory, chunk.memory);
     EXPECT_TRUE(is_filled_with(memory, 1));
     EXPECT_NE(rca->allocate(2, 0).memory, chunk.memory);
+}
+
+TEST_P(RcaTest, CachedChunkIsPassedAsItIs) {
+    TestRca rca{small_config(false, small_cache_size_log2), all_diagnostics, GetParam()};
+    Chunk chunk = rca->allocate(0, 0);
+    Memory memory{chunk.memory, chunk.size};
+    fill(memory, 1);
+    fill(chunk.handle, 2);
+    fill(chunk.shadow, 3);
+    rca->deallocate(chunk, 0);
+    expect_region_stats(rca, 0, 32, 0, 1);
+
+    // from another split and another slot
+    Chunk again = rca->allocate(0, 3);
+    ASSERT_EQ(again.memory, chunk.memory);
+    EXPECT_TRUE(is_filled_with(memory, 1));
+    EXPECT_TRUE(is_filled_with(again.handle, 2));
+    EXPECT_TRUE(is_filled_with(again.shadow, 3));
+    expect_region_stats(rca, 0, 32, 1, 1);
+    EXPECT_NE(rca->allocate(0, 0).memory, chunk.memory);
+}
+
+TEST_P(RcaTest, CacheIsLimited) {
+    TestRca rca{small_config(false, small_cache_size_log2), all_diagnostics, GetParam()};
+    for (uint32 region = 0; region < 3; region++) {
+        const uint32 num_slots = 4 >> region;
+        std::vector<Chunk> chunks = rca.allocate_all(region);
+        for (uint32 i = 0; i < chunks.size(); i++) {
+            fill({chunks[i].memory, chunks[i].size}, 1);
+            rca->deallocate(chunks[i], i / 3);
+            expect_region_stats(rca, region, chunks.size(), chunks.size() - i - 1, chunks.size() - i - 1 + std::min(i + 1, num_slots));
+            // chunks that found no slot are decommitted
+            EXPECT_EQ(num_resident_pages({chunks[i].memory, chunks[i].size}), i < num_slots ? chunks[i].size / vmem_page_size() : 0);
+        }
+        EXPECT_EQ(rca.count_available(region), chunks.size());
+
+        rca->trim();
+        expect_region_stats(rca, region, chunks.size(), 0, 0);
+        for (const Chunk& chunk : chunks) {
+            EXPECT_EQ(num_resident_pages({chunk.memory, chunk.size}), 0u);
+            EXPECT_EQ(num_resident_pages(chunk.shadow), 0u);
+        }
+        EXPECT_EQ(rca.count_available(region), chunks.size());
+    }
+}
+
+TEST_P(RcaTest, RetainedChunksAreNotCached) {
+    TestRca rca{small_config(true, small_cache_size_log2), no_diagnostics, GetParam()};
+    Chunk chunk = rca->allocate(0, 0);
+    rca->deallocate(chunk, 0);
+    EXPECT_EQ(rca->pools_().count_in_slots(0), 0u);
+    rca->trim();
+    expect_region_stats(rca, 0, 32, 0, 1);
+    EXPECT_EQ(rca->allocate(0, 1).memory, chunk.memory);
+}
+
+TEST_P(RcaDeathTest, HandlesOfCachedChunksArePoisoned) {
+    TestRca rca{small_config(false, small_cache_size_log2), no_diagnostics, GetParam()};
+    Chunk chunk = rca->allocate(0, 0);
+    auto* handle = (volatile char*)chunk.handle.ptr;
+    rca->deallocate(chunk, 0);
+    if (conf_asan_enabled && GetParam() == Private) {
+        EXPECT_DEATH(handle[0] = 1, "use-after-poison");
+    }
+    ASSERT_EQ(rca->allocate(0, 0).handle.ptr, chunk.handle.ptr);
+    handle[0] = 1;
 }
 
 TEST_P(RcaTest, Stats) {
@@ -456,8 +543,8 @@ TEST_P(RcaTest, Stats) {
             chunks.push_back(rca->allocate(1, hint));
         }
         expect_region_stats(rca, 1, 16, 5, 5);
-        rca->deallocate(chunks[0]);
-        rca->deallocate(chunks[1]);
+        rca->deallocate(chunks[0], 0);
+        rca->deallocate(chunks[1], 0);
         expect_region_stats(rca, 1, 16, 3, retain ? 5 : 3);
         chunks[0] = rca->allocate(1, 0);
         expect_region_stats(rca, 1, 16, 4, retain ? 5 : 4);
@@ -489,7 +576,7 @@ TEST(Rca, CommitFailure) {
         for (const Chunk& chunk : chunks) {
             fill({chunk.memory, chunk.size}, 1);
             fill(chunk.shadow, 1);
-            rca->deallocate(chunk);
+            rca->deallocate(chunk, 0);
         }
         expect_region_stats(rca, 0, 32, 0, 0);
     }
@@ -501,9 +588,9 @@ TEST(Rca, RetainedChunksAreAvailableAfterCommitFailure) {
     std::vector<Chunk> chunks{rca->allocate(0, 0), rca->allocate(0, 0), rca->allocate(0, 2)};
     Memory rest{(char*)chunks[1].memory + chunks[1].size, 6 * chunks[1].size};
     UnmappedRange unmapped{rest};
-    rca->deallocate(chunks[0]);
-    rca->deallocate(chunks[1]);
-    rca->deallocate(chunks[2]);
+    rca->deallocate(chunks[0], 0);
+    rca->deallocate(chunks[1], 0);
+    rca->deallocate(chunks[2], 0);
     for (uint32 round = 0; round < 10; round++) {
         std::vector<Chunk> found;
         for (uint32 i = 0; i < 3; i++) {
@@ -512,7 +599,7 @@ TEST(Rca, RetainedChunksAreAvailableAfterCommitFailure) {
         }
         EXPECT_FALSE(rca->allocate(0, 0));
         for (const Chunk& chunk : found) {
-            rca->deallocate(chunk);
+            rca->deallocate(chunk, 0);
         }
     }
 }
@@ -522,7 +609,7 @@ TEST(Rca, DecommitFailure) {
     std::vector<Chunk> chunks = rca.allocate_all(2);
     {
         UnmappedRange unmapped{Memory{chunks[0].memory, chunks[0].size}};
-        rca->deallocate(chunks[0]);
+        rca->deallocate(chunks[0], 0);
         expect_region_stats(rca, 2, 8, 7, 7);
         EXPECT_FALSE(rca->allocate(2, 0));
     }
@@ -537,7 +624,7 @@ TEST_P(RcaDeathTest, HandlesOfReleasedChunksArePoisoned) {
     Chunk chunk = rca->allocate(0, 0);
     auto* handle = (volatile char*)chunk.handle.ptr;
     handle[0] = 1;
-    rca->deallocate(chunk);
+    rca->deallocate(chunk, 0);
     if (conf_asan_enabled && GetParam() == Private) {
         EXPECT_DEATH(handle[0] = 1, "use-after-poison");
     }
@@ -568,7 +655,7 @@ TEST_P(RcaTest, TransparentHugePages) {
     Chunk chunk = rca->allocate(0, 0);
     Memory memory{chunk.memory, chunk.size};
     fill(memory, 1);
-    rca->deallocate(chunk);
+    rca->deallocate(chunk, 0);
     EXPECT_EQ(num_resident_pages(memory), 0u);
     EXPECT_EQ(rca.count_available(0), 4u);
     EXPECT_EQ(rca.count_available(1), 2u);
@@ -588,7 +675,7 @@ TEST_P(RcaTest, HugeTlbFallback) {
         Memory page{(char*)chunks[1].memory + chunks[1].size - vmem_page_size(), vmem_page_size()};
         fill(page, 1);
         EXPECT_EQ(num_resident_pages(page), 1u);
-        rca->deallocate(chunks[1]);
+        rca->deallocate(chunks[1], 0);
         EXPECT_EQ(num_resident_pages(page), 0u);
     }
 }
@@ -620,7 +707,7 @@ TEST(Rca, HugeTlbChunksAreRetained) {
     Chunk chunk = rca->allocate(0, 0);
     ASSERT_TRUE(chunk);
     *(char*)chunk.memory = 1;
-    rca->deallocate(chunk);
+    rca->deallocate(chunk, 0);
     expect_region_stats(rca, 0, 2, 0, 1);
     ASSERT_EQ(rca->allocate(0, 1).memory, chunk.memory);
     EXPECT_EQ(*(char*)chunk.memory, 1);
@@ -644,7 +731,7 @@ namespace {
                 valid &= *(uint32*)memory.ptr == id;
             }
             rca.chunk_shadow().reset_owner(chunk.location.handle, owner);
-            rca.deallocate(chunk);
+            rca.deallocate(chunk, id);
         };
         for (uint i = 0; i < num_operations; i++) {
             if (held.size() < max_held && random() % 3) {
@@ -676,8 +763,8 @@ namespace {
 // more chunks are wanted than there are
 TEST_P(RcaTest, ThreadsGetDifferentChunks) {
     constexpr uint num_threads = 8;
-    for (bool retain : {false, true}) {
-        TestRca rca{small_config(retain), all_diagnostics, GetParam()};
+    for (const RcaConfig& config : small_configs()) {
+        TestRca rca{config, all_diagnostics, GetParam()};
         std::atomic<uint> num_failed{};
         std::atomic<uint> num_running{num_threads};
         run_threads(num_threads + 1, [&](uint thread) {
@@ -698,17 +785,21 @@ TEST_P(RcaTest, ThreadsGetDifferentChunks) {
         for (uint32 region = 0; region < 3; region++) {
             RcaRegionStats stats = rca->stats().regions[region];
             EXPECT_EQ(stats.used, 0u);
-            if (!retain) {
-                EXPECT_EQ(stats.committed, 0u);
+            if (!config.retain) {
+                EXPECT_LE(stats.committed, rca.view.rca->specs.num_slots(region));
             }
+        }
+        rca->trim();
+        for (uint32 region = 0; region < 3 && !config.retain; region++) {
+            EXPECT_EQ(rca->stats().regions[region].committed, 0u);
         }
         expect_all_available(rca);
     }
 }
 
 TEST(Rca, ProcessesGetDifferentChunks) {
-    for (bool retain : {false, true}) {
-        TestRca rca{small_config(retain), all_diagnostics, Shared};
+    for (const RcaConfig& config : small_configs()) {
+        TestRca rca{config, all_diagnostics, Shared};
         std::vector<pid_t> children;
         for (uint32 id = 1; id <= 4; id++) {
             children.push_back(start_child([&] { return churn(rca.view, id, 10000, 20); }));
@@ -727,7 +818,7 @@ TEST(Rca, ChunksArePassedBetweenProcesses) {
     fill({from_parent.memory, from_parent.size}, 1);
     ASSERT_TRUE(run_child([&] {
         bool visible = is_filled_with({from_parent.memory, from_parent.size}, 1);
-        rca->deallocate(from_parent);
+        rca->deallocate(from_parent, 0);
         Chunk chunk = rca->allocate(1, 0);
         fill({chunk.memory, chunk.size}, 2);
         fill(chunk.handle, 3);
@@ -739,7 +830,7 @@ TEST(Rca, ChunksArePassedBetweenProcesses) {
     Chunk from_child = rca->locate((char*)rca.config.regions.ptr + (1 << 17));
     EXPECT_TRUE(is_filled_with({from_child.memory, from_child.size}, 2));
     EXPECT_TRUE(is_filled_with(from_child.handle, 3));
-    rca->deallocate(from_child);
+    rca->deallocate(from_child, 0);
     expect_all_available(rca);
 }
 
@@ -749,7 +840,7 @@ TEST(Rca, PrivateCopyInChildIsIndependent) {
     fill({chunk.memory, chunk.size}, 1);
     ASSERT_TRUE(run_child([&] {
         bool located = rca->owns(chunk.memory) && rca->locate(chunk.memory).handle.ptr == chunk.handle.ptr;
-        rca->deallocate(chunk);
+        rca->deallocate(chunk, 0);
         return located;
     }));
     EXPECT_TRUE(is_filled_with({chunk.memory, chunk.size}, 1));
@@ -760,10 +851,8 @@ TEST(Rca, PrivateCopyInChildIsIndependent) {
 TEST(Rca, KilledProcess) {
     constexpr uint num_rounds = 25;
     constexpr uint num_children = 4;
-    RcaConfig config = small_config();
-    config.region_size_log2 = 21; // 512 chunks in the first region
-    for (bool retain : {false, true}) {
-        config.retain = retain;
+    for (RcaConfig config : small_configs()) {
+        config.region_size_log2 = 21; // 512 chunks in the first region
         TestRca rca{config, no_diagnostics, Shared};
         for (uint round = 0; round < num_rounds; round++) {
             std::vector<pid_t> children;
@@ -773,7 +862,7 @@ TEST(Rca, KilledProcess) {
                         // the same split for all of them
                         if (Chunk chunk = rca->allocate(0, 0)) {
                             *(uint32*)chunk.handle.ptr = id;
-                            rca->deallocate(chunk);
+                            rca->deallocate(chunk, 0);
                         }
                     }
                 }));
@@ -789,6 +878,7 @@ TEST(Rca, KilledProcess) {
         uint64 available = rca.count_available(0);
         EXPECT_GE(available, 512 - num_rounds * num_children);
         EXPECT_LE(available, 512u);
-        RecordProperty(retain ? "lost_retained" : "lost", (int)(512 - available));
+        std::string name = std::string{"lost"} + (config.retain ? "_retained" : "") + (config.region_cache_size_log2 ? "_cached" : "");
+        RecordProperty(name, (int)(512 - available));
     }
 }

@@ -24,6 +24,7 @@ namespace cuw4 {
             .splits_log2 = config.splits_log2,
             // shadows are committed separately
             .min_shadow_size_log2 = intlog2(vmem_page_size()),
+            .region_cache_size_log2 = config.region_cache_size_log2,
         };
         if (diagnostics.alloc_shadow) {
             specs.shadows_size = specs.shadow_offset({.region = (uint32)specs.num_regions});
@@ -77,6 +78,14 @@ namespace cuw4 {
 
     inline uint32 RegionSpecs::split(const ChunkLocation& location) const {
         return (uint32)divpow2(location.chunk, num_chunks_log2(location.region) - splits_log2);
+    }
+
+    inline uint32 RegionSpecs::num_slots(uint32 region) const {
+        if (region_cache_size_log2 < chunk_size_log2(region)) {
+            return 0;
+        }
+        uint64 num_slots_log2 = region_cache_size_log2 - chunk_size_log2(region);
+        return uint32{1} << (num_slots_log2 < conf_max_region_slots_log2 ? num_slots_log2 : conf_max_region_slots_log2);
     }
 
     inline uint32 RegionSpecs::first_handle(uint32 region, uint32 split) const {

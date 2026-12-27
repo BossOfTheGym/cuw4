@@ -110,6 +110,8 @@ namespace cuw4 {
         RegionChunkAllocatorView rca(RcaKind kind) const;
         // Falsy view if the pointer does not belong to the allocator.
         RegionChunkAllocatorView find_rca(const void* ptr) const;
+        // Gives chunks that are cached by the rcas back to the system. Chunks cached by tlas are not affected.
+        void trim();
         // Does the pointer belong to one of the abandoned allocators.
         bool abandoned(const void* ptr) const;
 

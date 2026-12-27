@@ -223,3 +223,22 @@ TEST(RegionSpecsDeathTest, InvalidLocation) {
     EXPECT_ASSERT(specs.locate_handle(7), "invalid handle");
     EXPECT_ASSERT(specs.locate_handle(32), "invalid handle");
 }
+
+TEST(RegionSpecs, NumSlots) {
+    // chunks from 2 to 64 MiB, as in the default config
+    RcaConfig config = make_config(36, 21, 26, 4);
+    auto num_slots = [&](uint64 cache_size_log2) {
+        config.region_cache_size_log2 = cache_size_log2;
+        RegionSpecs specs = RegionSpecs::create(config, no_diagnostics);
+        std::vector<uint32> slots;
+        for (uint32 region = 0; region < specs.num_regions; region++) {
+            slots.push_back(specs.num_slots(region));
+        }
+        return slots;
+    };
+    EXPECT_EQ(num_slots(0), (std::vector<uint32>{0, 0, 0, 0, 0, 0}));
+    EXPECT_EQ(num_slots(20), (std::vector<uint32>{0, 0, 0, 0, 0, 0}));
+    EXPECT_EQ(num_slots(21), (std::vector<uint32>{1, 0, 0, 0, 0, 0}));
+    EXPECT_EQ(num_slots(24), (std::vector<uint32>{4, 4, 2, 1, 0, 0}));
+    EXPECT_EQ(num_slots(30), (std::vector<uint32>{4, 4, 4, 4, 4, 4}));
+}

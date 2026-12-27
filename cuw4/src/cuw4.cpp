@@ -208,11 +208,15 @@ uint64_t cuw4_huge_page_sizes(uint64_t* sizes_log2, uint64_t capacity) {
 }
 
 void cuw4_reclaim() {
-    if (ThreadLocalAllocator* tla = thread_state.tla) {
+    if (Allocator* allocator = current_allocator()) {
+        ThreadLocalAllocator* tla = thread_state.tla;
         TlaOperationScope scope{tla};
-        TlaMemoryView view{current_allocator(), tla};
-        view.reclaim(TlaMemoryView::no_limit);
-        view.release_idle();
+        if (tla) {
+            TlaMemoryView view{allocator, tla};
+            view.reclaim(TlaMemoryView::no_limit);
+            view.release_idle();
+        }
+        AllocatorView{allocator}.trim();
     }
 }
 

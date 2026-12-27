@@ -35,6 +35,8 @@ namespace cuw4 {
     // rca: one region per chunk size, a region is divided into splits to reduce contention
     inline constexpr uint64 conf_max_regions = 8;
     inline constexpr uint64 conf_max_splits_log2 = 4;
+    // the most chunks that a region keeps ready in slots, see region_cache_size_log2
+    inline constexpr uint64 conf_max_region_slots_log2 = 2;
     inline constexpr uint64 conf_max_chunk_size_log2 = 30;
 
     // Tunable constants.
@@ -96,6 +98,7 @@ namespace cuw4 {
     inline constexpr uint64 conf_default_rca_max_chunk_size_log2 = CUW4_RCA_MAX_CHUNK_SIZE_LOG2;
     inline constexpr uint64 conf_default_rca_splits_log2 = CUW4_RCA_SPLITS_LOG2;
     inline constexpr bool conf_default_rca_retain = CUW4_RCA_RETAIN;
+    inline constexpr uint64 conf_default_rca_region_cache_size_log2 = CUW4_RCA_REGION_CACHE_SIZE_LOG2;
 
     inline constexpr bool conf_default_rca_huge_enabled = CUW4_RCA_HUGE_ENABLED;
     inline constexpr uint64 conf_default_rca_huge_page_size_log2 = CUW4_RCA_HUGE_PAGE_SIZE_LOG2;

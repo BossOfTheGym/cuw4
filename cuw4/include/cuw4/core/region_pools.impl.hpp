@@ -34,6 +34,52 @@ namespace cuw4 {
         }
     }
 
+    // There is no ABA problem in slots. An exchange takes whatever is in the slot at this moment and uses nothing that was read before.
+    // A put expects an empty slot, and all empty slots are the same, it does not matter what was there in between. An index is in at
+    // most one slot, because only the holder of the chunk puts it.
+
+    inline uint32 RegionPoolsView::take_from_slot(uint32 region, uint32 hint) {
+        CUW4_ASSERT(region < specs->num_regions, "invalid region");
+        uint32 num_slots = specs->num_slots(region);
+        for (uint32 i = 0; i < num_slots; i++) {
+            std::atomic_ref ref{pools->slots[region][(hint + i) & (num_slots - 1)].handle};
+            // an empty slot is only read, its cacheline stays shared
+            if (ref.load(std::memory_order_relaxed) == null_handle) {
+                continue;
+            }
+            // acquire: what was written before the put is visible
+            uint32 handle = ref.exchange(null_handle, std::memory_order_acquire);
+            if (handle != null_handle) {
+                return handle;
+            }
+        }
+        return null_handle;
+    }
+
+    inline bool RegionPoolsView::try_put_to_slot(const ChunkLocation& location, uint32 hint) {
+        uint32 num_slots = specs->num_slots(location.region);
+        for (uint32 i = 0; i < num_slots; i++) {
+            std::atomic_ref ref{pools->slots[location.region][(hint + i) & (num_slots - 1)].handle};
+            uint32 expected = null_handle;
+            // release: publishes the chunk and its handle
+            if (ref.load(std::memory_order_relaxed) == null_handle
+                && ref.compare_exchange_strong(
+                    expected, location.handle, std::memory_order_release, std::memory_order_relaxed
+                )) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    inline uint32 RegionPoolsView::count_in_slots(uint32 region) const {
+        uint32 count = 0;
+        for (uint32 i = 0; i < specs->num_slots(region); i++) {
+            count += std::atomic_ref{pools->slots[region][i].handle}.load(std::memory_order_relaxed) != null_handle;
+        }
+        return count;
+    }
+
     template<class Take>
     uint32 RegionPoolsView::search_(uint32 region, uint32 hint, Take&& take) {
         CUW4_ASSERT(region < specs->num_regions, "invalid region");

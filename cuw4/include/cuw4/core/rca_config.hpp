@@ -12,6 +12,9 @@ namespace cuw4 {
         uint64 splits_log2{};
         uint64 page_size_log2{}; // 12: regular, 21: transparent huge pages, other: hugetlb
         bool retain{};           // released chunks stay committed
+        // Every region keeps released chunks of this total size ready for any thread, but at most 4. Regions with greater chunks
+        // keep nothing, zero turns it off. Not used with retain.
+        uint64 region_cache_size_log2{};
     };
 
     struct RcaDiagnostics {
@@ -45,6 +48,9 @@ namespace cuw4 {
         }
         if (config.region_size_log2 < config.max_chunk_size_log2 + config.splits_log2) {
             return "region_size_log2 is less than max_chunk_size_log2 + splits_log2, some splits have no chunks";
+        }
+        if (config.region_cache_size_log2 > conf_max_chunk_size_log2) {
+            return "region_cache_size_log2 is greater than 30";
         }
         return nullptr;
     }

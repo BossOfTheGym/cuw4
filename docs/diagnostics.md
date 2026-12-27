@@ -68,7 +68,7 @@ when a chunk is taken or released.
 - The global statistics count chunks, not allocations. Allocations are counted only per thread, and only for the calling
   one.
 - Bytes of allocations are what they take: the size of the pool, or the size rounded up to 32 bytes in arenas.
-- `committed` greater than `used` in a region: chunks are retained by the rca.
+- `committed` greater than `used` in a region: chunks are retained by the rca or wait in its slots.
 - `cached_chunks`: memory that threads keep for themselves.
 - `postponed_arenas` that stays above zero: a thread does not keep up with what others free for it,
   `max_arenas_per_reclaim` may be too small.

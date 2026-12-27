@@ -86,7 +86,8 @@ CUW4_API uint64_t cuw4_huge_page_sizes(uint64_t* sizes_log2, uint64_t capacity);
 // Memory comes back by itself while threads allocate and free. These functions are for those who cannot wait.
 
 // Takes back memory of the calling thread that was freed by other threads. Gives away all its chunks that are not in use: to the system or,
-// if `retain` is on or if they consist of explicit huge pages, to other threads.
+// if `retain` is on or if they consist of explicit huge pages, to other threads. Chunks that wait for any thread, see `region_cache_size_log2`
+// in cuw4.conf, are returned to the system too.
 CUW4_API void cuw4_reclaim(void);
 // Does a limited part of the cleaning up after dead threads.
 CUW4_API void cuw4_cleanup(void);

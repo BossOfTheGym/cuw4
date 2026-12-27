@@ -54,6 +54,10 @@ namespace cuw4 {
         rca->sharing = config.sharing;
         rca->pages = setup_pages_(rca->regions, layout.regions_size, config.rca.page_size_log2, config.sharing);
         rca->keep_committed = config.rca.retain || rca->pages == VMemPages::HugeTlb;
+        if (rca->keep_committed) {
+            // Lists of splits are as cheap as slots then, and threads do not meet in them.
+            rca->specs.region_cache_size_log2 = 0;
+        }
         RegionPoolsView::create(&rca->pools, rca->specs);
         return {rca};
     }
@@ -77,7 +81,12 @@ namespace cuw4 {
             return {};
         }
         RegionPoolsView pools = pools_();
-        uint32 handle = rca->keep_committed ? pools.take_committed(region, hint) : pools.null_handle;
+        uint32 handle = pools.take_from_slot(region, hint);
+        // the counters have not changed when the chunk was put into the slot
+        const bool counted = handle != pools.null_handle;
+        if (!counted && rca->keep_committed) {
+            handle = pools.take_committed(region, hint);
+        }
         bool committed = handle != pools.null_handle;
         if (!committed) {
             handle = pools.take_not_committed(region, hint);
@@ -95,31 +104,52 @@ namespace cuw4 {
             }
             shared_counter_add(counters.committed, 1);
         }
-        shared_counter_add(counters.used, 1);
+        if (!counted) {
+            shared_counter_add(counters.used, 1);
+        }
         if (rca->sharing == HeapSharing::Private) {
             unpoison_memory(chunk.handle.ptr, chunk.handle.size);
         }
         return chunk;
     }
 
-    inline void RegionChunkAllocatorView::deallocate(const Chunk& chunk) {
+    inline void RegionChunkAllocatorView::deallocate(const Chunk& chunk, uint32 hint) {
         CUW4_CHECK(owns(chunk.memory), "chunk does not belong to the rca");
         // the location is not trusted: a mistake here would spread to the chunks of others
         Chunk located = locate(chunk.memory);
         CUW4_CHECK(chunk.memory == located.memory && chunk.location.handle == located.location.handle, "invalid chunk");
 
-        RegionPoolsView pools = pools_();
-        RegionPoolCounters& counters = pools.pool(located.location).counters;
         if (rca->sharing == HeapSharing::Private) {
             poison_memory(located.handle.ptr, located.handle.size);
         }
+        if (!pools_().try_put_to_slot(located.location, hint)) {
+            release_(located);
+        }
+    }
+
+    inline void RegionChunkAllocatorView::trim() {
+        RegionPoolsView pools = pools_();
+        for (uint32 region = 0; region < num_regions(); region++) {
+            // not until the slots are empty: other threads may fill them all the time
+            for (uint32 slot = 0; slot < rca->specs.num_slots(region); slot++) {
+                uint32 handle = pools.take_from_slot(region, slot);
+                if (handle != pools.null_handle) {
+                    release_(chunk_(rca->specs.locate_handle(handle)));
+                }
+            }
+        }
+    }
+
+    inline void RegionChunkAllocatorView::release_(const Chunk& chunk) {
+        RegionPoolsView pools = pools_();
+        RegionPoolCounters& counters = pools.pool(chunk.location).counters;
         shared_counter_sub(counters.used, 1);
         if (rca->keep_committed) {
-            pools.put_committed(located.location);
+            pools.put_committed(chunk.location);
         } else {
-            decommit_(located);
+            decommit_(chunk);
             shared_counter_sub(counters.committed, 1);
-            pools.put_decommitted(located.location);
+            pools.put_decommitted(chunk.location);
         }
     }
 
@@ -158,6 +188,10 @@ namespace cuw4 {
                 region_stats.used += counters.used;
                 region_stats.committed += counters.committed;
             }
+            // Counters of the pools do not know about slots, so that a chunk passes through a slot with one atomic operation. The
+            // slots and the counters are read at different moments, the difference may be less than zero.
+            uint64 cached = pools_().count_in_slots(region);
+            region_stats.used -= cached < region_stats.used ? cached : region_stats.used;
         }
         return stats;
     }

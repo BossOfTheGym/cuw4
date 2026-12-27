@@ -54,6 +54,10 @@ namespace cuw4 {
             return min_chunk_size_log2 + region;
         }
 
+        // Slots for released chunks that stay ready, see region_pools.hpp. As many as fit the size of the cache, but at most
+        // 2^conf_max_region_slots_log2: more of small chunks would only make the search longer.
+        uint32 num_slots(uint32 region) const;
+
         uint64 num_chunks_log2(uint32 region) const {
             return region_size_log2 - chunk_size_log2(region);
         }
@@ -83,6 +87,7 @@ namespace cuw4 {
         uint64 splits_log2{};
         uint64 min_shadow_size_log2{}; // a page
         uint64 shadows_size{};         // of all regions, zero if they are off
+        uint64 region_cache_size_log2{};
     };
 }
 

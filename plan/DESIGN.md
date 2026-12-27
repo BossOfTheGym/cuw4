@@ -310,6 +310,7 @@ back and returns their number.
 struct RcaConfig {                    // the same struct describes both rcas
     uint64 region_size_log2, min_chunk_size_log2, max_chunk_size_log2, splits_log2, page_size_log2;
     bool retain;
+    uint64 region_cache_size_log2;
 };
 struct ChunkLocation { uint32 region, chunk, handle; };
 struct Chunk { void* memory; uint64 size; Memory handle; Memory shadow; ChunkLocation location; explicit operator bool; };
@@ -323,7 +324,8 @@ RcaLayout rca_layout(const RcaConfig&, const RcaDiagnostics&);
 RegionChunkAllocatorView::create(Memory memory, const RegionChunkAllocatorConfig& config);
 
 Chunk allocate(uint32 region, uint32 hint);   // committed chunk or empty, also empty if region >= num_regions()
-void deallocate(const Chunk& chunk);          // decommits unless retain
+void deallocate(const Chunk& chunk, uint32 hint); // to a slot, otherwise decommits unless retain
+void trim();                                  // decommits chunks in slots, unless retain
 Chunk locate(const void* ptr) const;          // ptr must belong to the rca
 bool owns(const void* ptr) const;
 uint32 find_region(uint64 size) const;        // smallest chunk that fits, num_regions() if none
@@ -340,7 +342,8 @@ RcaStats stats() const;
 - Shadows of all regions take equal space too, as much as the first region needs. No other one needs more. Gaps appear only if a quarter of the smallest chunk is less than a
   page, that is with chunks of 4 and 8 KiB, which only tests use.
 - Splits are internal. `hint` (tla id) selects where to start. The split of a chunk is computed from its index.
-- Free chunks of a split are in one of three places: list of committed chunks, list of decommitted chunks, fresh ones that were never
+- A region has up to 4 slots for released chunks that are still committed, see "slots of a region (stage 28)" below. They are tried first.
+- Other free chunks of a split are in one of three places: list of committed chunks, list of decommitted chunks, fresh ones that were never
   used. Committed chunks of all splits are tried first, so they are found even if nothing else can be committed (empty hugetlb pool).
   If commit fails the chunk goes to the decommitted list and the allocation fails. A link is a plain `uint32`.
 - Hugetlb chunks are always retained.
@@ -663,6 +666,51 @@ Medians of 9 runs over 3 copies of every library, no checks, ns / instructions p
 - `(offset + 2 * 2^R) >> (m + region)` needs no `mod`, the ranges of regions do not overlap either. Not taken: there are gaps between them and the array is 1.5 times longer, while `mod` is
   computed in parallel with the region and does not make the chain longer.
 
+### slots of a region (stage 28)
+
+With `retain = off` a chunk that returns to the rca is decommitted, and the next one is committed and faulted in. The kernel does this under a lock of the
+process. So a region keeps a few chunks as they are, in slots like the ones of the graveyard: a slot is a `uint32` with the index of a chunk or empty.
+
+- Take: read the slot, exchange it with empty if there is something. Put: read the slot, compare-and-swap from empty to the index. If all slots
+  are taken the chunk goes the old way. The first slot is selected by `hint` (tla id).
+- A put does not exchange a taken slot with the new chunk: that would write to a slot every time, and the old chunk would have to be decommitted anyway.
+- No ABA: nothing depends on what was read before the exchange, and a put needs only an empty slot, all empty slots are the same.
+- `region_cache_size_log2 = 24`: 16 MiB for a chunk size, at most 4 slots. It gives 4 slots for 2 and 4 MiB, 2 for 8, 1 for 16, none above: 8 + 16 + 16 + 16 =
+  56 MiB at most. `[rca_huge]` has no slots.
+- Slots are not used by hot paths, they have their own cachelines, 2 KiB per rca.
+- A chunk in a slot is still counted as used by the counters of its split, `stats()` subtracts the taken slots. So a chunk passes with one atomic operation.
+- `trim()` empties the slots. It is called by `cuw4_reclaim` and before an allocation fails.
+- A thread killed in the middle loses only the chunk that it was putting or taking.
+- With `retain = on` there are no slots. The lists of 16 splits cost 15 - 30 ns per pair and threads do not meet there, with slots 12 threads
+  fought for 4 words: 26 -> 777 ns.
+
+gcc, no checks, medians, ns. `one split` is the same library with `splits_log2 = 0`:
+
+| scenario, threads | before | slots | slots, one split | gperftools |
+| --- | --- | --- | --- | --- |
+| `small-lifo` 1 | 18.2 | 18.2 | 18.2 | 12.7 |
+| `small-random` 1 | 26.1 | 26.2 | 25.7 | 16.9 |
+| `small-random` 12 | 29.2 | 29.6 | 29.2 | 33.8 |
+| `thread-churn` 12 | 263 | 150 | 150 | 331 |
+| `medium-random` 12 | 1022 | 983 | 1033 | 4562 |
+| `mixed-random` 8 | 230 | 229 | 230 | 665 |
+| `mixed-exchange` 8 | 455 (319 - 569) | 320 (298 - 374) | 349 (333 - 369) | 220 |
+| `large-random` 4 | 62976 | 39603 | 40294 | 18569 |
+| `medium-random` 12, no cache of the tla | 52724 | 9338 | 9164 | 4534 |
+
+Threads that only take and return chunks, ns per pair, chunks are not touched:
+
+| threads | before | slots | slots, one split | before, `retain` | after, `retain` | one split, `retain` |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 2830 | 9 | 9 | 15 | 15 | 15 |
+| 4 | 16120 | 9 | 9 | 15 | 15 | 609 |
+| 12 | 89490 | 80 | 78 | 19 | 22 | 5356 |
+
+- It helps where chunks go through the rca: threads that start and exit, objects of megabytes, tlas without a cache. The cache of the tla
+  hides the rca in the rest.
+- `shrink`: 8 MiB more resident at the end, 120 instead of 111. The same after a trim.
+- With the default config splits are not needed anymore in these tests. With `retain = on` they are, so they stay.
+
 ### words of pools after stage 17
 
 What threads that free into one segment wait for, `perf` of `small-fan-out` (`perf-logs/17-pools-split-retire`): with 12 threads the line of the word of the segment takes a third of
@@ -836,7 +884,7 @@ the smallest chunk size of the enabled rcas.
 | --- | --- |
 | `[allocator]` | `heap_sharing` (private), `max_threads` (1024), `size_cutoff_log2` (14), `max_alignment_log2` (12), `cache_size_log2` (26), `max_cached_chunk_size_log2` (30, no limit) |
 | `[reclaim]` | `retired_period` (256), `dead_period` (1024), `max_arenas_per_reclaim` (64) |
-| `[rca]` | `region_size_log2` (36), `min_chunk_size_log2` (21), `max_chunk_size_log2` (26), `splits_log2` (4), `retain` (off) |
+| `[rca]` | `region_size_log2` (36), `min_chunk_size_log2` (21), `max_chunk_size_log2` (26), `splits_log2` (4), `retain` (off), `region_cache_size_log2` (24) |
 | `[rca_huge]` | `enabled` (off), `page_size_log2` (30), `region_size_log2` (36), `min_chunk_size_log2` (30), `max_chunk_size_log2` (30), `splits_log2` (0), `retain` (on) |
 | `[pool]` | `max_size_log2` (15), `segment_size_log2` (18) |
 | `[segment_arena]` | `max_size_log2` (15), `segment_size_log2` (16) |

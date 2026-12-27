@@ -115,6 +115,7 @@ namespace cuw4 {
         // There are no chunks left. Collect everything the tla can give up, the other categories included.
         view.reclaim(no_limit);
         view.release_idle();
+        AllocatorView{view.allocator}.trim();
         if (void* ptr = arenas.allocate(size, fit)) {
             return ptr;
         }
@@ -506,6 +507,6 @@ namespace cuw4 {
         }
         // a free into a released chunk is detected by the empty header
         *(ChunkHeader*)chunk.handle.ptr = {};
-        rca.deallocate(chunk);
+        rca.deallocate(chunk, tla->id);
     }
 }
