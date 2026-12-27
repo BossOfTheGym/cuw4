@@ -78,7 +78,7 @@ Only the api layer has global state and `.cpp` files. Everything else is header-
 - An invalid value is an error: the format is checked by cmake, limits of constants by `conf.hpp`, limits of defaults by the functions that also
   validate the config file (`static_assert` in `options.impl.hpp`).
 - The defaults of `[allocator]` must fit any valid rca, so `size_cutoff_log2` and `max_alignment_log2` do not exceed `conf_min_chunk_size_log2`.
-  The defaults of `[pool]` must fit only the defaults of the other sections.
+  The defaults of `[pool]` and `[segment_arena]` must fit only the defaults of the other sections.
 - The installed `cuw4.conf` shows the defaults of the build.
 - Tests: the config `custom` of `scripts/test_matrix.sh` runs everything with other values, `tests/check_build_config.sh` tries invalid ones.
 
@@ -658,7 +658,8 @@ the segment in the chain: chunk - slot - segment pool - tla. The segment is not 
 
 ### arenas in segments (stage 23)
 
-An experiment, `CUW4_SEGMENT_ARENAS` selects at build time between it (on) and pools (off). `core/arena_segments.hpp`,
+An experiment, arenas in segments took the requests of pools, a switch of the build selected one of them. Since stage 24 they serve
+`short_term` and the switch is gone, see below. `core/arena_segments.hpp`,
 `arena/segment_arena_allocator.hpp`. A chunk of the rca is divided into segments, each is a small `FastArena` for any size and alignment. No
 bins.
 
@@ -726,13 +727,65 @@ Memory, MiB, one run, peak / after trim. 9 MiB are alive at the end of `shrink`,
   `small-random-big-heap` 76 % of loads of the handle in `cuw4_free` are served by L3, the mean latency is 40 cycles, with pools 10 % and 11
   cycles. The scenario is still faster than with pools.
 
+### short-term arenas in segments (stage 24)
+
+`general` and `long_term` use pools (`[pool]`, segments of 256 KiB), `short_term` uses arenas in segments (`[segment_arena]`, 64 KiB), both up
+to 32 KiB. The kind is in the header of the chunk, `cuw4_free` tests pools first. `[segment_arena] max_size_log2 = 0` returns `short_term` to
+arenas of 2 MiB.
+
+ns per pair, medians of 5 interleaved runs, gcc, no checks. `2 MiB` is the library of stage 20. All columns but `pools` and tcmalloc allocate
+everything as `short_term`, in `small-lifetimes` only what is short-lived:
+
+| scenario | threads | 64 KiB | 256 KiB | 2 MiB | pools | gperftools | Google |
+|---|---|---|---|---|---|---|---|
+| small-pair | 1 | 17.3 | 17.3 | 18.0 | 20.5 | 12.8 | 13.5 |
+| small-lifo | 1 | 16.0 | 16.0 | 16.8 | 18.7 | 12.4 | 17.8 |
+| small-random | 1 | 20.7 | 19.9 | 24.9 | 25.9 | 16.4 | 17.7 |
+| moderate-random | 1 | 76.0 | 65.4 | 66.3 | 77.9 | 69.8 | 74.8 |
+| small-request-1000 | 1 | 15.8 | 15.9 | 16.7 | 19.8 | 12.3 | 17.4 |
+| small-pair | 12 | 19.2 | 19.0 | 19.8 | 22.3 | 36.7 | 20.9 |
+| small-lifo | 12 | 18.7 | 18.4 | 19.9 | 21.1 | 42.3 | 93.4 |
+| small-random | 12 | 217 | 211 | 212 | 30.0 | 34.2 | 49.0 |
+| small-request-1000 | 12 | 17.8 | 18.2 | 19.2 | 22.0 | 42.8 | 92.1 |
+| moderate-random | 4 | 196 | 689 | 1044 | 87.2 | 83.6 | 87.3 |
+| small-pipe | 4 | 18.8 | 19.7 | 15.9 | 55.8 | 81.2 | 22.0 |
+| small-fan-out | 4 | 31.3 | 40.2 | 44.3 | 45.5 | 109 | 28.3 |
+| small-exchange | 4 | 44.6 | 44.0 | 45.4 | 60.0 | 29.1 | 27.1 |
+| small-lifetimes | 1 | 19.8 | 18.2 | 21.0 | 20.4 | 13.5 | 15.0 |
+| small-lifetimes | 12 | 22.3 | 21.5 | 41.4 | 23.3 | 30.1 | 36.9 |
+
+Differences below 5 % may be the placement of code. `moderate-random` with 256 KiB and 4 threads is unstable, 304 - 760.
+
+Peak in MiB, one run. A wrong guess is `scripts/compare/wrong_guess.cpp`: everything is `short_term`, but a part of the objects lives for a
+million of allocations:
+
+| scenario | 64 KiB | 256 KiB | 2 MiB | pools | gperftools | Google |
+|---|---|---|---|---|---|---|
+| 0.1 % live long | 64 | 170 | 254 | 6 | 0.3 | 2 |
+| 1 % live long | 238 | 252 | 258 | 8 | 3 | 2 |
+| 10 % live long | 252 | 252 | 262 | 32 | 27 | 26 |
+| lifetimes, 48, right categories | 66 | 66 | 68 | 62 | 53 | 56 |
+
+- One thread is slower than gperftools because of the path itself: 222 instructions per pair instead of 135, the caches are not the reason.
+- Several threads with memory of their own are faster than both tcmalloc if objects die together or in order.
+- If they die in random order, a segment is empty late. The threads walk through more memory than L3 has: in `small-random` with 12 threads
+  0.27 fills from the memory per pair, with pools 0.002. In `moderate-random` with 4 threads 5.4, with arenas of 2 MiB 41.
+- `small-lifetimes` with 12 threads had the same reason, 0.038 fills with arenas of 2 MiB, 0.001 with 64 KiB. Now categories cost nothing
+  there.
+- `small-exchange` is slower than tcmalloc because of remote frees: 26 % of the time is `deallocate_remote`, 8 % the reclaim. tcmalloc puts a
+  foreign object into the cache of the thread that frees it.
+- 64 KiB stay the default: 256 KiB win up to 14 % with one thread, but lose several times in `moderate-random` with 4 and hold more after a
+  wrong guess.
+- Pools did not become slower than in stage 20: `small-pair` 20.6 and 20.7, 21.8 and 21.7 with 12 threads, `small-random` 28.7 and 27.3, the
+  ranges overlap, 30.6 and 30.5 with 12.
+
 ## alloc
 
 ### options, `alloc/options.hpp`, `alloc/config_parser.hpp`
 
 `parse_config(std::string_view text, Handler&& handler)`: generic parser, calls `handler(ConfigEntry {section, key, value, line, error})`,
 `error` is not null for a malformed line. Never aborts.
-`AllocatorOptions { allocator, reclaim, rca, rca_huge { enabled, config }, pool, diagnostics }` takes its defaults from `conf.hpp`.
+`AllocatorOptions { allocator, reclaim, rca, rca_huge { enabled, config }, pool, segment_arena, diagnostics }` takes its defaults from `conf.hpp`.
 `load_options(const char* path)`, `load_options_from_environment()`. An unknown key or a bad value produces a warning with
 the line number and keeps the default. `validate_options` is per section: an invalid section falls back to its defaults with a warning.
 `visit_options` is the only list of keys. Limits are described in `cuw4.conf`. `size_cutoff_log2` and `max_alignment_log2` never exceed
@@ -744,13 +797,15 @@ the smallest chunk size of the enabled rcas.
 | `[reclaim]` | `retired_period` (256), `dead_period` (1024), `max_arenas_per_reclaim` (64) |
 | `[rca]` | `region_size_log2` (36), `min_chunk_size_log2` (21), `max_chunk_size_log2` (26), `splits_log2` (4), `retain` (off) |
 | `[rca_huge]` | `enabled` (off), `page_size_log2` (30), `region_size_log2` (36), `min_chunk_size_log2` (30), `max_chunk_size_log2` (30), `splits_log2` (0), `retain` (on) |
-| `[pool]` | `max_size_log2` (15), `segment_size_log2` (16 for arenas in segments, 18 suits pools) |
+| `[pool]` | `max_size_log2` (15), `segment_size_log2` (18) |
+| `[segment_arena]` | `max_size_log2` (15), `segment_size_log2` (16) |
 | `[diagnostics]` | `alloc_shadow` (off), `chunk_shadow` (off) |
 
 `[pool]`: the limit is the greatest power of two, half-steps are below it, so 15 is up to 32 KiB with 24 KiB as the greatest half-step. 0
 turns pools off. A segment is not less than the greatest size and `max_alignment_log2`, not greater than the smallest chunk of `[rca]`, and
 every chunk has a segment for every size. The section depends on two others, so its defaults may not fit them (chunks of `[rca]` less than a
-segment, alignment above it). Then pools are turned off with a warning.
+segment, alignment above it). Then pools are turned off with a warning. `[segment_arena]` follows the same rules, but its limit is less than a
+segment: an arena serves at most a half of it.
 
 Environment variable: `conf_config_variable`, `CUW4_CONFIG` (read with `secure_getenv`).
 `page_size_log2`: 12 regular, 21 transparent huge pages, other values hugetlb.

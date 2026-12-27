@@ -7,8 +7,8 @@ all stores. So to add an allocator means to write a store and connect it to the 
 This guide adds an allocator for tiny allocations, up to 64 bytes. Its store looks through all arenas and takes the
 first one that has enough space. All code is complete.
 
-By default such requests of `cuw4_alloc` and `cuw4_alloc_long_term` go to [segments](architecture.md#what-a-tla-contains) and never reach
-these arenas. The new allocator gets those of `cuw4_alloc_short_term`, and all of them if segments are turned off in the config.
+By default such requests go to [pools and arenas in segments](architecture.md#what-a-tla-contains) and never reach these arenas. The new
+allocator gets them if `max_size_log2` is 0 in `[pool]` and `[segment_arena]` of the config.
 
 ## 1. Write the store
 

@@ -80,8 +80,8 @@ The chunk of an arena contains only allocations, there are no headers between th
 
 Sizes are rounded up to 32 bytes. Padding appears only where an alignment requires it.
 
-The chunk with arenas in segments (`CUW4_SEGMENT_ARENAS` is on, the default) consists of segments of `segment_size_log2`, 64 KiB. Each has
-its handle at the beginning, a `FastArena` of 192 bytes:
+The chunk with arenas in segments, `[segment_arena]`, consists of segments of `segment_size_log2`, 64 KiB by default. Each has its handle at
+the beginning, a `FastArena` of 192 bytes:
 
 ```
     | handle | allocations ...  | handle | allocations ...  | ... |
@@ -90,8 +90,8 @@ its handle at the beginning, a `FastArena` of 192 bytes:
 
 A segment is not touched until it is used for the first time.
 
-The chunk of a pool (`CUW4_SEGMENT_ARENAS` is off) is divided into segments too, the picture is for 256 KiB. Their handles are at the
-beginning, 256 bytes each, 2 KiB in a chunk of 2 MiB:
+The chunk of a pool is divided into segments too, `segment_size_log2` of `[pool]`, 256 KiB by default. Their handles are at the beginning of
+the chunk, 256 bytes each, 2 KiB in a chunk of 2 MiB:
 
 ```
     | handles | segment 0 (the rest of it) | segment 1            | ... | segment 7            |
