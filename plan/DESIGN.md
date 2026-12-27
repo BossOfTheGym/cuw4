@@ -258,7 +258,7 @@ Memory of a single allocation is reused. Which segment gives out a chunk is deci
     chunk of the rca:  | handles of all segments | reserved | chunks of segment 0 ... | segment 1 | segment 2 | ...
 
 - Segment = `(ptr - chunk) >> segment_size_log2`, its handle has the same number.
-- `reserved_size` is a parameter: place behind the handles for whoever manages segments.
+- `reserved_size` is a parameter: place behind the handles for whoever manages segments. `PoolAllocator` keeps its lists of deferred chunks there.
 - Chunks are numbered from the beginning of the segment: `address = segment + number * size`. The first number that can be used is stored in the
   handle: 0, or the first one behind what is taken. So the formula is the same for all segments and alignment follows by itself.
 - A segment that is completely taken is never used, neither is its handle. At most one segment is taken partly, it is skipped for sizes that do not fit.
@@ -275,7 +275,8 @@ Memory of a single allocation is reused. Which segment gives out a chunk is deci
 - Every free also verifies that the request leads to the size of the segment. A double free without the shadow is found only if more chunks are freed than
   are in use, or if other threads free a chunk twice before the owner reclaims it.
 - `allocate = take + begin_use`, `deallocate = end_use + put`. `end_use` does the checks, the shadow and the poisoning, `put` gives the chunk back. A chunk that is
-  cached somewhere else stops in between: it is freed for the shadow, but its segment counts it as used. Nobody does it now.
+  cached somewhere else stops in between: it is freed for the shadow, but its segment counts it as used. This is what a deferred chunk is.
+- `take_list` takes all free chunks at once if they are not too many, `reset` takes back everything that is in use without looking at it.
 - `take` prefetches the next free chunk for writing and clears the link of the one it gives out, see the marks below.
 
 **Segment pool, `core/segment_pool.hpp`.** Gives out segments: `acquire(PoolSize)`, `release(segment)`, `segment(ptr)`.
@@ -424,22 +425,21 @@ An arena that became resettable is reset. If it is the current one it stays in p
 ### pool allocator, `arena/pool_allocator.hpp`
 
 The counterpart of an arena allocator for segment pools, one per category that uses pools. The interface is the same, but there is a `PoolSize` instead of
-the alignment, and the caller does `find` once per operation. The order of segments is decided only here.
+the alignment, and the caller does `find` once per operation. Which chunk is given out is decided only here.
 
 ```cpp
 void* allocate(uint64 size, PoolSize pool_size);                          // nullptr: a new segment pool is needed
 void* allocate_from(SegmentPool* pool, uint64 size, PoolSize pool_size);  // new segment pool, becomes a part of the allocator
 SegmentPool* deallocate(SegmentPool* pool, void* chunk, uint64 size, PoolSize pool_size); // returns the pool if it is not needed anymore
 Reclaimed reclaim(SegmentPool* pool);                                     // same for retired chunks, {released, bytes}
-SegmentPool* take_idle();                                                 // gives up the caches, to be repeated until nullptr
+void release_idle(Release&& release);                                     // gives up everything unused, release(pool) for every pool
 ```
+
+What it does now is in "deferred lists (stage 22)". Until then segments were in lists, one per size, everything below up to that section was measured with them:
 
 - Lists: segments of every size, segment pools that are not full. What comes back is put to the head, the head is used. No order (variant "simple").
 - A full segment stays in its list until an allocation comes across it. A free puts it to the head if it is not in the list.
 - One empty segment of every size is kept (`IdleSegment`): it stays in the list too, at the end, and counts as used in its pool. Any other one returns to its pool at once.
-- Allocate: first segment of the list that is not full -> free segment of the first pool that has a suitable one.
-- If the tla cannot get a new chunk of the rca it takes the idle segments back with `take_idle`, then they can get any size.
-- A reclaim works on one segment pool and releases it at most once, after its last segment.
 
 What was tried and is slower, ns per object, medians:
 
@@ -655,6 +655,85 @@ the segment in the chain: chunk - slot - segment pool - tla. The segment is not 
 - Smaller segments are no substitute: with `segment_size_log2` 16 and 17 `small-fan-out` is the same, neighbouring objects still come from one segment. `small-random` with one thread is
   20 and 8 % slower. But `thread-churn` with 12 threads is 19 - 21 % faster, the reason is not known.
 - A prefetch of the word for writing and a pair of lines of its own for the word of the segment pool: no difference.
+
+### deferred lists (stage 22)
+
+An idea of the owner. Segments are in no list. What the owner thread frees goes to a list of the segment pool, one per size, and is allocated from there. The segment does
+not know about it. All of this is in `arena/pool_allocator.hpp`.
+
+```
+tla            current[size] ---> DeferredList          listed[size] <-> DeferredList <-> DeferredList     of other segment pools
+segment pool   | handles of segments | DeferredLists, 30 x 64 bytes | chunks ...
+DeferredList   { head, count, threshold, pool, recorded, limit, list_entry, taken, available, num_segments, first }
+```
+
+- `taken`: chunks that segments consider to be in use, `count` of them are deferred. `available`: chunks that segments of the size can give. `first`: all segments of the
+  size before this one are full.
+- Allocate: pop from the list of the current pool. It does not touch the handle of the segment.
+- Free: verify, push, `++count >= threshold`. The verification reads one line of the handle of the segment, it is not written to. `threshold` is where something has to be done,
+  whatever it is: the limit, or `taken`, which means that nothing is in use by the program, or 1 for a list that is not linked. So the hot path has one comparison.
+- The list is empty: the first segment that can give something, found by a look at the handles from `first` on, gives all its free chunks if they fit into the list (no
+  walk), otherwise a portion, or one chunk that was never used. One and not a portion, because a free of a chunk that was never given out has to be found.
+  If the pool has nothing, the first of the listed ones becomes current, then a new segment is taken.
+- The limit is reached: a portion from the head goes back to the segments, neighbours from one segment together. A segment that becomes empty is released.
+- `count == taken`: all segments of the size in this pool are released at once, the list is forgotten without a walk. This is not a part of the idea, but without it the rest of every
+  list would keep its segment pool until `cuw4_reclaim`, after a program has freed everything. The current list keeps one segment.
+- Reclaim gives chunks to the segments as before. `release_idle` gives back all lists, it is called by `cuw4_reclaim`, by a thread that exits, by a cleanup after a dead one, and before an
+  allocation fails.
+
+Numbers. The limit is `min(512, half of a segment / size)`, at least 2: 512 up to 192 bytes, 128 for 1 KiB, 16 for 8 KiB, 4 for 32 KiB. A half of a segment, 128 KiB, because more
+would keep whole segments from other sizes. 512 is a compromise, ns per pair for 1000 objects of 64 bytes that are allocated and then freed: 13.7 with a limit of 128, 11.6 with
+512, 10.3 with 2048. A portion is a quarter of the limit, at most 32: an operation walks through 32 chunks at most, and there are at least as many frees between two portions. Besides that
+an operation may look at all handles of a segment pool, 8 in 2 MiB, 256 in 64 MiB.
+
+Three ways to shorten a list were built, two of them are in the history of the branch:
+
+- **portions**, the final one: at the limit a portion from the head goes back.
+- **drain**: at the limit every next free gives two chunks back until a half is left.
+- **old first**: at the limit the whole list becomes old, portions are taken from the old one.
+
+ns / instructions per object, medians of 5 runs, each with its own copy of the library, gcc, no checks. "Base" is stage 20. The machine was idle, 95 - 99 %.
+
+| scenario, threads | base | portions | drain | old first | gperftools |
+| --- | --- | --- | --- | --- | --- |
+| pairs of 100 B, 1 | 10.8 / 201 | 9.6 / 184 | 9.6 / 184 | 9.5 / 186 | 3.8 / 73 |
+| `small-pair`, 1 | 19.3 / 270 | 18.7 / 254 | 18.7 / 254 | 18.6 / 255 | 12.7 / 154 |
+| `small-lifo`, 1 | 18.5 / 244 | 18.3 / 235 | 18.2 / 235 | 18.1 / 236 | 12.6 / 135 |
+| `small-random`, 1 | 26.4 / 254 | 24.1 / 241 | 24.5 / 243 | 24.0 / 242 | 16.3 / 141 |
+| `moderate-random`, 1 | 77.6 / 593 | 79.9 / 579 | 75.3 / 581 | 75.6 / 583 | 73.7 / 479 |
+| `mixed-random`, 1 | 95.2 / 284 | 96.0 / 279 | 94.0 / 278 | 95.4 / 283 | 45.4 / 163 |
+| `small-pair`, 12 | 21.5 | 20.2 | 20.1 | 20.0 | 32.5 |
+| `small-lifo`, 12 | 20.0 | 20.0 | 19.7 | 19.6 | 39.1 |
+| `small-random`, 12 | 30.2 | 29.4 | 29.1 | 28.9 | 33.6 |
+| `small-exchange`, 4 | 57.8 | 56.7 | 56.7 | 57.0 | 28.8 |
+| 1000 x 64 B, then all freed | 10.7 | 11.4 | 12.6 | 11.2 | 4.5 |
+| 1000 x 1000 B, then all freed | 11.0 | 16.4 | 18.9 | 17.1 | 5.3 |
+| 1000 x 8000 B, then all freed | 12.7 | 21.4 | 21.4 | 22.9 | 10.1 |
+
+| memory, MiB | base | portions | drain | old first | gperftools |
+| --- | --- | --- | --- | --- | --- |
+| `small-replacement`, 64 live, peak | 79 | 81 | 81 | 81 | 73 |
+| `shrink` from 96, at the end | 103 | 84 | 84 | 86 | 103 |
+| `shrink` from 96, after trim | 27 | 20 | 20 | 22 | 84 |
+
+- The three ways are equal within the noise in the usual scenarios: they never reach the limit there. Portions win where the limit is reached often. Old first is the worst for pauses:
+  old chunks are not in the cache, so its portions take longer. Freeing 1000000 objects of 16 B - 1 KiB, all operations above 3 us together: base 15, portions 18, drain 17, old first 39 ms.
+- The price of the idea: a thread that allocates more than the limit of one size and then frees all of it is 50 - 70 % slower for sizes from 1000 bytes. Everything is moved
+  twice, from the segment and back, and segments that were released start again with chunks that were never used, which are taken one by one. No usual scenario does this.
+- The longest pause, us, base / portions, `scripts/compare/pause.cpp`. Another thread frees: 1000000 x 32 B 10 / 12, 1000000 x 16 B - 1 KiB 15616 / 14207, 100000 x 4 KiB 25150 / 24105.
+  The owner frees: 16 / 27, 938 / 1145, 1340 / 1319. The long ones are chunks that go back to the system: with `cache_size_log2 = 30` they are 62 / 77, 71 / 79 and 8 / 18
+  (the owner frees 16 B - 1 KiB). Lists change nothing here, what helps is a bigger cache or a limit for the chunks that one operation returns.
+
+What mattered:
+
+- A list that was full and gets something goes first among the listed ones. As the last one it was 15 % faster with a big heap (`small-random-big-heap` 68 instead of 79 ns, base 83), because it
+  has more chunks when its turn comes. But then all segment pools are filled by turns and none becomes empty: 98 MiB after `shrink` and trim instead of 22, base 30.
+- A segment gives all its free chunks without a walk. With a walk over a portion `small-exchange` was 18 - 19 % slower: chunks freed by other threads were read one after
+  another, now the next one is prefetched while the program uses the current one.
+- `refill_` without calls in the usual case and neighbours that go back together: 19.3 -> 16.1 ns for 1000 objects of 1000 bytes.
+
+Not done: a dead tla of a killed process gives back all its deferred chunks in one cleanup, by a thread that only wanted to allocate. The return of its chunks to the system
+is not limited there either.
 
 ## alloc
 

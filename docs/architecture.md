@@ -12,6 +12,8 @@
   Free only adds the size to a counter. When everything allocated has been freed, the arena starts from the beginning.
 - **Pool**: a chunk that is divided into allocations of a few fixed sizes. The memory of a single allocation is used again as
   soon as it is freed. The chunk consists of **segments**, 256 KiB by default, all allocations of a segment have one size.
+- **Deferred piece**: memory of an allocation that its owner thread has freed. It waits in a list of its pool for the next allocation of the
+  same size, its segment still counts it as used.
 - **Arena store**: a set of arenas and a policy that selects one of them for a request.
 - **Arena allocator**: operations of allocation and free over an arena store. **Pool allocator**: the same over pools.
 - **Thread local allocator (tla)**: the arenas, the pools and the unused chunks of one thread. It lives in shared memory, not in
@@ -104,13 +106,15 @@ Alignment is reached by moving `top` to the next aligned address. The skipped by
 With pools steps 3 and 4 are different. A chunk of the rca is divided into segments, and a segment serves one size until it is empty.
 
 ```
-    pool    | handles | 100 bytes | 1000 bytes   | 100 bytes    | free         | ...        segments of 256 KiB
-                      | o . o o . | o o o o o .  | o o o o o o  |              |            o in use, . free
+    pool    | handles | lists | 100 bytes | 1000 bytes   | 100 bytes    | free         | ...        segments of 256 KiB
+                              | o . d o . | o d o o o .  | o o o o o o  |              |            o in use, . free, d deferred
 ```
 
-3. The first segment in the list of the size gives its last freed piece, or the next one that was never used. A segment that has nothing
-   left leaves the list when an allocation comes across it, and comes back after the next free.
-4. If the list is empty, a segment that is not in use gets the size, from any pool of the category.
+3. Every pool has a list of deferred pieces for every size. The tla knows the current pool of the size, its list gives the piece that was freed last.
+4. If the list is empty it takes the free pieces of a segment of the same pool and size, or one piece that was never used. Segments are in no
+   list: the pool knows how many pieces its segments of the size can give, and if there are any it looks through the handles for the first
+   segment that has some. If the pool has nothing, the next one that has something becomes current. If there is none, a segment that
+   is not in use gets the size, from any pool of the category.
 
 ## Batch
 
@@ -138,9 +142,13 @@ A batch has to fit into one chunk. Without diagnostics its price does not depend
    more. What exceeds the limit goes back to the rca, which returns the memory to the system. The size of a
    cached chunk can be limited too (`max_cached_chunk_size_log2`), by default it is not. Chunks of `[rca_huge]` have a
    separate cache with the same rule.
-   In a pool the piece goes back to its segment. An empty segment can get any other size, a pool without used segments gives its
-   chunk to the same cache. One empty segment of every size stays in its list, so that nothing goes back and forth
-   when a thread allocates and frees by turns. Other sizes get it when there is no memory for a new chunk.
+   In a pool the piece goes to the list of deferred ones, the segment does not know about it. The list has a limit: 512 pieces or a half of a
+   segment, whichever is less. A free that reaches it gives up to 32 pieces back to their segments, not the whole list, so no operation takes
+   long. An empty segment can get any
+   other size, a pool without used segments gives its chunk to the same cache. If all pieces of a size are either deferred or in segments, the
+   segments are empty in fact and are released at once, without a walk through the list. The current pool of a size keeps one segment, so that
+   nothing goes back and forth when a thread allocates and frees by turns. `cuw4_reclaim`, the exit of the thread and an allocation that
+   finds no memory for a new chunk give back everything that is deferred or kept.
 4. If the owner is another tla, the memory is retired.
 
 ```
@@ -154,7 +162,7 @@ A batch has to fit into one chunk. Without diagnostics its price does not depend
 
 A pool has one level more: a piece is linked into the list of its segment, the segment into the list of the pool, and the pool into the list of
 the tla. Every step is done only by whoever finds the previous list empty. The list of a segment knows its
-last piece and their number, so the owner takes back all of them at once.
+last piece and their number, so the owner takes back all of them at once. They go to the segment and not to the list of deferred pieces.
 
 A thread reclaims every 256 of its operations (`retired_period`) and when it needs a new arena. Every 1024 operations
 (`dead_period`) it does a small part of the cleaning up after dead threads.
@@ -164,7 +172,7 @@ A thread reclaims every 256 of its operations (`retired_period`) and when it nee
 - Memory inside of an arena is not reused piece by piece. One live allocation keeps the whole chunk, so allocations with
   different lifetimes should go to different categories. This concerns everything above 32 KiB, batches and the category `short term`.
 - Pools reuse every piece, but round sizes up, by 18 % on average. An allocation from a pool costs more instructions than one from an arena.
-  One live allocation keeps its segment for one size and keeps the chunk from the system.
+  One live allocation keeps its segment for one size and keeps the chunk from the system. Deferred pieces keep their segments too.
 - What other threads free into pools is linked through the freed memory itself, so the thread that frees writes to it, and the owner reads it from the cache of
   another core when it allocates it again.
 - A thread that uses several categories, or small, large and pool sizes, has at least one chunk for each combination.
