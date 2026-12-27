@@ -142,13 +142,14 @@ A batch has to fit into one chunk. Without diagnostics its price does not depend
    more. What exceeds the limit goes back to the rca, which returns the memory to the system. The size of a
    cached chunk can be limited too (`max_cached_chunk_size_log2`), by default it is not. Chunks of `[rca_huge]` have a
    separate cache with the same rule.
-   In a pool the piece goes to the list of deferred ones, the segment does not know about it. The list has a limit: 512 pieces or a half of a
-   segment, whichever is less. A free that reaches it gives up to 32 pieces back to their segments, not the whole list, so no operation takes
-   long. An empty segment can get any
-   other size, a pool without used segments gives its chunk to the same cache. If all pieces of a size are either deferred or in segments, the
-   segments are empty in fact and are released at once, without a walk through the list. The current pool of a size keeps one segment, so that
-   nothing goes back and forth when a thread allocates and frees by turns. `cuw4_reclaim`, the exit of the thread and an allocation that
-   finds no memory for a new chunk give back everything that is deferred or kept.
+   In a pool the piece goes to the list of deferred ones, the segment does not know about it. The list has a limit:
+   512 pieces or a half of a segment, whichever is less. A free that reaches it gives up to 32 pieces back to their
+   segments, not the whole list, so no operation takes long. An empty segment can get any other size, a pool
+   without used segments gives its chunk to the same cache. If all pieces of a size are either deferred or in
+   segments, the segments are empty in fact and are released at once, without a walk through the list. The current
+   pool of a size keeps one segment, so that nothing goes back and forth when a thread allocates and frees by
+   turns. `cuw4_reclaim`, the exit of the thread and an allocation that finds no memory for a new chunk give back
+   everything that is deferred or kept.
 4. If the owner is another tla, the memory is retired.
 
 ```
