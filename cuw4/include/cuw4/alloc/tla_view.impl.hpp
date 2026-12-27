@@ -289,6 +289,9 @@ namespace cuw4 {
                     release_chunk_(*this, FastArenaView{idle}.memory());
                 }
             }
+            while (SegmentPool* idle = pools_(category).take_idle()) {
+                release_chunk_(*this, SegmentPoolView{idle}.memory());
+            }
         }
         for (uint32 kind = 0; kind < num_rcas; kind++) {
             trim_cache_((RcaKind)kind, 0);
