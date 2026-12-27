@@ -107,9 +107,10 @@ namespace cuw4 {
         // nullptr if the segment is full, the content of the chunk must not be accessed yet
         [[nodiscard]] void* take();
         void put(void* chunk);
-        // Up to max_count chunks that were used before, linked without marks, the last link is nullptr. If there are none, one chunk that was
-        // never used: until it is given out a free of it has to be found. Empty if the segment is full.
-        [[nodiscard]] ChunkList take_list(uint32 max_count);
+        // All free chunks that were used before if there are at most max_count of them, this takes no walk through them. Otherwise the first
+        // `portion` of them. If there are none, one chunk that was never used: until it is given out a free of it has to be found.
+        // Empty if the segment is full. Links may have marks, the last one is nullptr without them.
+        [[nodiscard]] ChunkList take_list(uint32 max_count, uint32 portion);
         // A list that is already linked. There is nothing after the tail, whatever its link is.
         void put_list(void* head, void* tail, uint32 count);
 

@@ -134,33 +134,26 @@ namespace cuw4 {
         segment->num_used -= count;
     }
 
-    inline ChunkList SegmentChunkPoolView::take_list(uint32 max_count) {
-        if (!segment->free) {
-            void* chunk = max_count ? take() : nullptr;
-            if (!chunk) {
+    inline ChunkList SegmentChunkPoolView::take_list(uint32 max_count, uint32 portion) {
+        ChunkList list{segment->free, segment->top - segment->range.first - segment->num_used};
+        if (!list.head) {
+            list = {take(), 1};
+            if (!list.head) {
                 return {};
             }
-            store_chunk_link(chunk, nullptr);
-            return {chunk, 1};
+            store_chunk_link(list.head, nullptr);
+            return list;
         }
-        ChunkList list;
-        void* next = segment->free;
-        void* last = nullptr;
-        while (next && list.count < max_count) {
-            void* chunk = next;
-            next = load_chunk_link(chunk);
-            if (last) {
-                store_chunk_link(last, chunk);
-            } else {
-                list.head = chunk;
+        if (list.count <= max_count) {
+            segment->free = nullptr;
+        } else {
+            void* last = list.head;
+            for (list.count = 1; list.count < portion; list.count++) {
+                last = load_chunk_link(last);
             }
-            last = chunk;
-            list.count++;
-        }
-        if (last) {
+            segment->free = load_chunk_link(last);
             store_chunk_link(last, nullptr);
         }
-        segment->free = next;
         segment->num_used += list.count;
         return list;
     }

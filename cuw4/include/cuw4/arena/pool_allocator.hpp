@@ -9,18 +9,19 @@
 //
 // * A segment pool has a list of deferred chunks for every size. The owner thread frees into the list of the segment pool that the chunk
 //   belongs to, and allocates from the list of the current segment pool of the size. The segment of a deferred chunk considers it to be in use
-//   and is not touched, a free only reads its handle to verify the pointer.
-// * The length of a list is limited, see deferred_limit. A free that reaches the limit gives a small portion back to the segments.
-//   An allocation that finds the list empty takes a small portion from a segment. So the work of one operation does not depend on how much
-//   is freed or allocated, see deferred_portion.
+//   and is not written to, a free only reads its handle to verify the pointer.
+// * The length of a list is limited, see deferred_limit. A free that reaches the limit gives a small portion from the head back to the
+//   segments. An allocation that finds the list empty takes the free chunks of a segment: all of them at once if they fit into the list, this
+//   takes no walk, otherwise a small portion. So the work of one operation does not depend on how much is freed, see deferred_portion.
 // * Segments are in no list. The list of a size knows how many chunks its segments can give, `available`. If there are any the segment is
 //   found by a look at the handles, they lie next to each other. The first one that has something is taken, so the last ones become empty.
 // * If nothing of a size is in use by the program, everything else is in its list or in its segments. Then the segments are released at
 //   once and the list is forgotten, whatever its length is. The current list keeps one segment, so that a thread that allocates and frees by turns
 //   does not take it again and again.
 // * Lists that can give something are linked in the allocator, except for the current one. A list that has nothing is in no list until
-//   something is freed into it. When the current one has nothing left, the next one becomes current, then a new segment is taken from any
-//   segment pool that has a free one.
+//   something is freed into it, then it goes first: its segment pool is almost full, the emptier ones have a chance to become empty. When the
+//   current one has nothing left, the next one becomes current. If there is none, a new segment is taken from any segment pool that has a
+//   free one.
 // * A segment pool is in the list of pools while it has free segments, a full one is in no list. Nothing is sorted.
 // * release_idle gives up everything that the program does not use.
 //
@@ -46,8 +47,7 @@ namespace cuw4 {
         return (uint32)std::clamp<uint64>(segment_size / 2 / size.size(), 2, conf_max_deferred);
     }
 
-    // The greatest number of chunks that one operation moves between a list and segments. Every chunk may be a cache miss, 32 of them take a few
-    // microseconds at most.
+    // The greatest number of chunks that one operation walks through. Every chunk may be a cache miss, 32 of them take a few microseconds at most.
     inline constexpr uint32 conf_max_deferred_portion = 32;
 
     constexpr uint32 deferred_portion(uint32 limit) {
@@ -61,8 +61,9 @@ namespace cuw4 {
         uint32 count{};
         uint32 threshold{};     // a free that makes the list so long has something else to do, see settle_
         SegmentPool* pool{};
-        AllocRecord* records{}; // of the pool
+        uint32 recorded{};      // is there an allocation shadow
 
+        uint32 limit{};         // see deferred_limit
         ListEntry list_entry{};
         uint32 taken{};         // chunks that segments consider to be in use: deferred ones and those that the program or other threads have
         uint32 available{};     // chunks that segments can give
@@ -144,6 +145,7 @@ namespace cuw4 {
         // Static for the same reason as ArenaAllocatorView::allocate_slow_.
         // Makes a list that is not empty the current one. nullptr if a new segment pool is needed.
         CUW4_RARE_CALL static DeferredList* refill_(PoolAllocator* pools, PoolSize size);
+        static DeferredList* refill_slow_(PoolAllocator* pools, PoolSize size);
         // A chunk was put to the list and its length has reached the threshold. Returns the segment pool if it is not needed anymore.
         CUW4_RARE_CALL static SegmentPool* settle_(PoolAllocator* pools, DeferredList* list);
 
@@ -151,11 +153,16 @@ namespace cuw4 {
         // the threshold.
         void place_(DeferredList* list);
         void set_threshold_(DeferredList* list);
+        static void set_current_threshold_(DeferredList* list);
 
-        // moves chunks from a segment to the list, there must be available ones
-        void take_portion_(DeferredList* list);
+        // the first segment that can give something, there must be available chunks
+        static SegmentChunkPoolView find_segment_(DeferredList* list);
+        // moves chunks from the segment to the list, which must be empty
+        static void take_portion_(DeferredList* list, SegmentChunkPoolView segment);
         // gives chunks from the head of the list back to their segments
         void drop_(DeferredList* list, uint32 count);
+        // the segment has got so many of its chunks back, it is released if it became empty
+        void count_returned_(DeferredList* list, SegmentChunkPool* segment, uint32 count);
         // Nothing is in use by the program: releases all segments, or all but one if the list is the current one.
         void forget_(DeferredList* list);
 

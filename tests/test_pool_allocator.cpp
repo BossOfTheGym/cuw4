@@ -371,8 +371,8 @@ TEST(PoolAllocator, NextPoolBecomesCurrent) {
     EXPECT_EQ(user.list(first, 1024)->count, 1u);
     EXPECT_EQ(user.list(second, 1024)->count, 1u);
     EXPECT_EQ(user.list(third, 1024)->count, 1u);
-    // the current one first, then those that wait
-    for (void* expected : {third, first, second}) {
+    // the current one first, then the one that waits for the shortest time
+    for (void* expected : {third, second, first}) {
         ASSERT_EQ(user.allocate(1024), expected);
         ASSERT_EQ(user.current(1024), user.list(expected, 1024));
     }
@@ -919,9 +919,12 @@ TEST(PoolAllocatorDeathTest, InvalidFree) {
 // Without the allocation shadow it is noticed when more is freed than was allocated.
 TEST(PoolAllocatorDeathTest, DoubleFreeWithoutShadow) {
     PoolUser user{small};
-    void* ptr = user.allocate(100);
-    user.deallocate(ptr, 100);
-    EXPECT_DEATH(user.deallocate(ptr, 100), "more chunks are freed than allocated");
+    void* ptr = user.allocate(200);
+    void* other = user.allocate(200);
+    user.deallocate(ptr, 200);
+    EXPECT_DEATH(user.deallocate(ptr, 200), "the memory was freed just now");
+    user.deallocate(other, 200);
+    EXPECT_DEATH(user.deallocate(ptr, 200), "more chunks are freed than allocated");
 }
 
 TEST(PoolAllocatorDeathTest, UnsuitablePool) {

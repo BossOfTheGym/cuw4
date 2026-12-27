@@ -3,6 +3,8 @@
 // One thread allocates, another one frees everything in random order, then the first one goes on with short operations and takes the time
 // of each. Every second round it calls cuw4_reclaim instead.
 //
+// If both threads have the same cpu, there is only one: it frees everything itself, and the time of these operations is taken.
+//
 //     g++ -O2 -o build/pause scripts/compare/pause.cpp
 //     build/pause <library> <objects> <size, 0: 16 B - 1 KiB> <cpu of the owner> <cpu of the other thread> [rounds]
 
@@ -79,12 +81,29 @@ int main(int argc, char** argv) {
             *(char*)object.ptr = 1;
         }
         std::shuffle(objects.begin(), objects.end(), random);
-        std::thread{[&] {
-            pin_thread(other_cpu);
+        double greatest = 0;
+        double sum = 0;
+        auto last = Clock::now();
+        auto count_operation = [&] {
+            auto now = Clock::now();
+            const double time = microseconds(now - last);
+            last = now;
+            greatest = std::max(greatest, time);
+            sum += time > min_pause_us ? time : 0;
+        };
+        if (cpu == other_cpu) {
             for (const Object& object : objects) {
                 deallocate(object.ptr, object.size, alignment);
+                count_operation();
             }
-        }}.join();
+        } else {
+            std::thread{[&] {
+                pin_thread(other_cpu);
+                for (const Object& object : objects) {
+                    deallocate(object.ptr, object.size, alignment);
+                }
+            }}.join();
+        }
 
         if (round % 2) {
             auto start = Clock::now();
@@ -92,16 +111,10 @@ int main(int argc, char** argv) {
             whole_reclaim.push_back(microseconds(Clock::now() - start));
             continue;
         }
-        double greatest = 0;
-        double sum = 0;
-        auto last = Clock::now();
+        last = Clock::now();
         for (int i = 0; i < num_operations; i++) {
             deallocate(allocate(100, alignment), 100, alignment);
-            auto now = Clock::now();
-            const double time = microseconds(now - last);
-            last = now;
-            greatest = std::max(greatest, time);
-            sum += time > min_pause_us ? time : 0;
+            count_operation();
         }
         longest.push_back(greatest);
         all_pauses.push_back(sum);
