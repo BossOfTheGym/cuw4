@@ -114,7 +114,7 @@ namespace {
         "rca_huge/splits_log2 = 0",
         "rca_huge/retain = on",
         "pool/max_size_log2 = 15",
-        "pool/segment_size_log2 = 18",
+        "pool/segment_size_log2 = 16",
         "diagnostics/alloc_shadow = off",
         "diagnostics/chunk_shadow = off",
     };
@@ -298,6 +298,9 @@ TEST(Options, InvalidRcaSection) {
     );
 }
 
+static const std::string too_big_for_arena =
+    "max_size_log2 is not less than segment_size_log2, an arena in a segment serves at most a half of it";
+
 // Every section that [pool] depends on is given, so its defaults are valid and replace it.
 TEST(Options, InvalidPoolSection) {
     const std::string others = "[allocator]\nsize_cutoff_log2 = 12\nmax_alignment_log2 = 12\n"
@@ -320,7 +323,14 @@ TEST(Options, InvalidPoolSection) {
     );
     expect_replaced("segment_size_log2 = 22", "segment_size_log2 is greater than min_chunk_size_log2 of [rca]");
     EXPECT_EQ(parse(others + "max_size_log2 = 20\nsegment_size_log2 = 21").warnings, "");
-    EXPECT_EQ(parse(others + "max_size_log2 = 20\nsegment_size_log2 = 20").warnings, "");
+    if (conf_segment_arenas) {
+        expect_replaced("max_size_log2 = 20\nsegment_size_log2 = 20", too_big_for_arena);
+        const std::string no_alignment = "[allocator]\nmax_alignment_log2 = 5\n[pool]\nmax_size_log2 = 5\n";
+        EXPECT_EQ(parse(no_alignment + "segment_size_log2 = 9").warnings, "");
+        EXPECT_NE(parse(no_alignment + "segment_size_log2 = 8").warnings.find("segment_size_log2 is less than 9"), std::string::npos);
+    } else {
+        EXPECT_EQ(parse(others + "max_size_log2 = 20\nsegment_size_log2 = 20").warnings, "");
+    }
 }
 
 // The user may know nothing about pools: the reason may be in another section.
@@ -344,7 +354,9 @@ TEST(Options, PoolsAreTurnedOffIfDefaultsDoNotFit) {
     const std::string whole_chunk = to_text(segment_size_log2 - 1);
     expect_off(
         small_chunks + "[pool]\nmax_size_log2 = " + whole_chunk + "\nsegment_size_log2 = " + whole_chunk + "\n",
-        "the smallest chunk of [rca] has no room for the greatest size of [pool] behind the handles of segments"
+        conf_segment_arenas
+            ? too_big_for_arena
+            : "the smallest chunk of [rca] has no room for the greatest size of [pool] behind the handles of segments"
     );
 
     // the rest of the section does not matter if there are no pools

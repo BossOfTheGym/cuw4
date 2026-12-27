@@ -3,11 +3,12 @@
 // Memory operations of a thread. Glue: the tla provides arenas and pools, the allocator provides chunks.
 //
 // * Any size and alignment within the limits is supported, see AllocatorLimits. Everything else gives nullptr. Size zero is treated as 1.
-// * A request goes to pools if its category uses them and they have a size for it, see AllocatorLimits::pool_size. Otherwise it goes to small
-//   arenas if both its size and its alignment do not exceed the cutoff, the rest goes to large ones.
+// * A request goes to segments if its category uses them and it is not too big, see AllocatorLimits::fits_pools. Segments are pools or small
+//   arenas, conf_segment_arenas selects one of them when the library is built. Otherwise a request goes to small arenas if both its size and
+//   its alignment do not exceed the cutoff, the rest goes to large ones.
 // * What was passed to allocate is passed to deallocate. The type of the chunk tells what the memory was allocated from, not the request.
 // * A batch is found and allocated as one request of its whole size, then the arena divides it. Its pieces are usual allocations. A batch never
-//   goes to pools, they have nothing to divide.
+//   goes to segments: pools have nothing to divide.
 //
 // Threads: the caller owns the tla and surrounds every operation with TlaOperationScope. A thread without a tla (nullptr) may
 // only deallocate.
@@ -15,7 +16,7 @@
 // Free: a chunk header tells which tla the memory belongs to. If it is not the tla of the caller the memory is retired, the owner
 // gets it back with reclaim. See retire_reclaim.hpp and segment_retire.hpp.
 //
-// Chunks: an arena or a segment pool that is not needed anymore gives its chunk to the cache of the tla. There is a separate cache for each rca.
+// Chunks: an arena, a segment pool or a chunk with small arenas that is not needed anymore gives its chunk to the cache of the tla. There is a separate cache for each rca.
 // It may hold as much memory as the tla has in use in chunks of this rca, but at least the size from the options. So a tla that
 // allocates as much as it frees does not bother the system, and memory is given back when less than a half of it is in use. Chunks greater
 // than max_cached_chunk_size_log2 are never cached. The size of a new chunk is a small part of the memory the category owns: small
@@ -46,12 +47,12 @@ namespace cuw4 {
         // Aborts if the pointer does not belong to the allocator, nullptr included.
         void deallocate(void* ptr, uint64 size, uint64 alignment);
 
-        // Hot paths of the two functions above: a small request that a segment of the tla has a chunk for, a free into a segment pool of the tla.
-        // nullptr or false: nothing has been done, call the function above. An allocation gets the size from AllocatorLimits::pool_size, it
-        // must not be empty. The category must use pools and the alignment must be valid.
+        // Hot paths of the two functions above: a small request that a segment of the tla has a place for, a free into a segment of the tla.
+        // nullptr or false: nothing has been done, call the function above. An allocation also gets the full_size of the request, it must
+        // satisfy AllocatorLimits::fits_pools. The category must use pools and the alignment must be valid.
         // A free is the same as deallocate_own, see below.
-        [[nodiscard]] void* allocate_from_pools(ArenaCategory category, uint64 size, PoolSize pool_size);
-        [[nodiscard]] bool deallocate_to_pools(ChunkHandle* handle, void* ptr, uint64 size, uint64 alignment);
+        [[nodiscard]] void* allocate_from_segments(ArenaCategory category, uint64 size, uint64 alignment, uint64 full);
+        [[nodiscard]] bool deallocate_to_segments(ChunkHandle* handle, void* ptr, uint64 size, uint64 alignment);
 
         // Parts of deallocate, so that nothing is done twice after the hot path.
         // Handle of the chunk the pointer belongs to if it is a chunk of the main rca, otherwise nullptr.
@@ -87,10 +88,18 @@ namespace cuw4 {
         template<class ArenasView>
         void* allocate_from_new_(ArenasView arenas, ArenaType type, uint64 size, uint64 alignment);
         void* allocate_from_new_(PoolAllocatorView pools, ArenaType type, uint64 size, PoolSize pool_size);
+        void* allocate_from_new_(SegmentArenaAllocatorView arenas, ArenaType type, uint64 size, uint64 alignment);
 
         PoolAllocatorView pools_(ArenaCategory category) const {
             return {&tla->arenas[(uint32)category].pools};
         }
+
+        SegmentArenaAllocatorView segments_(ArenaCategory category) const {
+            return {&tla->arenas[(uint32)category].segments};
+        }
+
+        // the size must not be zero
+        void deallocate_to_segment_arena_(ArenaCategory category, ArenaSegments* chunk, void* ptr, uint64 size);
 
         // calls function(ArenaAllocatorView) for the arena allocator of the type
         template<class Function>
@@ -98,9 +107,10 @@ namespace cuw4 {
 
         static void ignore_abandoned_(Allocator* allocator, const void* ptr);
         uint64 reclaim_postponed_(uint64 max_arenas);
-        // both return the number of bytes that other threads have freed
+        // all of them return the number of bytes that other threads have freed
         uint64 reclaim_arena_(FastArena* arena, ArenaType type);
         uint64 reclaim_segment_pool_(SegmentPool* pool, ArenaType type);
+        uint64 reclaim_segment_arena_(FastArena* arena, ArenaType type);
 
         Chunk acquire_chunk_(ArenaCategory category, uint64 size);
         // empty if there are none
@@ -110,7 +120,8 @@ namespace cuw4 {
         uint64 max_cache_size_(RcaKind kind) const;
         FastArena* create_arena_(const Chunk& chunk, ArenaType type);
         SegmentPool* create_segment_pool_(const Chunk& chunk, ArenaType type);
-        // The arena or the segment pool with this memory is not needed anymore. Its chunk goes to the cache or, if it is too big for it, to
+        ArenaSegments* create_arena_segments_(const Chunk& chunk, ArenaType type);
+        // The arena, the segment pool or the chunk with arenas with this memory is not needed anymore. Its chunk goes to the cache or, if it is too big for it, to
         // the rca.
         CUW4_RARE_CALL static void release_chunk_(TlaMemoryView view, const void* memory);
         void return_chunk_(RegionChunkAllocatorView rca, const Chunk& chunk);

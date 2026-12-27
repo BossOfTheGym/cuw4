@@ -20,16 +20,16 @@ namespace cuw4 {
         return category == ArenaCategory::Huge ? RcaKind::Huge : RcaKind::Main;
     }
 
-    // Does the category use pools for the sizes they have. A short-lived allocation does not keep an arena for long, and huge pages are not
+    // Does the category use pools (or arenas in segments, see conf_segment_arenas) for the sizes they have. A short-lived allocation does not keep an arena for long, and huge pages are not
     // for small allocations.
     constexpr bool uses_pools(ArenaCategory category) {
         return category == ArenaCategory::General || category == ArenaCategory::LongTerm;
     }
 
-    // which allocator of the category, the handle of a chunk is SegmentPool for Pool and FastArena for others
-    enum class ArenaKind : uint32 { Small, Large, Pool };
+    // Which allocator of the category. The handle of a chunk is SegmentPool for Pool, ArenaSegments for Segment and FastArena for others.
+    enum class ArenaKind : uint32 { Small, Large, Pool, Segment };
 
-    inline constexpr uint32 num_arena_kinds = 3;
+    inline constexpr uint32 num_arena_kinds = 4;
 
     // Type of a chunk stored in its header, tells what its handle is and which allocator it belongs to.
     struct ArenaType {

@@ -8,6 +8,7 @@
 #include "cuw4/alloc/options.hpp"
 #include "cuw4/base/assert.hpp"
 #include "cuw4/base/raw_io.hpp"
+#include "cuw4/core/arena_segments.hpp"
 #include "cuw4/core/segment_layout.hpp"
 #include "cuw4/sys/file.hpp"
 
@@ -138,6 +139,15 @@ namespace cuw4 {
         if (pool.segment_size_log2 > rca.min_chunk_size_log2) {
             return "segment_size_log2 is greater than min_chunk_size_log2 of [rca]";
         }
+        if constexpr (conf_segment_arenas) {
+            if (pool.segment_size_log2 < min_arena_segment_size_log2) {
+                return "segment_size_log2 is less than 9";
+            }
+            if (pool.max_size() > max_full_size_of_segment(pool.segment_size_log2)) {
+                return "max_size_log2 is not less than segment_size_log2, an arena in a segment serves at most a half of it";
+            }
+            return nullptr;
+        }
         const SegmentLayout layout{
             .chunk_size = (uint32)intpow2(rca.min_chunk_size_log2),
             .segment_size_log2 = (uint32)pool.segment_size_log2,
@@ -148,6 +158,8 @@ namespace cuw4 {
         return nullptr;
     }
 
+    // a number in the messages above
+    static_assert(min_arena_segment_size_log2 == 9);
     // the least size in the limits above
     static_assert(conf_min_alloc_size == 1 << 5 && conf_min_alignment == 1 << 5);
 

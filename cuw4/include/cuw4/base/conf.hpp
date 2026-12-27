@@ -73,6 +73,10 @@ namespace cuw4 {
         0 < CUW4_GRAVEYARD_SLOTS && CUW4_GRAVEYARD_SLOTS <= 4096, "CUW4_GRAVEYARD_SLOTS is not in [1, 4096]"
     );
 
+    // What serves the requests that [pool] of the config describes: arenas in segments, see segment_arena_allocator.hpp, or pools, see
+    // pool_allocator.hpp. It is a constant because every operation depends on it.
+    inline constexpr bool conf_segment_arenas = CUW4_SEGMENT_ARENAS;
+
     // Defaults of AllocatorOptions, conf_default_<section>_<key>. Limits are checked in options.impl.hpp by the same functions that check
     // the config file.
 

@@ -20,6 +20,9 @@ namespace {
 
     constexpr uint64 max_chunk = 1 << 21;
 
+    // what serves requests that fit [pool]
+    constexpr ArenaKind segment_kind = conf_segment_arenas ? ArenaKind::Segment : ArenaKind::Pool;
+
     struct TestConfig {
         HeapSharing sharing;
         bool diagnostics;
@@ -309,11 +312,11 @@ TEST_P(TlaView, CutoffSelectsArenas) {
             EXPECT_TRUE(ptr);
             return arena_type(test.view, ptr).kind;
         };
-        EXPECT_EQ(kind(1024, 1024), pools ? ArenaKind::Pool : ArenaKind::Small);
-        EXPECT_EQ(kind(1025, 16), pools ? ArenaKind::Pool : ArenaKind::Large);
-        EXPECT_EQ(kind(16, 2048), pools ? ArenaKind::Pool : ArenaKind::Large);
-        EXPECT_EQ(kind(4096, 4096), pools ? ArenaKind::Pool : ArenaKind::Large);
-        EXPECT_EQ(kind(0, 1), pools ? ArenaKind::Pool : ArenaKind::Small);
+        EXPECT_EQ(kind(1024, 1024), pools ? segment_kind : ArenaKind::Small);
+        EXPECT_EQ(kind(1025, 16), pools ? segment_kind : ArenaKind::Large);
+        EXPECT_EQ(kind(16, 2048), pools ? segment_kind : ArenaKind::Large);
+        EXPECT_EQ(kind(4096, 4096), pools ? segment_kind : ArenaKind::Large);
+        EXPECT_EQ(kind(0, 1), pools ? segment_kind : ArenaKind::Small);
         EXPECT_EQ(kind(4097, 16), ArenaKind::Large);
     }
 }
@@ -324,7 +327,7 @@ TEST_P(TlaView, CutoffAbovePools) {
     options.pool.max_size_log2 = GetParam().pools ? 9 : 0;
     TestAllocator test{options};
     TlaUser user = test.user();
-    EXPECT_EQ(arena_type(test.view, user.allocate(512, 512)).kind, GetParam().pools ? ArenaKind::Pool : ArenaKind::Small);
+    EXPECT_EQ(arena_type(test.view, user.allocate(512, 512)).kind, GetParam().pools ? segment_kind : ArenaKind::Small);
     EXPECT_EQ(arena_type(test.view, user.allocate(513, 16)).kind, ArenaKind::Small);
     EXPECT_EQ(arena_type(test.view, user.allocate(16, 1024)).kind, ArenaKind::Small);
     EXPECT_EQ(arena_type(test.view, user.allocate(4097, 16)).kind, ArenaKind::Large);
@@ -423,7 +426,7 @@ TEST_P(TlaView, CachedChunkIsReused) {
     EXPECT_EQ(cached_chunks(stats).count, 1u);
     EXPECT_EQ(chunks(stats, General).count, 1u);
     EXPECT_EQ(used_chunks(test.stats()), 2u);
-    // even a small request of another category takes it, handles of segments are at the beginning if it goes to a pool
+    // even a small request of another category takes it, handles of segments are at the beginning if it goes there
     void* third = user.allocate(1, 16, LongTerm);
     EXPECT_EQ(chunk_memory(test.view, third), second);
     EXPECT_EQ(cached_chunks(user.view.stats()).count, 0u);
@@ -721,8 +724,8 @@ TEST_P(TlaView, ReclaimIsLimited) {
 }
 
 namespace {
-    // small_options with pools, both ways to free
-    struct TlaViewPools : testing::TestWithParam<bool> {
+    // small_options with pools or arenas in segments, both ways to free
+    struct TlaViewSegments : testing::TestWithParam<bool> {
         void deallocate(TlaUser& owner, TlaUser& other, void* ptr, uint64 size) {
             if (GetParam()) {
                 other.deallocate(ptr, size);
@@ -734,10 +737,13 @@ namespace {
     };
 }
 
-INSTANTIATE_TEST_SUITE_P(Remote, TlaViewPools, testing::Bool());
+INSTANTIATE_TEST_SUITE_P(Remote, TlaViewSegments, testing::Bool());
 
 // This is what pools are for: a chunk is used again while its neighbours live.
-TEST_P(TlaViewPools, SingleChunkIsReused) {
+TEST_P(TlaViewSegments, SingleChunkIsReused) {
+    if (conf_segment_arenas) {
+        GTEST_SKIP() << "arenas do not reuse the memory of a single allocation";
+    }
     TestAllocator test{with_diagnostics(small_options())};
     TlaUser owner = test.user();
     TlaUser other = test.user();
@@ -775,7 +781,10 @@ TEST_P(TlaViewPools, SingleChunkIsReused) {
 }
 
 // Random deaths do not make the owner take more memory: about as many chunks are enough as the live objects need.
-TEST_P(TlaViewPools, FootprintIsBounded) {
+TEST_P(TlaViewSegments, FootprintIsBounded) {
+    if (conf_segment_arenas) {
+        GTEST_SKIP() << "arenas do not reuse the memory of a single allocation";
+    }
     TestAllocator test{small_options()};
     TlaUser owner = test.user();
     TlaUser other = test.user();
@@ -799,8 +808,33 @@ TEST_P(TlaViewPools, FootprintIsBounded) {
     expect_everything_returned(test, {owner, other});
 }
 
+// Arenas are used again as soon as everything in them is freed. If objects die in the order of their birth hardly more memory is needed than
+// they take: a segment at both ends, a chunk that is kept, and what the owner has not reclaimed yet.
+TEST_P(TlaViewSegments, EmptySegmentIsReused) {
+    TestAllocator test{with_diagnostics(small_options())};
+    TlaUser owner = test.user();
+    TlaUser other = test.user();
+    std::minstd_rand random{42};
+    constexpr uint64 num_live = 500;
+    std::vector<std::pair<void*, uint64>> live(num_live);
+    for (uint64 i = 0; i < 100 * num_live; i++) {
+        auto& [ptr, size] = live[i % num_live];
+        if (ptr) {
+            deallocate(owner, other, ptr, size);
+        }
+        size = 1 + random() % 400;
+        ptr = owner.allocate(size, 16, LongTerm);
+        ASSERT_NE(ptr, nullptr);
+        ASSERT_LE(chunks(owner.view.stats(), LongTerm).bytes, 200 * num_live + (6 << 14));
+    }
+    for (auto [ptr, size] : live) {
+        deallocate(owner, other, ptr, size);
+    }
+    expect_everything_returned(test, {owner, other});
+}
+
 // Empty segments of other sizes and categories are given up before the allocation fails.
-TEST_P(TlaViewPools, IdleSegmentsAreGivenUp) {
+TEST_P(TlaViewSegments, IdleSegmentsAreGivenUp) {
     TestAllocator test{small_options()};
     TlaUser owner = test.user();
     TlaUser other = test.user();
@@ -819,7 +853,7 @@ TEST_P(TlaViewPools, IdleSegmentsAreGivenUp) {
 }
 
 // The tla of a dead thread goes to another one together with its segments.
-TEST_P(TlaViewPools, Adoption) {
+TEST_P(TlaViewSegments, Adoption) {
     AllocatorOptions options = with_diagnostics(small_options());
     options.allocator.max_threads = 1;
     TestAllocator test{options};
@@ -837,7 +871,7 @@ TEST_P(TlaViewPools, Adoption) {
     TlaMemoryView nobody{test.view.allocator, nullptr};
     for (auto [ptr, size] : allocated) {
         ASSERT_NE(ptr, nullptr);
-        EXPECT_EQ(arena_type(test.view, ptr).kind, ArenaKind::Pool);
+        EXPECT_EQ(arena_type(test.view, ptr).kind, segment_kind);
         nobody.deallocate(ptr, size, 16);
     }
     // what the dead thread has not reclaimed is done by a cleanup or by the heir
@@ -912,7 +946,34 @@ TEST(TlaViewDeathTest, FreeIntoCachedChunk) {
     }
 }
 
+// Arenas know neither the beginning nor the size of an allocation, but they know what was never given out.
+TEST(TlaViewDeathTest, FreeOutOfArenaInSegment) {
+    if (!conf_segment_arenas) {
+        GTEST_SKIP() << "pools are used";
+    }
+    TestAllocator test{small_options()};
+    TlaUser user = test.user();
+    TlaUser other = test.user();
+    void* ptr = user.allocate(100);
+    EXPECT_DEATH(user.deallocate(ptr, 200), "memory is not allocated from the arena");
+    EXPECT_DEATH(user.deallocate(advance_ptr(ptr, 128), 100), "memory is not allocated from the arena");
+    // the second segment of the chunk was never used
+    for (TlaUser* who : {&user, &other}) {
+        EXPECT_DEATH(who->deallocate(advance_ptr(ptr, 1 << 13), 100), "there is no arena at this address");
+    }
+    // the owner notices the second free, whoever does it
+    user.deallocate(ptr, 100);
+    EXPECT_DEATH(user.deallocate(ptr, 100), "memory is not allocated from the arena");
+    EXPECT_DEATH({
+        other.deallocate(ptr, 100);
+        user.reclaim();
+    }, "more memory is freed than allocated");
+}
+
 TEST(TlaViewDeathTest, SizeOfAnotherKind) {
+    if (conf_segment_arenas) {
+        GTEST_SKIP() << "arenas do not know sizes of allocations without the shadow";
+    }
     TestAllocator test{small_options()};
     TlaUser user = test.user();
     TlaUser other = test.user();
@@ -1011,7 +1072,7 @@ namespace {
 }
 
 // A chunk goes from one user to another with records of the previous one: other category, sizes and tla, committed again or retained.
-// Pools and arenas divide the memory in different ways.
+// Segments and big arenas divide the memory in different ways.
 TEST(TlaViewDiagnostics, RecordsOfPreviousUsers) {
     struct Config {
         HeapSharing sharing;
@@ -1043,11 +1104,14 @@ TEST(TlaViewDiagnostics, RecordsOfPreviousUsers) {
                 while (void* ptr = users[i].allocate(size, 16, size % 3 ? General : LongTerm)) {
                     allocated.push_back(ptr);
                 }
-                // all powers of two of these sizes divide a segment, so only the handles are lost
+                // all powers of two of these sizes divide a segment, so pools lose only the handles
                 const PoolSize pool_size = test.view.allocator->limits.pool_size(size, 16);
                 const uint64 num_handles = max_chunk >> options.pool.segment_size_log2;
                 ASSERT_EQ(!!pool_size, config.pools && size <= 100);
-                if (pool_size) {
+                if (pool_size && conf_segment_arenas) {
+                    const uint64 segment_size = intpow2(options.pool.segment_size_log2);
+                    ASSERT_EQ(allocated.size(), num_handles * ((segment_size - sizeof(FastArena)) / align(size, 32)));
+                } else if (pool_size) {
                     ASSERT_EQ(allocated.size(), (max_chunk - num_handles * sizeof(SegmentChunkPool)) / pool_size.size());
                 } else {
                     ASSERT_GE(allocated.size(), max_chunk / align(size, 32));

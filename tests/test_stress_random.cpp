@@ -18,8 +18,8 @@ namespace {
 
 INSTANTIATE_TEST_SUITE_P(Config, StressRandom, testing::ValuesIn(test_configs), [](const auto& info) { return info.param.name; });
 
-TEST_P(StressRandom, PoolsAreUsed) {
-    expect_fresh_success(GetParam().text, [] { return pools_are_used() == GetParam().pools; });
+TEST_P(StressRandom, SegmentsAreUsed) {
+    expect_fresh_success(GetParam().text, [] { return segments_are_used() == GetParam().pools; });
 }
 
 // A model knows all live allocations and finds every overlap immediately.

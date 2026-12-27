@@ -76,5 +76,6 @@ cuw4_config_add(CUW4_MAX_REGION_SIZE_LOG2 42 "upper limit of region_size_log2")
 cuw4_config_add(CUW4_ARENA_LIST_PROBES 4 "spare arenas tried per small allocation")
 cuw4_config_add(CUW4_CHUNK_SHARE_LOG2 6 "part of the memory of a category that a new chunk may take")
 cuw4_config_add(CUW4_GRAVEYARD_SLOTS 16 "slots for tlas of dead threads")
+cuw4_config_add(CUW4_SEGMENT_ARENAS on "arenas in segments instead of pools")
 
 configure_file(config.hpp.in ${generated_include_dir}/cuw4/base/config.hpp @ONLY)

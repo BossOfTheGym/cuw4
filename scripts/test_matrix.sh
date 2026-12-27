@@ -54,6 +54,7 @@ custom_args=(
     -DCUW4_ARENA_LIST_PROBES=2
     -DCUW4_CHUNK_SHARE_LOG2=5
     -DCUW4_GRAVEYARD_SLOTS=12
+    -DCUW4_SEGMENT_ARENAS=off
 )
 
 config_args() {

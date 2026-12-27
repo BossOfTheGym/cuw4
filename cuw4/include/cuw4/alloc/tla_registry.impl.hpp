@@ -202,6 +202,7 @@ namespace cuw4 {
             // the previous user may be in another process
             for (ArenaSet& set : tla->arenas) {
                 PoolAllocatorView{&set.pools}.unpoison_handles();
+                SegmentArenaAllocatorView{&set.segments}.unpoison_handles();
             }
         }
         return true;

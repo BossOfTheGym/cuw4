@@ -156,7 +156,7 @@ INSTANTIATE_TEST_SUITE_P(Scenario, TlaRegistryKill, testing::Values(
         },
         1
     },
-    // 3 chunks in 2 segments of a segment pool
+    // 3 chunks in 2 segments of a segment pool, one in every segment if they are arenas
     Scenario{
         "allocate_segments_and_retire",
         [](KillTest&) {},

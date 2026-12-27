@@ -55,6 +55,7 @@ rejected "must be a number" GRAVEYARD_SLOTS=on
 rejected "must be on or off" RCA_RETAIN=1
 rejected "must be on or off" RCA_HUGE_ENABLED=yes
 rejected "must be on or off" DIAGNOSTICS_ALLOC_SHADOW=6
+rejected "must be on or off" SEGMENT_ARENAS=1
 rejected "must be a word" "CONFIG_VARIABLE=MY CONFIG"
 rejected "must be a word" 'ALLOCATOR_HEAP_SHARING="shared"'
 
@@ -71,7 +72,8 @@ rejected "defaults of [rca]" RCA_REGION_SIZE_LOG2=9999999999999999999
 rejected "defaults of [rca_huge]" RCA_HUGE_PAGE_SIZE_LOG2=31
 rejected "defaults of [pool]" POOL_MAX_SIZE_LOG2=4
 rejected "defaults of [pool]" POOL_SEGMENT_SIZE_LOG2=11
-rejected "defaults of [pool]" RCA_MIN_CHUNK_SIZE_LOG2=16 RCA_MAX_CHUNK_SIZE_LOG2=21
+rejected "defaults of [pool]" POOL_SEGMENT_SIZE_LOG2=15
+rejected "defaults of [pool]" RCA_MIN_CHUNK_SIZE_LOG2=15 RCA_MAX_CHUNK_SIZE_LOG2=21
 rejected "CUW4_MIN_CHUNK_SIZE_LOG2 is less than 14" MIN_CHUNK_SIZE_LOG2=13
 rejected "CUW4_MIN_CHUNK_SIZE_LOG2 is greater than 30" MIN_CHUNK_SIZE_LOG2=31
 rejected "defaults of [rca]" MIN_CHUNK_SIZE_LOG2=22
@@ -86,6 +88,8 @@ rejected "CUW4_GRAVEYARD_SLOTS is not in" GRAVEYARD_SLOTS=4294967297
 accepted MIN_CHUNK_SIZE_LOG2=16 ALLOCATOR_SIZE_CUTOFF_LOG2=16 ALLOCATOR_MAX_ALIGNMENT_LOG2=16
 # the defaults of [pool] depend on the ones of [rca]
 accepted RCA_MIN_CHUNK_SIZE_LOG2=16 RCA_MAX_CHUNK_SIZE_LOG2=21 POOL_SEGMENT_SIZE_LOG2=16
+# a pool may be as big as its greatest size if there is another segment for the handles, an arena may not
+accepted SEGMENT_ARENAS=off POOL_SEGMENT_SIZE_LOG2=15
 accepted RCA_MIN_CHUNK_SIZE_LOG2=16 RCA_MAX_CHUNK_SIZE_LOG2=21 POOL_MAX_SIZE_LOG2=0
 # an empty value is the standard one
 accepted ALLOCATOR_MAX_THREADS=

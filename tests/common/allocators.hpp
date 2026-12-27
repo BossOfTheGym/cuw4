@@ -70,9 +70,9 @@ namespace cuw4 {
             CUW4_CHECK(view.tla, "a thread without a tla cannot allocate");
             TlaOperationScope scope{view.tla};
             const AllocatorLimits& limits = view.allocator->limits;
-            const PoolSize pool_size = limits.pool_size(category, size, alignment);
-            const bool usual = pool_size && alignment <= limits.max_alignment && is_alignment(alignment);
-            void* ptr = usual ? view.allocate_from_pools(category, size, pool_size) : nullptr;
+            const uint64 full = full_size(size, alignment);
+            const bool usual = uses_pools(category) && limits.fits_pools(full) && alignment <= limits.max_alignment && is_alignment(alignment);
+            void* ptr = usual ? view.allocate_from_segments(category, size, alignment, full) : nullptr;
             if (!ptr) {
                 ptr = view.allocate(category, size, alignment);
             }
@@ -97,7 +97,7 @@ namespace cuw4 {
                 view.deallocate(ptr, size, alignment);
             } else if (handle->header.owner() != view.tla) {
                 TlaMemoryView::deallocate_remote(view, handle, ptr, size, alignment);
-            } else if (!view.deallocate_to_pools(handle, ptr, size, alignment)) {
+            } else if (!view.deallocate_to_segments(handle, ptr, size, alignment)) {
                 view.deallocate_own(handle, ptr, size, alignment);
             }
             TlaRegistryView{view.allocator}.maintain(view.tla);

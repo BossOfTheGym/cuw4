@@ -74,7 +74,7 @@ namespace {
 
     bool kill_processes(uint64 heap) {
         start_watchdog();
-        JOB_CHECK(pools_are_used());
+        JOB_CHECK(segments_are_used());
         constexpr uint64 size_limit = 1 << 18;
         constexpr uint num_processes = 3;
         // tsan takes synchronization through another process for a race, a process with one thread has nothing to be confused with
@@ -219,10 +219,10 @@ namespace {
         JOB_REQUIRE(allocation);
     }
 
-    // With kill_config a segment pool has 3 chunks of this size in 2 segments.
+    // With kill_config a segment pool has 3 chunks of this size in 2 segments. An arena in a segment has place for one.
     constexpr uint64 pooled_size = 4096;
 
-    // of two segment pools, a child knows the addresses
+    // of several chunks of the rca, a child knows the addresses
     void* pooled[5];
 
     void leave_segments(Allocation&) {
@@ -251,7 +251,7 @@ INSTANTIATE_TEST_SUITE_P(Scenario, KillEveryPoint, testing::Values(
         cuw4_reclaim();
         return true;
     }},
-    // segments and segment pools are created, become full, come back and are released
+    // segments and chunks with segments are created, become full, come back and are released
     Scenario{"segments", nothing, [](Allocation&) {
         void* ptrs[8];
         for (void*& ptr : ptrs) {
@@ -324,7 +324,7 @@ TEST_P(KillEveryPoint, LossIsLimited) {
         const Scenario& scenario = GetParam();
         // the heap is in use already
         cuw4_free(cuw4_alloc(16, 16), 16, 16);
-        JOB_CHECK(pools_are_used());
+        JOB_CHECK(segments_are_used());
 
         Allocation allocation;
         scenario.prepare(allocation);

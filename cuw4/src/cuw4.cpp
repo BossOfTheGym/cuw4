@@ -39,7 +39,7 @@ namespace {
         return ptr;
     }
 
-    // always_inline: the category is a constant in every function of the interface, it decides if there are pools
+    // always_inline: the category is a constant in every function of the interface, it decides if there are segments
     [[gnu::always_inline]] inline void* allocate(ArenaCategory category, uint64 size, uint64 alignment) {
         ThreadLocalAllocator* tla = thread_state.tla;
         if (uses_pools(category) && tla) [[likely]] {
@@ -49,7 +49,7 @@ namespace {
             const uint64 full = full_size(size, alignment);
             if (limits.fits_pools(full) && alignment <= limits.max_alignment && is_alignment(alignment)) [[likely]] {
                 TlaOperationScope scope{tla};
-                if (void* ptr = view.allocate_from_pools(category, size, PoolSize::at_least(full))) [[likely]] {
+                if (void* ptr = view.allocate_from_segments(category, size, alignment, full)) [[likely]] {
                     TlaRegistryView{view.allocator}.maintain(tla);
                     return ptr;
                 }
@@ -155,7 +155,7 @@ void cuw4_free(void* ptr, uint64_t size, uint64_t alignment) {
     }
     {
         TlaOperationScope scope{tla};
-        if (view.deallocate_to_pools(handle, ptr, size, alignment)) [[likely]] {
+        if (view.deallocate_to_segments(handle, ptr, size, alignment)) [[likely]] {
             TlaRegistryView{view.allocator}.maintain(tla);
             return;
         }

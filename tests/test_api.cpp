@@ -90,7 +90,7 @@ TEST(Api, RequestsOutOfLimits) {
     EXPECT_EQ(cuw4_alloc(cuw4_max_alloc_size() + 1, 16), nullptr);
     EXPECT_EQ(cuw4_alloc(~uint64{}, 16), nullptr);
     EXPECT_EQ(cuw4_alloc(16, cuw4_max_alignment() * 2), nullptr);
-    // the pool of the size exists and has free pieces
+    // the segment exists and has a place
     for (uint64 size : {1, 100, 1000, 4096}) {
         void* ptr = cuw4_alloc(size, 16);
         ASSERT_NE(ptr, nullptr);
@@ -100,7 +100,7 @@ TEST(Api, RequestsOutOfLimits) {
         }
         cuw4_free(ptr, size, 16);
     }
-    // pools have such sizes, but the alignment is not allowed
+    // segments have place for such sizes, but the alignment is not allowed
     for (uint64 alignment = cuw4_max_alignment() * 2; alignment; alignment *= 2) {
         for (uint64 size : {0, 1, 100, 8192, 20000}) {
             EXPECT_EQ(cuw4_alloc(size, alignment), nullptr) << size << " " << alignment;
@@ -228,7 +228,7 @@ TEST(Api, CategoriesHaveOwnChunks) {
 }
 
 // Counters have different values, so none of them can be confused with another one.
-// Bytes are counted by what an allocation takes: the size of the pool or the size rounded up to the minimum alignment.
+// Bytes are counted by what an allocation takes: the size of the pool or, in arenas, the size rounded up to the minimum alignment.
 static void check_stats(const std::string& config, uint64 taken_by_300) {
     expect_fresh_success(config, [&] {
         cuw4_thread_stats_t empty = thread_stats();
@@ -280,7 +280,7 @@ static void check_stats(const std::string& config, uint64 taken_by_300) {
 }
 
 TEST(Api, Stats) {
-    check_stats(huge_config, 384);
+    check_stats(huge_config, conf_segment_arenas ? 320 : 384);
 }
 
 TEST(Api, StatsWithoutPools) {
@@ -345,6 +345,9 @@ TEST(Api, Diagnostics) {
     }, "there is no allocation at this address");
     // pools know where chunks begin even without the shadow
     for (const char* config : {diagnostics_config, ""}) {
+        if (conf_segment_arenas) {
+            break;
+        }
         expect_fresh_death(config, [] {
             cuw4_free((char*)cuw4_alloc(100, 16) + 32, 32, 16);
         }, "there is no allocation of a pool at this address");
