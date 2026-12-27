@@ -1,6 +1,6 @@
 #pragma once
 
-// Global state: the allocator of the process and the tla of the thread.
+// Global state: the allocator of the process and the tla of the thread. It is a part of the library cuw4, the shared one does not export it.
 //
 // Process: the allocator is created by the first operation. The lock protects its creation and the options.
 //
@@ -23,23 +23,14 @@
 
 #include <atomic>
 
-#include <pthread.h>
-
 #include "cuw4/alloc/tla_registry.hpp"
 
 namespace cuw4 {
     struct ProcessState {
         Allocator* allocator{}; // atomic, changed under the lock
-
-        pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
         Allocator* abandoned{}; // allocator of the parent if the heap is private
         AllocatorOptions options{};
         bool options_loaded{};
-
-        // written before the allocator is published
-        bool handlers_registered{};
-        bool guard_enabled{};
-        pthread_key_t guard{};
     };
 
     struct ThreadState {
@@ -51,6 +42,7 @@ namespace cuw4 {
     // initial-exec: other models may allocate memory of the variable with malloc
     [[gnu::tls_model("initial-exec")]] extern constinit thread_local ThreadState thread_state;
 
+    // Holds the lock of the process.
     struct ProcessLockGuard {
         ProcessLockGuard();
         ~ProcessLockGuard();

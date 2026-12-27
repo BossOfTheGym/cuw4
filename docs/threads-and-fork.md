@@ -1,6 +1,6 @@
 # Threads and fork
 
-The terms are explained in [architecture](architecture.md#terms). Details are in [process.hpp](../cuw4/src/process.hpp)
+The terms are explained in [architecture](architecture.md#terms). Details are in [process.hpp](../cuw4/include/cuw4/alloc/process.hpp)
 and [tla_registry.hpp](../cuw4/include/cuw4/alloc/tla_registry.hpp).
 
 ## Life of a thread

@@ -25,9 +25,9 @@
 ## Layers
 
 ```
-    api      cuw4.hpp, src/    global state, thread exit, fork, C interface
+    api      C interface, cuw4.hpp
      |
-    alloc    options, statistics, tla, the allocator as a whole
+    alloc    options, statistics, tla, the allocator as a whole, global state, thread exit, fork
      |
     arena    arena stores, the arena allocator, the pool allocator
      |
@@ -41,9 +41,10 @@
 ```
 
 Directories in [cuw4/include/cuw4](../cuw4/include/cuw4) have the same names. A layer includes only itself and the
-layers below it. Only the api layer has global state. Code that calls the system
-is in `.cpp` files: [src/base](../cuw4/src/base) and [src/sys](../cuw4/src/sys), they make the static library `cuw4::core`. The rest of the
-layers below the api is header-only.
+layers below it. Only [process.hpp](../cuw4/include/cuw4/alloc/process.hpp) has global state, it is a part of the library
+`cuw4::cuw4` as well as the api. Code of the lower layers that calls the system is in `.cpp` files,
+[src/base](../cuw4/src/base) and [src/sys](../cuw4/src/sys), they make the static library `cuw4::core`. Everything else is
+header-only.
 
 Data and functions are separated. `struct Thing` is plain data. `struct ThingView` holds a pointer to it and has the
 functions. `ThingView::create` builds the object in memory provided by the caller. `file.hpp` contains declarations and
@@ -63,7 +64,7 @@ the contract, `file.impl.hpp` or `file.cpp` contains definitions.
 | how a segment of a pool is selected | [pool_allocator.hpp](../cuw4/include/cuw4/arena/pool_allocator.hpp) |
 | how allocation and free are put together | [tla_view.hpp](../cuw4/include/cuw4/alloc/tla_view.hpp) |
 | what happens after the death of a thread | [tla_registry.hpp](../cuw4/include/cuw4/alloc/tla_registry.hpp), [graveyard.hpp](../cuw4/include/cuw4/core/graveyard.hpp) |
-| what happens on fork | [process.hpp](../cuw4/src/process.hpp) |
+| what happens on fork | [process.hpp](../cuw4/include/cuw4/alloc/process.hpp) |
 
 ## What a tla contains
 

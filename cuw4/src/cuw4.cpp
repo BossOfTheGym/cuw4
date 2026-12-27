@@ -1,9 +1,9 @@
 #include "cuw4/cuw4.hpp"
 
+#include "cuw4/alloc/process.hpp"
 #include "cuw4/base/assert.hpp"
 #include "cuw4/base/bits.hpp"
 #include "cuw4/sys/huge_pages.hpp"
-#include "process.hpp"
 
 using namespace cuw4;
 

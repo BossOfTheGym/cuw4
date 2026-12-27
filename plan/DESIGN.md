@@ -30,15 +30,16 @@ A layer may include only layers above it in this list.
 | atomic | `.../atomic` | lock-free lists and stacks, relaxed counters |
 | core | `.../core` | chunk header, retire-reclaim, allocation shadow, fast arena, segment pools, rca, chunk shadow, slot pool, graveyard |
 | arena | `.../arena` | arena stores (list, step-split bins), the arena allocator template, the pool allocator |
-| alloc | `.../alloc` | options, stats, tla, allocator, glue views |
-| api | `.../cuw4.hpp`, `cuw4/src` | process state, thread guard, fork handlers, public C interface |
+| alloc | `.../alloc` | options, stats, tla, allocator, glue views, process state, thread guard, fork handlers |
+| api | `.../cuw4.hpp`, `cuw4/src` | public C interface |
 
-Only the api layer has global state. Everything below it is testable in isolation. There are two libraries:
+Only `alloc/process.hpp` has global state. Everything below it is testable in isolation. There are two libraries:
 
-- `cuw4_core` (`cuw4::core`), static: `cuw4/src/base` and `cuw4/src/sys`, everything that calls the system. The rest of the layers below the
-  api is header-only.
-- `cuw4` (`cuw4::cuw4`), shared or static: `cuw4/src/*.cpp`, linked with `cuw4_core`. The shared one does not export internal functions, so
-  the tests are linked with `cuw4_core` too.
+- `cuw4_core` (`cuw4::core`), static: `cuw4/src/base` and `cuw4/src/sys`, everything there that calls the system.
+- `cuw4` (`cuw4::cuw4`), shared or static: `cuw4/src/*.cpp` and `cuw4/src/alloc`, linked with `cuw4_core`. The shared one does not
+  export internal functions, so the tests are linked with `cuw4_core` too.
+
+Everything else is header-only.
 
 ## base
 
@@ -1008,7 +1009,7 @@ void cuw4_reclaim(); void cuw4_cleanup();
 
 The header can be compiled as C. The shared library exports only these functions (`cuw4/exports.map`) and is never unloaded (`nodelete`).
 
-- `src/process.hpp`, private: allocator pointer, options, lock, pthread key. `thread_state` (tla) is `thread_local constinit` with the initial-exec tls
+- `alloc/process.hpp`: allocator pointer and options, the lock and the pthread key are in `src/alloc/process.cpp`. `thread_state` (tla) is `thread_local constinit` with the initial-exec tls
   model (other models may call malloc for the tls block).
 - The allocator is created and the config is read by the first operation. Statistics, reclaim and cleanup create nothing.
 - Thread guard is a pthread key destructor, not a C++ thread_local destructor: `__cxa_thread_atexit` calls calloc. It retires the tla,

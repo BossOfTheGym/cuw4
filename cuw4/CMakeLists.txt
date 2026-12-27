@@ -8,7 +8,7 @@ include(build_config.cmake)
 
 file(GLOB_RECURSE headers CONFIGURE_DEPENDS include/*.hpp)
 file(GLOB core_sources CONFIGURE_DEPENDS src/base/*.cpp src/sys/*.cpp)
-file(GLOB sources CONFIGURE_DEPENDS src/*.cpp)
+file(GLOB sources CONFIGURE_DEPENDS src/*.cpp src/alloc/*.cpp)
 
 # What the headers need from the system. For programs that use parts of cuw4 without the allocator, the tests among them:
 # the shared library does not export internal functions.

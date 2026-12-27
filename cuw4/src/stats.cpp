@@ -1,8 +1,8 @@
 // Conversion of statistics to the public structs.
 
+#include "cuw4/alloc/process.hpp"
 #include "cuw4/alloc/stats.hpp"
 #include "cuw4/cuw4.hpp"
-#include "process.hpp"
 
 using namespace cuw4;
 

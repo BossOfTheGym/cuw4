@@ -1,4 +1,6 @@
-#include "process.hpp"
+#include "cuw4/alloc/process.hpp"
+
+#include <pthread.h>
 
 #include "cuw4/base/assert.hpp"
 
@@ -7,12 +9,25 @@ namespace cuw4 {
     // gcc does not take the attribute from the declaration
     [[gnu::tls_model("initial-exec")]] constinit thread_local ThreadState thread_state;
 
+    namespace {
+        constinit pthread_mutex_t process_lock = PTHREAD_MUTEX_INITIALIZER;
+
+        // Key whose destructor retires the tla. Written before the allocator is published.
+        struct ThreadGuard {
+            bool enabled{};
+            pthread_key_t key{};
+        };
+
+        constinit ThreadGuard thread_guard;
+        constinit bool handlers_registered = false;
+    }
+
     ProcessLockGuard::ProcessLockGuard() {
-        CUW4_CHECK(pthread_mutex_lock(&process_state.lock) == 0, "cannot take the lock of the process");
+        CUW4_CHECK(pthread_mutex_lock(&process_lock) == 0, "cannot take the lock of the process");
     }
 
     ProcessLockGuard::~ProcessLockGuard() {
-        CUW4_CHECK(pthread_mutex_unlock(&process_state.lock) == 0, "cannot release the lock of the process");
+        CUW4_CHECK(pthread_mutex_unlock(&process_lock) == 0, "cannot release the lock of the process");
     }
 
     namespace {
@@ -32,14 +47,14 @@ namespace cuw4 {
         }
 
         void before_fork() {
-            pthread_mutex_lock(&process_state.lock);
+            pthread_mutex_lock(&process_lock);
             if (!process_state.allocator && load_options_once().allocator.heap_sharing == HeapSharing::Shared) {
                 create_allocator();
             }
         }
 
         void after_fork_in_parent() {
-            pthread_mutex_unlock(&process_state.lock);
+            pthread_mutex_unlock(&process_lock);
         }
 
         void after_fork_in_child() {
@@ -49,7 +64,7 @@ namespace cuw4 {
                 process_state.abandoned = process_state.allocator;
                 process_state.allocator = nullptr;
             }
-            pthread_mutex_unlock(&process_state.lock);
+            pthread_mutex_unlock(&process_lock);
         }
 
         void on_thread_exit(void*) {
@@ -63,15 +78,15 @@ namespace cuw4 {
         constexpr pthread_key_t conf_num_embedded_keys = 32;
 
         void register_handlers() {
-            if (process_state.handlers_registered) {
+            if (handlers_registered) {
                 return;
             }
-            process_state.handlers_registered = true;
+            handlers_registered = true;
             CUW4_CHECK(pthread_atfork(before_fork, after_fork_in_parent, after_fork_in_child) == 0, "cannot register fork handlers");
-            if (pthread_key_create(&process_state.guard, on_thread_exit) == 0) {
-                process_state.guard_enabled = process_state.guard < conf_num_embedded_keys;
-                if (!process_state.guard_enabled) {
-                    pthread_key_delete(process_state.guard);
+            if (pthread_key_create(&thread_guard.key, on_thread_exit) == 0) {
+                thread_guard.enabled = thread_guard.key < conf_num_embedded_keys;
+                if (!thread_guard.enabled) {
+                    pthread_key_delete(thread_guard.key);
                 }
             }
         }
@@ -99,9 +114,9 @@ namespace cuw4 {
         Allocator* allocator = obtain_allocator();
         ThreadLocalAllocator* tla = allocator ? TlaRegistryView{allocator}.acquire() : nullptr;
         thread_state = {.tla = tla, .refused = !tla};
-        if (tla && process_state.guard_enabled) {
+        if (tla && thread_guard.enabled) {
             // any value except nullptr
-            CUW4_CHECK(pthread_setspecific(process_state.guard, tla) == 0, "cannot set the thread guard");
+            CUW4_CHECK(pthread_setspecific(thread_guard.key, tla) == 0, "cannot set the thread guard");
         }
         return tla;
     }
