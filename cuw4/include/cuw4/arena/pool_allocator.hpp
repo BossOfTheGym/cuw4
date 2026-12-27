@@ -10,8 +10,8 @@
 // * A segment pool has a list of deferred chunks for every size. The owner thread frees into the list of the segment pool that the chunk
 //   belongs to, and allocates from the list of the current segment pool of the size. The segment of a deferred chunk considers it to be in use
 //   and is not written to, a free only reads its handle to verify the pointer.
-// * The length of a list is limited, see deferred_limit. A free that reaches the limit gives a small portion from the head back to the
-//   segments. An allocation that finds the list empty takes the free chunks of a segment: all of them at once if they fit into the list, this
+// * The length of a list is limited, see deferred_limit. After a free has reached the limit, every next one gives a few chunks from the head
+//   back to the segments until a half is left. An allocation that finds the list empty takes the free chunks of a segment: all of them at once if they fit into the list, this
 //   takes no walk, otherwise a small portion. So the work of one operation does not depend on how much is freed, see deferred_portion.
 // * Segments are in no list. The list of a size knows how many chunks its segments can give, `available`. If there are any the segment is
 //   found by a look at the handles, they lie next to each other. The first one that has something is taken, so the last ones become empty.
@@ -50,6 +50,9 @@ namespace cuw4 {
     // The greatest number of chunks that one operation walks through. Every chunk may be a cache miss, 32 of them take a few microseconds at most.
     inline constexpr uint32 conf_max_deferred_portion = 32;
 
+    // A list that has reached its limit is drained down to a half of it: every free gives so many chunks back.
+    inline constexpr uint32 conf_drain_step = 2;
+
     constexpr uint32 deferred_portion(uint32 limit) {
         return std::clamp<uint32>(limit / 4, 1, conf_max_deferred_portion);
     }
@@ -59,7 +62,7 @@ namespace cuw4 {
         // Used by every operation.
         void* head{};
         uint32 count{};
-        uint32 threshold{};     // a free that makes the list so long has something else to do, see settle_
+        uint32 threshold{};     // a free that makes the list so long has something else to do, see settle_. Zero while the list is drained
         SegmentPool* pool{};
         uint32 recorded{};      // is there an allocation shadow
 

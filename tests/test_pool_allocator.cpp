@@ -217,7 +217,7 @@ namespace {
                 num_listed -= in_list;
                 ASSERT_EQ(in_list, !current && (list->count || list->available));
                 ASSERT_LT(list->count, deferred_limit(size, pool.layout().segment_size()));
-                if (list->num_segments) {
+                if (list->num_segments && list->threshold) {
                     ASSERT_LT(list->count, list->threshold) << "the next free is not noticed";
                 }
                 if (!current || list->num_segments > 1) {
@@ -337,7 +337,7 @@ TEST(PoolAllocator, WorkIsBounded) {
             const uint32 taken = list->taken;
             user.deallocate(allocated[i], size);
             ASSERT_LT(list->count, limit);
-            ASSERT_LE(taken, list->taken + portion);
+            ASSERT_LE(taken, list->taken + conf_drain_step);
             longest = std::max(longest, list->count);
             num_drops += taken != list->taken;
         }

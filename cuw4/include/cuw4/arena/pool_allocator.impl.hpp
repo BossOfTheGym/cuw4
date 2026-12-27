@@ -117,11 +117,15 @@ namespace cuw4 {
     CUW4_RARE_CALL [[gnu::noinline]] inline SegmentPool* PoolAllocatorView::settle_(PoolAllocator* pools, DeferredList* list) {
         PoolAllocatorView view{pools};
         pools->any_deferred = 1;
+        const bool draining = list->count >= list->limit || !list->threshold;
         // if nothing is in use place_ takes care of the whole list
-        if (list->count >= list->limit && (list->count < list->taken || view.keeps_last_segment_(list))) {
-            view.drop_(list, deferred_portion(list->limit));
+        if (draining && (list->count < list->taken || view.keeps_last_segment_(list))) {
+            view.drop_(list, conf_drain_step);
         }
         view.place_(list);
+        if (draining && list->count > list->limit / 2) {
+            list->threshold = 0;
+        }
         return SegmentPoolView{list->pool}.empty() ? list->pool : nullptr;
     }
 
