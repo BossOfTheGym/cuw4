@@ -37,6 +37,9 @@ foreach(target IN ITEMS cuw4_core cuw4)
     )
     set_target_properties(${target} PROPERTIES POSITION_INDEPENDENT_CODE ON)
 endforeach()
+# The hot paths must be inlined into the functions of the interface. By default gcc lets inlining grow a file by 40 %, with the checks this was
+# not enough: PoolSize::at_least, begin_use and end_use became calls, small objects were 15 - 25 % slower. clang does not need it.
+target_compile_options(cuw4 PRIVATE $<$<CXX_COMPILER_ID:GNU>:--param=inline-unit-growth=400>)
 set_target_properties(cuw4 PROPERTIES
     VERSION ${PROJECT_VERSION}
     SOVERSION ${PROJECT_VERSION_MAJOR}

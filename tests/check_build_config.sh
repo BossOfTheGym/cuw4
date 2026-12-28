@@ -72,6 +72,8 @@ rejected "defaults of [rca_huge]" RCA_HUGE_PAGE_SIZE_LOG2=31
 rejected "defaults of [pool]" POOL_MAX_SIZE_LOG2=4
 rejected "defaults of [pool]" POOL_SEGMENT_SIZE_LOG2=11
 rejected "defaults of [pool]" RCA_MIN_CHUNK_SIZE_LOG2=16 RCA_MAX_CHUNK_SIZE_LOG2=21
+# no room for the greatest size behind the handle of the only segment
+rejected "defaults of [pool]" RCA_MIN_CHUNK_SIZE_LOG2=18 RCA_MAX_CHUNK_SIZE_LOG2=21
 rejected "defaults of [segment_arena]" SEGMENT_ARENA_MAX_SIZE_LOG2=4
 rejected "defaults of [segment_arena]" SEGMENT_ARENA_MAX_SIZE_LOG2=16
 rejected "defaults of [segment_arena]" SEGMENT_ARENA_SEGMENT_SIZE_LOG2=11
@@ -89,7 +91,8 @@ rejected "CUW4_GRAVEYARD_SLOTS is not in" GRAVEYARD_SLOTS=4294967297
 # the defaults of [allocator] may be greater if the least chunk is greater too
 accepted MIN_CHUNK_SIZE_LOG2=16 ALLOCATOR_SIZE_CUTOFF_LOG2=16 ALLOCATOR_MAX_ALIGNMENT_LOG2=16
 # the defaults of [pool] depend on the ones of [rca]
-accepted RCA_MIN_CHUNK_SIZE_LOG2=16 RCA_MAX_CHUNK_SIZE_LOG2=21 POOL_SEGMENT_SIZE_LOG2=16
+accepted RCA_MIN_CHUNK_SIZE_LOG2=19 RCA_MAX_CHUNK_SIZE_LOG2=21
+accepted RCA_MIN_CHUNK_SIZE_LOG2=16 RCA_MAX_CHUNK_SIZE_LOG2=21 POOL_MAX_SIZE_LOG2=15 POOL_SEGMENT_SIZE_LOG2=16
 accepted RCA_MIN_CHUNK_SIZE_LOG2=15 RCA_MAX_CHUNK_SIZE_LOG2=21 POOL_MAX_SIZE_LOG2=0 SEGMENT_ARENA_MAX_SIZE_LOG2=0
 accepted RCA_MIN_CHUNK_SIZE_LOG2=16 RCA_MAX_CHUNK_SIZE_LOG2=21 POOL_MAX_SIZE_LOG2=0
 # an empty value is the standard one

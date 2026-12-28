@@ -147,7 +147,9 @@ TEST(Api, Handle) {
 
     uint64 freed = thread_stats().freed.bytes;
     cuw4_free_handle(handle);
-    EXPECT_EQ(thread_stats().freed.bytes - freed, 100000u);
+    // from a pool or from an arena, it depends on the limit of pools
+    const PoolSize pool_size = AllocatorOptions{}.pool.find(100000, 1024);
+    EXPECT_EQ(thread_stats().freed.bytes - freed, pool_size ? pool_size.size() : 100000);
 
     handle = cuw4_alloc_handle(cuw4_max_alloc_size() + 1, 16);
     std::memcpy(words, &handle, sizeof(handle));

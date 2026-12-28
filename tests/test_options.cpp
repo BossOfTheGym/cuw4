@@ -114,7 +114,7 @@ namespace {
         "rca_huge/max_chunk_size_log2 = 30",
         "rca_huge/splits_log2 = 0",
         "rca_huge/retain = on",
-        "pool/max_size_log2 = 15",
+        "pool/max_size_log2 = 18",
         "pool/segment_size_log2 = 18",
         "segment_arena/max_size_log2 = 15",
         "segment_arena/segment_size_log2 = 16",

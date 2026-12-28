@@ -29,8 +29,8 @@ Mistakes are never fatal. They are reported to stderr:
 - a malformed line, an unknown key or a value that cannot be parsed is ignored;
 - if values of a section are out of limits or contradict each other, the whole section is replaced by its defaults;
 - if `[pool]` does not fit `[rca]` and `[allocator]`, and its defaults do not fit them either, pools are turned off. This happens to a
-  config without `[pool]` if chunks are smaller than 256 KiB: set `segment_size_log2` too. The same with `[segment_arena]` if chunks are
-  smaller than 64 KiB.
+  config without `[pool]` if chunks are smaller than 512 KiB: set `max_size_log2` too, for example 15 for chunks of 256 KiB, and `segment_size_log2`
+  if they are even smaller. The same with `[segment_arena]` if chunks are smaller than 64 KiB.
 
 ```
 cuw4: warning: bad.conf:3: malformed line, expected key = value
@@ -51,7 +51,7 @@ cuw4: warning: options: section [allocator] is replaced by its defaults: max_thr
 | no unused memory kept for all threads | `[rca] region_cache_size_log2 = 0`, by default up to 56 MiB, see [memory layout](memory-layout.md#commit-and-decommit) |
 | big chunks not kept by threads | `[allocator] max_cached_chunk_size_log2` |
 | memory freed by other threads comes back sooner | `[reclaim] retired_period` |
-| less memory if objects of 32 - 256 KiB die in random order | `[pool] max_size_log2 = 18`, see [below](#limit-of-pools) |
+| faster if objects of 32 - 256 KiB are freed in the reverse order or by another thread | `[pool] max_size_log2 = 15`, see [below](#limit-of-pools) |
 | no pools, `cuw4_alloc` and `cuw4_alloc_long_term` use only arenas | `[pool] max_size_log2 = 0` |
 | short-term allocations in arenas of whole chunks | `[segment_arena] max_size_log2 = 0`, see [below](#short-term-allocations) |
 | find an error in the program | `[diagnostics]`, see [diagnostics](diagnostics.md) |
@@ -62,20 +62,20 @@ least one chunk of the greatest size per split: `region_size_log2` is at least `
 ## Limit of pools
 
 Memory of a single object is reused only in pools. An arena is reused when everything in it is freed, so objects of random lifetimes hold
-several times more memory than is in use. By default pools take everything up to 32 KiB, `max_size_log2` is 15. It is the limit of all sizes, half-steps included. A higher limit helps if bigger objects die in random order.
+several times more memory than is in use. By default pools take everything up to 256 KiB, `max_size_log2` is 18. It is the limit of all sizes, half-steps included.
 MiB of resident memory for 64 MiB of objects, one thread:
 
-| `max_size_log2` (15 was not measured here) | 12 | 13 | 14 | 16 | 17 | 18 | glibc |
+| `max_size_log2` | 12 | 13 | 14 | 16 | 17 | 18 | glibc |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | objects of 1 - 16 KiB | 398 | 280 | 84 | 84 | 86 | 86 | 67 |
 | objects of 16 B - 256 KiB | 316 | 310 | 296 | 238 | 186 | 112 | 81 |
 
-With 18 these sizes are also faster if they die in random order, and slower if the last allocated one is freed first. The numbers are in `plan/DESIGN.md`,
-"limit of pools". Every size in use takes at least one segment of 256 KiB from the address space of a chunk, but only the pages that are touched, or
+The limit was 15 before, 262 MiB in the second row. Objects of 32 - 256 KiB that die in random order are also much faster in pools, but slower if the last
+allocated one is freed first or if another thread frees them. The numbers are in `plan/DESIGN.md`, "limit of 256 KiB". Every size in use takes at least one segment of 256 KiB from the address space of a chunk, but only the pages that are touched, or
 whole huge pages of 2 MiB if the system gives them to every program.
 
-Bigger segments are of no use: with `segment_size_log2 = 20` a thread that has a few objects of every size takes 20 MiB instead of 8 with transparent huge
-pages, and many threads become slower.
+Bigger segments are of no use: small objects do not become faster, and threads that start and exit become slower, `thread-churn` with 12 threads by 28 % with
+`segment_size_log2 = 19` and by 60 % with 20. With 20 a thread that has a few objects of every size takes 20 MiB instead of 8 with transparent huge pages.
 
 ## Short-term allocations
 

@@ -186,6 +186,48 @@ the code are not in the repository and passed no tests, only the benchmarks.
   for new threads might be enough.
 - A prefetch for writing before the owner is read gave nothing.
 
+## Hot paths of pools
+
+`123d0db`, 2026-12-28, gcc 16.2, no checks, counted in the disassembly of `cuw4_alloc` and `cuw4_free`. Instructions of a pair when nothing special happens:
+
+| part | alloc | free |
+| :--- | ---: | ---: |
+| tla of the thread, the allocator | 8 | 8 |
+| request -> size of a pool, limits, alignment | 21 | 15 |
+| pointer -> chunk -> owner, type -> segment | - | 33 |
+| list of segments, list of free pieces | 19 | 10 |
+| verification of the free: address, size, count | - | 18 |
+| statistics | 8 | 8 |
+| is the allocation shadow on | 3 | 3 |
+| `busy`, countdown to maintenance | 4 | 4 |
+| stack frame, saved registers, return | 4 | 8 |
+| **total** | **67** | **107** |
+
+`small-lifo` takes 236 instructions per object, 62 are the benchmark. tcmalloc (gperftools) takes 135, so 73 for the same pair.
+
+What the parts cost, one switched off at a time, one thread, ns. The machine was not idle, so these are minima of 8 runs:
+
+| | now | no statistics | no verification | no `busy` | none of them | tcmalloc |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| small-lifo | 17.7 | 17.4 | 16.8 | 18.0 | 16.4 | 11.9 |
+| small-random | 24.9 | 24.2 | 23.7 | 25.2 | 22.7 | 16.1 |
+| small-pair | 18.7 | 18.2 | 18.0 | 18.9 | 17.5 | 12.5 |
+
+- **Statistics are cheap**: 2 - 3 %. Each operation loads the size from `PoolSize::sizes_` and updates two counters, a load, an addition and a store each: the
+  accesses are atomic, and gcc does not join them into one instruction. The counters are on one cacheline that is always in L1.
+- One counter per size instead of the two, with bytes computed by whoever reads the statistics, needs 3 instructions instead of 8 and no table in the hot path.
+  It wins 0 - 2 %, a half of what the statistics cost. Not taken so far.
+- **Everything that can be switched off is a fifth to a quarter of the distance to tcmalloc.** The rest is the way itself. A free goes from the pointer to
+  the handle of the chunk, then to the handle of the segment, checks it and changes it; both the allocation and the free compute the size of the pool.
+  A cache of pieces per size in front of the segments was tried in stage 14 and lost, see "pool allocator" in `plan/DESIGN.md`: every free still has to find
+  the segment to verify the address and the size.
+
+### Checks
+
+`CUW4_ENABLE_CHECKS` costs about 50 instructions per pair. Since `113d485` it was 110: the file had grown, gcc reached its limit for the growth by inlining and made
+calls of `PoolSize::at_least`, `begin_use` and `end_use`. `--param=inline-unit-growth` in `cuw4/CMakeLists.txt` raises the limit; 80, 150 and 400 give the same
+library, the default is 40. Without checks the library is not affected, and clang has no such limit. **Compare builds with checks too**, instructions per object show it at once.
+
 ## How to repeat
 
 Build with `-DCUW4_BUILD_BENCHMARKS=ON -DCUW4_ENABLE_CHECKS=OFF -DCMAKE_CXX_FLAGS=-g`. The benchmark runs as the user and only

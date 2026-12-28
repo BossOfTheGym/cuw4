@@ -545,6 +545,8 @@ What did not help:
 
 ### limit of pools (stage 17)
 
+The limit is 256 KiB now, see "limit of 256 KiB" below. This is how it was chosen before.
+
 There were two limits then, for powers of two and for half-steps, now `max_size_log2` is the limit of both (stage 20). They were 12, then 14, and 15 after the final comparison, see the end of this section. The same library with different configs, L is the value of both limits, S is `segment_size_log2`.
 
 Peak of memory in MiB, 64 MiB of live objects, one thread, medians of 5 seeds (2 for arenas), transparent huge pages are on. Without them everything is 3 - 18 MiB less.
@@ -719,6 +721,38 @@ Threads that only take and return chunks, ns per pair, chunks are not touched:
   hides the rca in the rest.
 - `shrink`: 8 MiB more resident at the end, 120 instead of 111. The same after a trim.
 - With the default config splits are not needed anymore in these tests. With `retain = on` they are, so they stay.
+
+### limit of 256 KiB (stage 30)
+
+The owner allowed to raise the limit and the size of segments on 2026-12-28. The library of `123d0db` with different configs, no checks, medians of 4 runs over 2 copies, another
+program took one core meanwhile. L is `max_size_log2`, S is `segment_size_log2`, ns per object:
+
+| scenario, threads | L 15, S 18 | L 17, S 19 | L 18, S 18 | L 18, S 19 | L 18, S 20 | gperftools |
+| --- | --- | --- | --- | --- | --- | --- |
+| medium-random, 1 | 256 | 188 | 138 | 128 | 131 | 133 |
+| medium-random, 12 | 1101 | 614 | 186 | 176 | 181 | 4635 |
+| mixed-random, 1 | 131 | 105 | 63 | 61 | 74 | 64 |
+| mixed-random, 12 | 378 | 277 | 217 | 223 | 235 | 1622 |
+| moderate-random, 12 | 131 | 136 | 132 | 135 | 197 | 175 |
+| medium-lifo, 1 | 86 | 113 | 122 | 123 | 124 | 120 |
+| mixed-lifo, 1 | 65 | 67 | 58 | 54 | 54 | 56 |
+| mixed-pipe, 12 | 53 | 61 | 69 | 68 | 71 | 1586 |
+| thread-churn, 12 | 176 | 217 | 175 | 219 | 281 | 347 |
+
+Peak of memory, MiB, 64 live, medians of 3 seeds:
+
+| scenario | L 15, S 18 | L 18, S 18 | L 18, S 19 | L 18, S 20 | glibc |
+| --- | --- | --- | --- | --- | --- |
+| mixed-replacement | 262 | 103 | 97 | 94 | 82 |
+| waves | 145 | 151 | 152 | 151 | 126 |
+| shrink, after trim | 20 | 20 | 25 | 24 | 32 |
+| small-, moderate-replacement, lifetimes, remote-free, dead-threads | the same | the same | the same | up to 6 more | |
+
+- 18 it is. The price is known: `medium-lifo` 86 -> 122 with one thread, `mixed-pipe` 53 -> 69 with 12, there arenas are better. Both stay at the level of tcmalloc or ahead of it.
+- Segments stay at 256 KiB, though the greatest pool has one object per segment then. 12 runs over 3 copies, S 18 / 19: `thread-churn` 183 / 234 with 12 threads, 78 / 86 with 4;
+  `small-random` 41.5 / 40.7, `small-lifo` 18.3 / 18.7, `small-lifetimes` 20.8 / 20.7 with one thread, this is noise. Bigger segments give only 7 % in `medium-random`
+  and 6 MiB in `mixed-replacement`.
+- `[segment_arena]` is not changed: objects of short-term allocations above 32 KiB still go to usual arenas.
 
 ### words of pools after stage 17
 
