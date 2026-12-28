@@ -138,7 +138,7 @@ Besides `cuw4_alloc` there are:
 - [Threads and fork](docs/threads-and-fork.md): death of threads, private and shared heaps, killed processes.
 - [Configuration](docs/configuration.md): the config file, defaults and constants of the build.
 - [Diagnostics](docs/diagnostics.md): detection of errors, statistics, sanitizers.
-- [Benchmarks](docs/benchmarks.md): comparison with glibc, tcmalloc, tbbmalloc and cuw3, where cuw4 loses, choice of a config.
+- [Benchmarks](docs/benchmarks.md): comparison with glibc, two tcmallocs and tbbmalloc, where cuw4 loses, choice of a config.
 - [Profile](docs/profile.md): where the time of the benchmarks goes, measured with `perf`.
 - [How the profiles are taken](docs/perf-protocol.md): commands, what to look at and what follows from it.
 - [How to add an arena allocator](docs/adding-an-arena-allocator.md): a guide with complete code.
@@ -159,7 +159,7 @@ benchmarks is in `benchmarks/`.
 - **`mlockall`.** With `MCL_FUTURE` the reserved range counts against `RLIMIT_MEMLOCK`, so the first allocation may
   fail. Locked memory is not returned to the system. A shared heap is locked as a whole, with all its unused memory,
   unless `MCL_ONFAULT` is set.
-- **Much more memory is held than is in use** if objects bigger than 32 KiB die in random order: one live object holds its whole
+- **Much more memory is held than is in use** if objects bigger than 256 KiB die in random order: one live object holds its whole
   chunk, and the program does not scale to many threads. Smaller ones are in pools, which reuse the memory of every single object, except for
   short-term allocations and batches. See the numbers in [benchmarks](docs/benchmarks.md).
 - **Memory comes back only when threads work.** A thread keeps free chunks for itself, up to 64 MiB by default or as

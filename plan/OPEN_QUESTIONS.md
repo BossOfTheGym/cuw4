@@ -1,7 +1,7 @@
 # Open questions
 
 Decisions that are up to the owner. None of them blocks anything, the current behaviour stays until one is made.
-Numbers are from `docs/benchmarks.md`.
+Numbers of the first questions are from the time of arenas, before the pools: `git show 123d0db:docs/benchmarks.md`.
 
 | # | question | now | recommendation |
 | --- | --- | --- | --- |
@@ -9,11 +9,11 @@ Numbers are from `docs/benchmarks.md`.
 | 2 | stopped process in a shared heap | others wait without a limit | keep |
 | 3 | size of the chunk cache | 64 MiB or as much as is in use | none |
 | 4 | `retain` by default | off | none |
-| 5 | **`cuw4_alloc_huge` and `rca_huge`** | about huge pages, the owner meant a persistent part | **agree on the details with the owner** |
+| 5 | **`cuw4_alloc_huge` and `rca_huge`** | about huge pages, the owner meant a persistent part | **postponed by the owner** on 2026-12-28: do not change it or build on top of it |
 | 6 | static library in C-only CMake projects | does not link | keep |
 | 7 | `fetch_add` in `retire_data` | **done** for arenas | none |
 | 8 | smaller chunks by default | 2 - 64 MiB | decide after the pools |
-| 9 | limit of pools | **decided: 32 KiB** | 256 KiB if programs with big objects of random lifetimes matter more than those that free in reverse order |
+| 9 | limit of pools | **decided: 256 KiB**, 32 before | none |
 
 ## 1. Reuse of arenas
 
@@ -47,6 +47,8 @@ With `[rca] retain = on` free chunks stay committed, also after the death of a t
 of 78.
 
 ## 5. `cuw4_alloc_huge` and `rca_huge`
+
+**Postponed by the owner on 2026-12-28.** What follows has to be decided when it is taken up again.
 
 **The owner said on 2026-12-26 that this is not quite what was intended. Agree on the details before changing anything or building on top of it.**
 The requirements are in `TASK.md`, "Additional rca", they may have to change too.
@@ -93,7 +95,8 @@ not measured. Pools change the picture, and the smallest chunk must not be less 
 
 ## 9. Limit of pools
 
-The owner decided on 32 KiB (15) after the final comparison, see "limit of pools" in `DESIGN.md`. Below is what was known before it.
+On 2026-12-28 the owner raised the limit to 256 KiB (18), segments stay at 256 KiB: see "limit of 256 KiB" in `DESIGN.md`. Before that it was 32 KiB (15), decided after
+the final comparison of pools. Below is what was known before both.
 
 16 KiB solves objects of 1 - 16 KiB: 398 -> 84 MiB of memory, 3000 -> 135 ns with 12 threads. If objects of up to 256 KiB die in random order it hardly helps:
 `mixed-replacement` 316 -> 296 MiB, glibc 81. With a limit of 18 it takes 112 MiB, and `medium-random` with 12 threads 182 ns instead of 1161.

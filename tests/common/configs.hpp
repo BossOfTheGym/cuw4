@@ -101,7 +101,7 @@ inline constexpr TestConfig test_configs[] = {
         1 << 21,
         true,
     },
-    // all splits, both shadows
+    // all splits, both shadows, a segment of a pool is the smallest chunk
     {
         "Diagnostics",
         "[allocator]\n"
@@ -111,6 +111,9 @@ inline constexpr TestConfig test_configs[] = {
         "min_chunk_size_log2 = 18\n"
         "max_chunk_size_log2 = 21\n"
         "splits_log2 = 4\n"
+        "[pool]\n"
+        "max_size_log2 = 15\n"
+        "segment_size_log2 = 18\n"
         CUW4_TEST_SMALL_HUGE CUW4_TEST_FREQUENT_RECLAIM CUW4_TEST_DIAGNOSTICS,
         1 << 10,
     },

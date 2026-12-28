@@ -83,11 +83,11 @@ Every category has two arena allocators. `small` serves requests whose size and 
 (`size_cutoff_log2`), `large` serves the rest. They differ in their stores: `small` has a plain list and tries a few
 arenas, `large` sorts arenas by the space that is left.
 
-`general` and `long term` also have pools, `short term` has arenas in segments. Both take the requests up to 32 KiB by default, the limits are
-`max_size_log2` in the sections `[pool]` and `[segment_arena]` of the config, 0 turns them off. This is above the limit of `small` arenas, so
-these get only batches.
+`general` and `long term` also have pools, `short term` has arenas in segments. By default pools take the requests up to 256 KiB, arenas in
+segments up to 32 KiB. The limits are `max_size_log2` in the sections `[pool]` and `[segment_arena]` of the config, 0 turns them off. Both are
+above the limit of `small` arenas, so these get only batches.
 
-Sizes of pools are powers of two from 32 and half-steps from 96 (96, 192, ... 24576). Arenas in segments take any size and alignment, there
+Sizes of pools are powers of two from 32 and half-steps from 96 (96, 192, ... 196608). Arenas in segments take any size and alignment, there
 are no classes of sizes. Allocations of `short term` do not live long enough to hold an arena, so arenas are better for them: they are faster
 and do not round sizes up. An arena of 64 KiB is empty sooner than one of 2 MiB, so its memory is used again while it is still in the cache,
 and an object that lives longer than expected keeps less memory.
@@ -188,7 +188,7 @@ A thread reclaims every 256 of its operations (`retired_period`) and when it nee
 ## What this design costs
 
 - Memory inside of an arena is not reused piece by piece. One live allocation keeps the whole chunk, so allocations with
-  different lifetimes should go to different categories. This concerns everything above 32 KiB and batches.
+  different lifetimes should go to different categories. This concerns everything above 256 KiB and batches.
 - `short term` up to 32 KiB: one live allocation keeps its segment and not the whole chunk. But a chunk returns to the system only as a whole,
   so a few allocations that live long after all may keep many chunks. If this is what the program does, `general` is better.
 - Handles of arenas in segments have equal offsets, so they compete for a few sets of the cache if there are many arenas.
