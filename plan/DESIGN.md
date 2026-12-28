@@ -754,6 +754,40 @@ Peak of memory, MiB, 64 live, medians of 3 seeds:
   and 6 MiB in `mixed-replacement`.
 - `[segment_arena]` is not changed: objects of short-term allocations above 32 KiB still go to usual arenas.
 
+### bit pools (experiment)
+
+A draft, branch `experiment/bit-pools`, 2026-12-28. It is not finished: the tests are not adapted (`SegmentLayout::fits_all` has one more parameter) and were not run.
+
+- **Groups**, `PoolGroup`: a chunk of the rca is divided into segments of one size, 16 KiB for sizes up to 96 bytes, 64 KiB up to 768, `segment_size_log2` (19) for the rest.
+- **Free segments are bits** of the segment pool, two words, so there are at most 128 segments. The one with the least number is given out first.
+- **Rare transitions**: a segment that was full returns to its list when 1/8 of it is free, not after the first free. A free compares the number of used chunks with
+  `SegmentChunkPool::wake`, nothing else.
+- **Shared segments**: before a new chunk of the rca is taken a size tries free segments of other groups, if one of them has room for 8 - 4096 chunks.
+- **Chunks as bits**, `-DCUW4_EXP_BITS`: the owner thread allocates and frees through a bit field, what other threads retire is still a list and is put to the segment as a whole.
+  `-DCUW4_EXP_WORD`: a whole word is taken at once. Both are off, see below.
+
+One thread, one size, up to 1000 objects and 4 MiB, minima of 8 runs, ns. `bits` was measured before segments were shared:
+
+| | stage 30 | lists | bits |
+| --- | --- | --- | --- |
+| random, 64 B | 11.1 | 11.6 | 14.5 |
+| random, 512 B | 17.4 | 12.2 | 15.2 |
+| random, 4 KiB | 20.1 | 12.9 | 15.6 |
+| random, 64 KiB | 20.0 | 21.1 | 23.5 |
+| random, 256 KiB | 17.2 | 21.1 | 23.5 |
+| lifo, 64 B | 10.2 | 10.3 | 13.0 |
+| lifo, 128 KiB | 31.0 | 23.8 | 25.3 |
+
+- The gain comes from the rare transitions: 0.5 - 0.7 branch misses per pair before, 0.1 after. Groups without them were up to 1.5 times slower than stage 30.
+- 4000 objects of 64 bytes: 13 before, 15 now. With segments of 256 KiB for all small sizes it is still 13.
+- Bits take about 37 instructions per pair more than a list. A whole word at once saves 10 - 13 of them and adds 0.25 branch misses, it is not faster than a list either.
+- `thread-churn` with 12 threads: 185 in stage 30, 251 with groups, 167 with shared segments.
+- Peak of memory, MiB, stage 30 / now: `small-replacement` 78 / 83, `moderate-replacement` 85 / 90, `mixed-replacement` 105 / 107, `waves` 151 / 163.
+- The machine was in use, differences of a few % mean nothing.
+
+**Known problem**: an allocation may fail although segments that wait for their 1/8 have free chunks. They are in no list, so nobody looks into them.
+Bits need at most 512 chunks per segment, not every config gives that.
+
 ### words of pools after stage 17
 
 What threads that free into one segment wait for, `perf` of `small-fan-out` (`perf-logs/17-pools-split-retire`): with 12 threads the line of the word of the segment takes a third of

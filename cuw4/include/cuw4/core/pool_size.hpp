@@ -85,6 +85,34 @@ namespace cuw4 {
     static_assert(sizeof(PoolSize) == 1);
     static_assert(conf_min_alloc_size == 1 << PoolSize::min_shift && conf_min_alignment == 1 << PoolSize::min_shift);
 
+    // Sizes that share segments of one size, and so chunks of the rca. A segment of the first two groups has at most 512 chunks.
+    struct PoolGroup {
+#ifndef CUW4_EXP_TINY
+#define CUW4_EXP_TINY 14
+#endif
+#ifndef CUW4_EXP_SMALL
+#define CUW4_EXP_SMALL 16
+#endif
+        static constexpr uint32 num_groups = 3;
+        static constexpr uint32 max_segments_log2 = 7; // of a chunk of the rca, see SegmentPool
+
+#ifndef CUW4_EXP_MIN
+#define CUW4_EXP_MIN 8
+#endif
+#ifndef CUW4_EXP_MAX
+#define CUW4_EXP_MAX 4096
+#endif
+        // May a segment of another group be used, by the number of chunks in it. It is better than one more chunk of the rca.
+        static constexpr bool shares(uint32 num_chunks) {
+            return num_chunks >= CUW4_EXP_MIN && num_chunks <= CUW4_EXP_MAX;
+        }
+
+        // the best group for the size
+        static constexpr uint32 of(PoolSize size) {
+            return (size.size() > 96) + (size.size() > 768);
+        }
+    };
+
     // Describes all segment pools of an allocator.
     struct PoolConfig {
         constexpr bool enabled() const {
@@ -107,8 +135,16 @@ namespace cuw4 {
             return full - 1 < max_size() ? PoolSize::at_least(full) : PoolSize{};
         }
 
+        // Size of segments for a group in a chunk of the rca of the given size.
+        constexpr uint64 segment_size_log2_of(uint32 group, uint64 chunk_size_log2) const {
+            const uint64 wanted = group == 0 ? CUW4_EXP_TINY : group == 1 ? CUW4_EXP_SMALL : segment_size_log2;
+            const uint64 least = chunk_size_log2 > PoolGroup::max_segments_log2 ? chunk_size_log2 - PoolGroup::max_segments_log2 : 0;
+            const uint64 size = wanted < segment_size_log2 ? wanted : segment_size_log2;
+            return size > least ? size : least;
+        }
+
         uint64 max_size_log2{}; // the greatest power of two, half-steps are below it. Zero turns pools off
-        uint64 segment_size_log2{};
+        uint64 segment_size_log2{}; // of the greatest group, others have smaller ones
     };
 
     // Returns the reason why the config is invalid, nullptr if it is valid. It does not tell if there

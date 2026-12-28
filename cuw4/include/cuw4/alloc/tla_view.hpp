@@ -120,7 +120,7 @@ namespace cuw4 {
         void trim_cache_(RcaKind kind, uint64 max_size);
         uint64 max_cache_size_(RcaKind kind) const;
         FastArena* create_arena_(const Chunk& chunk, ArenaType type);
-        SegmentPool* create_segment_pool_(const Chunk& chunk, ArenaType type);
+        SegmentPool* create_segment_pool_(const Chunk& chunk, ArenaType type, uint32 group);
         ArenaSegments* create_arena_segments_(const Chunk& chunk, ArenaType type);
         // The arena, the segment pool or the chunk with small arenas with this memory is not needed anymore. Its chunk goes to the cache or, if
         // it is too big for it, to the rca.

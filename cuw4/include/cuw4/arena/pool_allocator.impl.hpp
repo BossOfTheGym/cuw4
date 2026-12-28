@@ -18,7 +18,9 @@ namespace cuw4 {
         for (ListEntry& segments : pools->segments) {
             list_init(&segments);
         }
-        list_init(&pools->pools);
+        for (ListEntry& group : pools->pools) {
+            list_init(&group);
+        }
         return {pools};
     }
 
@@ -38,7 +40,7 @@ namespace cuw4 {
     }
 
     inline void* PoolAllocatorView::allocate_from(SegmentPool* pool, uint64 size, PoolSize pool_size) {
-        list_push_head(&pools->pools, &pool->list_entry);
+        list_push_head(&pools->pools[pool->group], &pool->list_entry);
         void* chunk = allocate(size, pool_size);
         CUW4_CHECK(chunk, "segment pool cannot serve the request it was chosen for");
         return chunk;
@@ -52,17 +54,26 @@ namespace cuw4 {
                 return segment;
             }
             list_erase(entry);
+            segment->wake = sleep_bound_(segment);
         }
 
         SegmentChunkPool* segment = nullptr;
-        for (ListEntry* entry = list_head(&pools->pools); entry && !segment;) {
-            ListEntry* next = list_next(&pools->pools, entry);
-            SegmentPoolView pool{cuw4_field_to_obj(entry, SegmentPool, list_entry)};
-            segment = pool.acquire(pool_size);
-            if (pool.full()) {
-                list_erase(entry);
+        const uint32 best = PoolGroup::of(pool_size);
+        for (uint32 i = 0; i < PoolGroup::num_groups && !segment; i++) {
+            const uint32 index = i == 0 ? best : i <= best ? i - 1 : i;
+            ListEntry* group = &pools->pools[index];
+            for (ListEntry* entry = list_head(group); entry && !segment;) {
+                ListEntry* next = list_next(group, entry);
+                SegmentPoolView pool{cuw4_field_to_obj(entry, SegmentPool, list_entry)};
+                if (index != best && !PoolGroup::shares(pool.layout().end_chunk(pool_size))) {
+                    break;
+                }
+                segment = pool.acquire(pool_size);
+                if (pool.full()) {
+                    list_erase(entry);
+                }
+                entry = next;
             }
-            entry = next;
         }
         if (segment) {
             list_push_head(segments, &segment->list_entry);
@@ -77,8 +88,7 @@ namespace cuw4 {
         SegmentChunkPoolView view{segment};
         view.end_use(chunk, size, pool_size);
         view.put(chunk);
-        // it is in its list and stays there, either not empty or the one that is kept
-        if (segment->list_entry.next && (!view.empty() || pools->idle_segments[pool_size.index].segment == segment)) [[likely]] {
+        if (segment->num_used != segment->wake) [[likely]] {
             return nullptr;
         }
         return place_segment_(pools, pool, segment);
@@ -91,21 +101,27 @@ namespace cuw4 {
         ListEntry* entry = &segment->list_entry;
         const uint32 index = view.size().index;
         const bool listed = entry->next;
+        IdleSegment& idle = pools->idle_segments[index];
         if (!view.empty()) {
-            if (!listed) {
+            if (!listed && view.num_used() <= segment->wake) {
                 list_push_head(&pools->segments[index], entry);
+                segment->wake = idle.segment == segment ? never_wake_ : 0;
             }
             return nullptr;
         }
-        IdleSegment& idle = pools->idle_segments[index];
         if (listed) {
             list_erase(entry);
         }
         if (idle && idle.segment != segment) {
             return PoolAllocatorView{pools}.release_segment_(pool, segment);
         }
+        // the previous one is in use, it is not special anymore
+        if (idle.segment && idle.segment != segment && idle.segment->list_entry.next) {
+            idle.segment->wake = 0;
+        }
         // segments that are in use go first
         list_push_tail(&pools->segments[index], entry);
+        segment->wake = never_wake_;
         idle = {segment, pool};
         return nullptr;
     }
@@ -115,7 +131,7 @@ namespace cuw4 {
         const bool was_full = view.full();
         view.release(segment);
         if (was_full && !view.empty()) {
-            list_push_head(&pools->pools, &pool->list_entry);
+            list_push_head(&pools->pools[pool->group], &pool->list_entry);
         }
         if (!was_full && view.empty()) {
             list_erase(&pool->list_entry);
@@ -160,8 +176,10 @@ namespace cuw4 {
                 unpoison(idle);
             }
         }
-        for (ListEntry* entry = list_head(&pools->pools); entry; entry = list_next(&pools->pools, entry)) {
-            SegmentPoolView{cuw4_field_to_obj(entry, SegmentPool, list_entry)}.unpoison_handles();
+        for (ListEntry& group : pools->pools) {
+            for (ListEntry* entry = list_head(&group); entry; entry = list_next(&group, entry)) {
+                SegmentPoolView{cuw4_field_to_obj(entry, SegmentPool, list_entry)}.unpoison_handles();
+            }
         }
     }
 }

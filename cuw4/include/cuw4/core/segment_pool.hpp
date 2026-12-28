@@ -4,7 +4,7 @@
 // can be used for another size. See segment_layout.hpp for the layout and segment_chunk_pool.hpp for a segment.
 //
 // * SegmentPool is the handle of the chunk of the rca. Handles of segments are inside of the chunk, at its beginning.
-// * Segments that were used before are given out first, the last one that was released goes first.
+// * Free segments are bits, the one with the least number is given out first. So the end of the chunk stays untouched as long as possible.
 // * Handles of segments that belong to nobody are zeroed, so a free of any address in the chunk is verified.
 // * The chunk of the rca can be used for something else as soon as the pool is empty, there is nothing to destroy. asan: what is not given
 //   out is poisoned, also afterwards, see fast_arena.hpp.
@@ -17,6 +17,7 @@
 
 #include <type_traits>
 
+#include "cuw4/base/bitmap.hpp"
 #include "cuw4/base/conf.hpp"
 #include "cuw4/base/list.hpp"
 #include "cuw4/base/memory.hpp"
@@ -33,11 +34,11 @@ namespace cuw4 {
         void* memory{};
         AllocRecord* records{}; // nullptr if diagnostics are off
         SegmentLayout layout{};
+        uint32 group{}; // see PoolGroup
 
         // Used by the owner thread only, when a whole segment is given out or released.
         alignas(conf_cacheline) ListEntry list_entry{}; // for whoever keeps the pool
-        ListEntry free{};                               // list of segments
-        uint32 top{};                                   // the first segment that was never used
+        Bitmap<intpow2(PoolGroup::max_segments_log2)> free{}; // segments
         uint32 num_used{};
 
         // Written by all threads.
@@ -55,6 +56,7 @@ namespace cuw4 {
         void* memory{};             // aligned to the size of a segment
         uint64 memory_size{};       // multiple of the size of a segment, not greater than the maximum chunk size
         uint64 segment_size_log2{};
+        uint32 group{};             // less than PoolGroup::num_groups, for whoever keeps the pool
         uint64 reserved_size{};     // see segment_layout.hpp
         Memory shadow{};            // see alloc_shadow.hpp, empty if diagnostics are off
     };
@@ -88,7 +90,7 @@ namespace cuw4 {
 
         // every segment is in use, except for those that are taken by handles completely
         bool full() const {
-            return pool->top == pool->layout.num_segments() && list_empty(&pool->free);
+            return !(pool->free.words[0] | pool->free.words[1]);
         }
 
         uint32 num_used() const {
@@ -119,7 +121,7 @@ namespace cuw4 {
             return (uint32)(segment - (SegmentChunkPool*)pool->memory);
         }
 
-        // extracts a free segment or takes the next one that was never used
+        // takes the first free segment that has a place for the size
         SegmentChunkPool* find_(PoolSize size);
         // the size must fit
         void start_(SegmentChunkPool* segment, PoolSize size);

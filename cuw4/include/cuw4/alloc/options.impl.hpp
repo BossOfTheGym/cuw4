@@ -150,12 +150,14 @@ namespace cuw4 {
         if (const char* error = segment_size_error_(pool.segment_size_log2, common, rca)) {
             return error;
         }
-        const SegmentLayout layout{
-            .chunk_size = (uint32)intpow2(rca.min_chunk_size_log2),
-            .segment_size_log2 = (uint32)pool.segment_size_log2,
-        };
-        if (!layout.valid() || !layout.fits_all(pool)) {
-            return "the smallest chunk of [rca] has no room for the greatest size of [pool] behind the handles of segments";
+        for (uint32 group = 0; group < PoolGroup::num_groups; group++) {
+            const SegmentLayout layout{
+                .chunk_size = (uint32)intpow2(rca.min_chunk_size_log2),
+                .segment_size_log2 = (uint32)pool.segment_size_log2_of(group, rca.min_chunk_size_log2),
+            };
+            if (!layout.valid() || !layout.fits_all(pool, group)) {
+                return "the smallest chunk of [rca] has no room for the greatest size of [pool] behind the handles of segments";
+            }
         }
         return nullptr;
     }

@@ -97,9 +97,63 @@ namespace cuw4 {
             .size = size,
         };
         segment->shared_range = segment->range;
+#ifdef CUW4_EXP_BITS
+        CUW4_CHECK(config.end <= 512, "too many chunks for the bits");
+        segment->top = 0;
+        for (uint32 i = config.first; i < config.end; i++) {
+            segment->bits[i / 64] |= uint64{1} << i % 64;
+            segment->top |= uint32{1} << i / 64;
+        }
+#endif
         return {segment};
     }
 
+#ifdef CUW4_EXP_BITS
+    [[gnu::always_inline]] inline void* SegmentChunkPoolView::take() {
+        void* chunk;
+#ifdef CUW4_EXP_WORD
+        if (!segment->word && segment->top) [[unlikely]] {
+            const uint32 index = (uint32)std::countr_zero(segment->top);
+            segment->top &= segment->top - 1;
+            segment->word = segment->bits[index];
+            segment->bits[index] = 0;
+            segment->word_memory = segment->range.chunk(index * 64);
+        }
+        if (const uint64 word = segment->word) [[likely]] {
+            segment->word = word & (word - 1);
+            chunk = advance_ptr(segment->word_memory, (uint64)std::countr_zero(word) * segment->range.size.size());
+        } else
+#else
+        if (segment->top) [[likely]] {
+            const uint32 index = (uint32)std::countr_zero(segment->top);
+            const uint64 word = segment->bits[index];
+            const uint64 rest = word & (word - 1);
+            segment->bits[index] = rest;
+            segment->top ^= (uint32)!rest << index;
+            chunk = segment->range.chunk(index * 64 + (uint32)std::countr_zero(word));
+        } else
+#endif
+        if (segment->free) {
+            chunk = segment->free;
+            segment->free = load_chunk_link(chunk);
+            __builtin_prefetch(segment->free, 1);
+            store_chunk_link(chunk, nullptr);
+        } else {
+            return nullptr;
+        }
+        segment->num_used++;
+        return chunk;
+    }
+
+    [[gnu::always_inline]] inline void SegmentChunkPoolView::put(void* chunk) {
+        const uint32 number = segment->range.number(chunk);
+        const uint64 word = segment->bits[number / 64];
+        CUW4_CHECK(!(word >> number % 64 & 1), "double free");
+        segment->bits[number / 64] = word | uint64{1} << number % 64;
+        segment->top |= uint32{1} << number / 64;
+        segment->num_used--;
+    }
+#else
     // always_inline: otherwise the view is passed through memory
     [[gnu::always_inline]] inline void* SegmentChunkPoolView::take() {
         void* chunk = segment->free;
@@ -122,6 +176,8 @@ namespace cuw4 {
     inline void SegmentChunkPoolView::put(void* chunk) {
         put_list(chunk, chunk, 1);
     }
+
+#endif
 
     inline void SegmentChunkPoolView::put_list(void* head, void* tail, uint32 count) {
         CUW4_CHECK(count <= segment->num_used, "more chunks are freed than allocated");

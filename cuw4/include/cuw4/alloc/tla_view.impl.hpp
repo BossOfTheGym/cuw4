@@ -136,7 +136,7 @@ namespace cuw4 {
     // Any chunk has a segment for any size of pools, see validate_options.
     inline void* TlaMemoryView::allocate_from_new_(PoolAllocatorView pools, ArenaType type, uint64 size, PoolSize pool_size) {
         Chunk chunk = acquire_chunk_(type.category, pool_size.size());
-        return chunk ? pools.allocate_from(create_segment_pool_(chunk, type), size, pool_size) : nullptr;
+        return chunk ? pools.allocate_from(create_segment_pool_(chunk, type, PoolGroup::of(pool_size)), size, pool_size) : nullptr;
     }
 
     inline void* TlaMemoryView::allocate_from_new_(SegmentArenaAllocatorView arenas, ArenaType type, uint64 size, uint64 alignment) {
@@ -454,13 +454,14 @@ namespace cuw4 {
         return arena.arena;
     }
 
-    inline SegmentPool* TlaMemoryView::create_segment_pool_(const Chunk& chunk, ArenaType type) {
+    inline SegmentPool* TlaMemoryView::create_segment_pool_(const Chunk& chunk, ArenaType type, uint32 group) {
         SegmentPoolView pool = SegmentPoolView::create(chunk.handle, {
             .owner = tla,
             .type = type.raw(),
             .memory = chunk.memory,
             .memory_size = chunk.size,
-            .segment_size_log2 = allocator->limits.pool.segment_size_log2,
+            .segment_size_log2 = allocator->limits.pool.segment_size_log2_of(group, intlog2(chunk.size)),
+            .group = group,
             .shadow = chunk.shadow,
         });
         CUW4_CHECK(pool, "cannot create a segment pool in a chunk");

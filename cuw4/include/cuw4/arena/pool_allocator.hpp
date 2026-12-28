@@ -5,7 +5,7 @@
 //
 // * A segment is in the list of its size while something in it is free. A full one leaves the list when an allocation comes across it, not
 //   earlier, a free brings it back. So it does not go back and forth if a thread allocates and frees by turns.
-// * A segment pool is in the list of pools while it has free segments, a full one is in no list as well.
+// * Segment pools of a group have segments of one size, see PoolGroup. A segment pool is in the list of its group while it has free segments, a full one is in no list as well.
 // * This variant does not sort anything: whatever comes back goes to the head, the first element is taken. The first segment pool may have no
 //   place for the size, see SegmentPoolView::acquire, then the next ones are tried.
 // * One empty segment of every size is kept, for the same reason: it stays in the list, at the end, and its segment pool counts it as used.
@@ -37,7 +37,7 @@ namespace cuw4 {
     struct PoolAllocator {
         ListEntry segments[PoolSize::num_sizes]{};
         IdleSegment idle_segments[PoolSize::num_sizes]{};
-        ListEntry pools{};
+        ListEntry pools[PoolGroup::num_groups]{};
     };
 
     struct PoolAllocatorView {
@@ -80,6 +80,17 @@ namespace cuw4 {
 
         // The segment is empty and in no list, it goes back to its segment pool. Returns the segment pool if it is not needed anymore.
         SegmentPool* release_segment_(SegmentPool* pool, SegmentChunkPool* segment);
+
+        static constexpr uint32 never_wake_ = ~uint32{0};
+#ifndef CUW4_EXP_WAKE
+#define CUW4_EXP_WAKE 3
+#endif
+        // A segment that was full returns to its list when so many chunks are still in use.
+        static uint32 sleep_bound_(const SegmentChunkPool* segment) {
+            const uint32 capacity = segment->range.end - segment->range.first;
+            const uint32 portion = capacity >> CUW4_EXP_WAKE;
+            return capacity - (portion ? portion : 1);
+        }
 
         PoolAllocator* pools{};
     };

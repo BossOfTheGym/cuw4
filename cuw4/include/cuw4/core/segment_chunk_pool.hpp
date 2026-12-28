@@ -70,6 +70,16 @@ namespace cuw4 {
 
         // Immutable, read by all threads.
         alignas(conf_cacheline) SegmentRange shared_range{};
+        // Of the owner thread, but it changes only when the segment enters or leaves a list. The number of used chunks that needs attention
+        // of whoever keeps the segment, see PoolAllocator.
+        uint32 wake{};
+#ifdef CUW4_EXP_WORD
+        uint64 word{}; // free chunks taken from the bits, the next allocations
+        void* word_memory{};
+#endif
+#ifdef CUW4_EXP_BITS
+        alignas(conf_cacheline) uint64 bits[8]{}; // free chunks, `top` has a bit for every word that is not zero
+#endif
 
         // Written by all threads.
         alignas(conf_cacheline_pair) RetireReclaimPtr retired{}; // atomic, see RetiredChunkList
@@ -106,7 +116,13 @@ namespace cuw4 {
         }
 
         void end_use(void* chunk, uint64 size, PoolSize pool_size) const {
+            
+#ifdef CUW4_EXP_BITS
+            segment->range.end_use(chunk, size, pool_size, segment->range.end);
+#else
             segment->range.end_use(chunk, size, pool_size, segment->top);
+#endif
+        
         }
 
         uint32 num_used() const {

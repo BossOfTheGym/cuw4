@@ -27,7 +27,11 @@ namespace cuw4 {
     static_assert(conf_handle_size % conf_cacheline == 0);
 
     // of a segment of a pool, see segment_chunk_pool.hpp
+#ifdef CUW4_EXP_BITS
+    inline constexpr uint64 conf_segment_handle_size = 384;
+#else
     inline constexpr uint64 conf_segment_handle_size = 2 * conf_cacheline_pair;
+#endif
 
     // low bits of a pointer to a chunk owner are used to store data
     inline constexpr uint64 conf_owner_alignment = 64;

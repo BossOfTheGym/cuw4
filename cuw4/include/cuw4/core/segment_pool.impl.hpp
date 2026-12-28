@@ -51,26 +51,22 @@ namespace cuw4 {
         pool->memory = config.memory;
         pool->records = shadow.records;
         pool->layout = layout;
-        pool->top = layout.first_segment();
-        list_init(&pool->free);
+        pool->group = config.group;
+        for (uint32 i = layout.first_segment(); i < layout.num_segments(); i++) {
+            pool->free.set(i);
+        }
         return {pool};
     }
 
     inline SegmentChunkPool* SegmentPoolView::find_(PoolSize size) {
-        // this and the next loop skip at most one segment, see segment_layout.hpp
-        for (ListEntry* entry = list_head(&pool->free); entry; entry = list_next(&pool->free, entry)) {
-            auto* segment = cuw4_field_to_obj(entry, SegmentChunkPool, list_entry);
-            if (pool->layout.fits(index_(segment), size)) {
-                list_erase(entry);
-                return segment;
-            }
-        }
-        while (pool->top < pool->layout.num_segments()) {
-            const uint32 index = pool->top++;
-            if (pool->layout.fits(index, size)) {
+        // skips at most one segment, see segment_layout.hpp
+        const uint64 null_bit = pool->free.null_bit;
+        for (uint64 index = pool->free.get_first_set(); index < null_bit;) {
+            if (pool->layout.fits((uint32)index, size)) {
+                pool->free.unset(index);
                 return segment_(index);
             }
-            list_push_tail(&pool->free, &segment_(index)->list_entry);
+            index = index + 1 < null_bit ? pool->free.get_first_set(index + 1) : null_bit;
         }
         return nullptr;
     }
@@ -105,7 +101,7 @@ namespace cuw4 {
         CUW4_ASSERT(!RetireReclaimView{&segment->retired}.any_retired(), "more chunks are freed than allocated");
         CUW4_ASSERT(pool->num_used, "the segment is already released");
         *segment = {};
-        list_push_head(&pool->free, &segment->list_entry);
+        pool->free.set(index_(segment));
         pool->num_used--;
     }
 }

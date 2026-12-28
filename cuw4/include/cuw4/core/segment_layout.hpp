@@ -23,6 +23,7 @@ namespace cuw4 {
             return segment_size_log2 >= PoolSize::min_shift && segment_size_log2 <= conf_max_chunk_size_log2
                 && chunk_size && chunk_size <= intpow2<uint64>(conf_max_chunk_size_log2)
                 && modpow2((uint64)chunk_size, segment_size_log2) == 0
+                && num_segments() <= intpow2(PoolGroup::max_segments_log2)
                 && taken_size() < chunk_size;
         }
 
@@ -63,12 +64,12 @@ namespace cuw4 {
             return first_chunk(segment, size) < end_chunk(size);
         }
 
-        // Is there a segment for every size of the config. If it is true for a chunk of the rca it is true for all bigger ones: their last
+        // Is there a segment for every size of the group. If it is true for a chunk of the rca it is true for all bigger ones: their last
         // segment is taken less or not at all.
-        constexpr bool fits_all(const PoolConfig& config) const {
+        constexpr bool fits_all(const PoolConfig& config, uint32 group) const {
             for (uint8 i = 0; i < PoolSize::num_sizes; i++) {
                 const PoolSize size{i};
-                if (config.has(size) && !fits(num_segments() - 1, size)) {
+                if (config.has(size) && PoolGroup::of(size) == group && !fits(num_segments() - 1, size)) {
                     return false;
                 }
             }
